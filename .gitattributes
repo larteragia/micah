@@ -1,0 +1,5 @@
+# Shell scripts must stay LF: a CRLF shebang breaks `curl | sh` on Linux.
+*.sh text eol=lf
+# PowerShell scripts must stay CRLF: PS expects Windows EOL and re-running git
+# with autocrlf on Windows would otherwise flip install.ps1 line endings.
+*.ps1 text eol=crlf

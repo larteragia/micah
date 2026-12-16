@@ -1,0 +1,679 @@
+/**
+ * The live list of what the session's model is doing, read from the session
+ * transcript by offset: only new bytes cross IPC, and nothing is re-read.
+ *
+ * The reading is a small state machine kept out of React so it can be driven
+ * by a fake reader in tests: `start`, `tick` (one poll) and `stop`.
+ */
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { idleHours } from "./clock";
+import {
+  type AgentSignal,
+  type AgentView,
+  buildStages,
+  type ChangedFile,
+  changedFiles,
+  createFold,
+  DELEGATE_TOOLS,
+  deriveAgentState,
+  type Fold,
+  IDLE_SECONDS,
+  isSettled,
+  pushLine,
+  type Stage,
+  streamIdleSeconds,
+  type WorkItem,
+} from "./fold";
+
+export type TailChunk = {
+  found: boolean;
+  data: string;
+  next_offset: number;
+  has_more: boolean;
+  clipped: boolean;
+  total: number;
+  /** Last write of the file, in ms; absent when the reader does not say. */
+  mtime_ms?: number | null;
+};
+
+export type SubagentInfo = {
+  agent_id: string;
+  size_bytes: number;
+  /** Last write of the sub-agent's transcript, in ms. */
+  mtime_ms: number;
+  tool_use_id: string | null;
+  /** `finished` of the agent's meta file: `true` once the harness closed it. */
+  finished: boolean | null;
+  /** Last write of that meta file, in ms: the carimbo of `finished`. */
+  meta_mtime_ms: number | null;
+};
+
+export type TailReader = {
+  tail(
+    sessionId: string,
+    offset: number | null,
+    agent: string | null,
+  ): Promise<TailChunk>;
+  subagents(sessionId: string): Promise<SubagentInfo[]>;
+};
+
+export const defaultReader: TailReader = {
+  tail: (sessionId, offset, agent) =>
+    invoke("claude_session_tail", { sessionId, offset, agent }),
+  subagents: (sessionId) => invoke("claude_session_subagents", { sessionId }),
+};
+
+/** How often the transcript is asked for new bytes while the panel is open. */
+export const POLL_MS = 1000;
+/** Listing sub-agents reads a directory; it does not need the 1 s cadence. */
+export const SUBAGENTS_POLL_MS = 4000;
+/**
+ * A session is read from its first byte so every change is listed. Above
+ * this, the list starts at the last 64 MB and says so.
+ */
+export const MAX_START_BYTES = 64 * 1024 * 1024;
+/**
+ * Blocks of 256 KB read back to back per poll while catching up. The same
+ * number caps what one poll reads of every sub-agent together; the rest
+ * waits for the next poll, working agents first.
+ */
+export const MAX_CHAIN = 6;
+/** Finished sub-agents read per poll, in turn. */
+export const AGENTS_PER_TICK = 8;
+
+export type Phase = "idle" | "loading" | "live" | "missing" | "error";
+
+export type FeedSnapshot = {
+  phase: Phase;
+  sessionId: string | null;
+  model?: string;
+  /** Every action, oldest first; sub-agent rows carry `parent` and `agent`. */
+  items: WorkItem[];
+  /** Sub-agent rows, one stage per sub-agent. */
+  stages: Stage[];
+  changes: ChangedFile[];
+  /** Clock of the last byte that arrived, in ms. */
+  lastActivityAt: number | null;
+  /**
+   * Newest carimbo of a line read, over every stream: when the session last
+   * acted, by the session's own clock. The recovery read of an old session
+   * moves the other clock, never this one.
+   */
+  lastActionMs: number | null;
+  truncated: boolean;
+  error: string | null;
+  /** Sub-agents whose transcript is being read. */
+  backgroundAgents: number;
+};
+
+type Stream = {
+  agentId: string | null;
+  fold: Fold;
+  offset: number | null;
+  carry: string;
+  /** Item id of the delegation this stream answers to, once linked. */
+  parent: string | null;
+  /** Size the last listing gave the file; other than `offset`, bytes are unread. */
+  listedSize: number | null;
+  /** Last write of the file, in ms, as the reader or the listing told of it. */
+  fileMtimeMs: number | null;
+  /** What the meta file said at the last listing. */
+  meta: { finished: boolean | null; mtimeMs: number | null };
+};
+
+type Listener = () => void;
+
+/** How a stream's idle time reads in the stale states: whole hours, 0 when it is not stale. */
+const idleMark = (seconds: number): number =>
+  seconds > IDLE_SECONDS ? idleHours(seconds * 1000) : 0;
+
+const IDLE: FeedSnapshot = {
+  phase: "idle",
+  sessionId: null,
+  items: [],
+  stages: [],
+  changes: [],
+  lastActivityAt: null,
+  lastActionMs: null,
+  truncated: false,
+  error: null,
+  backgroundAgents: 0,
+};
+
+const createStream = (agentId: string | null): Stream => ({
+  agentId,
+  fold: createFold(agentId ?? "main"),
+  // A sub-agent is read from its first byte: its transcript is short and all
+  // of it belongs to the stage, so there is no end to ask for first.
+  offset: agentId === null ? null : 0,
+  carry: "",
+  parent: null,
+  listedSize: null,
+  fileMtimeMs: null,
+  meta: { finished: null, mtimeMs: null },
+});
+
+export class WorkFeed {
+  private readonly reader: TailReader;
+  private readonly listeners = new Set<Listener>();
+  private readonly now: () => number;
+  private sessionId: string | null = null;
+  private main: Stream | null = null;
+  private readonly agents = new Map<string, Stream>();
+  private generation = 0;
+  private inFlight = false;
+  private lastSubagentsAt = 0;
+  private agentTurn = 0;
+  /** Sub-agent blocks read in the poll being run. */
+  private agentBlocks = 0;
+  private phase: Phase = "idle";
+  private error: string | null = null;
+  private lastActivityAt: number | null = null;
+  private truncated = false;
+  /** State of every sub-agent as the last snapshot derived it. */
+  private readonly views = new Map<string, AgentView>();
+  /** Which streams were without activity in the last snapshot: it changes with the clock, not with the data. */
+  private publishedIdle = "";
+  private synced = false;
+  /** Something changed since the last snapshot was built. */
+  private dirty = false;
+  private snapshot: FeedSnapshot = IDLE;
+
+  constructor(
+    reader: TailReader = defaultReader,
+    now: () => number = Date.now,
+  ) {
+    this.reader = reader;
+    this.now = now;
+  }
+
+  subscribe = (listener: Listener): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getSnapshot = (): FeedSnapshot => this.snapshot;
+
+  start(sessionId: string): void {
+    if (sessionId === this.sessionId) return;
+    this.stop();
+    this.sessionId = sessionId;
+    this.main = createStream(null);
+    this.phase = "loading";
+    this.dirty = true;
+    this.publish();
+  }
+
+  stop(): void {
+    this.generation++;
+    this.sessionId = null;
+    this.main = null;
+    this.agents.clear();
+    this.inFlight = false;
+    this.lastSubagentsAt = 0;
+    this.agentTurn = 0;
+    this.agentBlocks = 0;
+    this.phase = "idle";
+    this.error = null;
+    this.lastActivityAt = null;
+    this.truncated = false;
+    this.synced = false;
+    this.views.clear();
+    this.dirty = true;
+    this.publish();
+  }
+
+  /** One poll. Safe to call while a previous one is still running: it no-ops. */
+  async tick(): Promise<void> {
+    const main = this.main;
+    if (!main || !this.sessionId || this.inFlight) return;
+    this.inFlight = true;
+    const generation = this.generation;
+    this.agentBlocks = 0;
+    try {
+      await this.readStream(main);
+      if (generation !== this.generation) return;
+      // Dozens of sub-agents take seconds to read: the main list goes out
+      // before them, not after.
+      if (this.dirty) this.publish();
+      await this.readWorkingAgents(generation);
+      if (generation !== this.generation) return;
+      await this.refreshSubagents(generation);
+      if (generation !== this.generation) return;
+      await this.readSettledAgents(generation);
+    } catch (e) {
+      if (generation !== this.generation) return;
+      // Keep the last good list on screen; only the state says it is stale.
+      this.error = e instanceof Error ? e.message : String(e);
+      this.setPhase("error");
+    } finally {
+      // A poll of a session that was switched away from must not unlock the
+      // poll of the new one, or two of them would read the same offset.
+      if (generation === this.generation) this.inFlight = false;
+    }
+    if (
+      generation === this.generation &&
+      (this.dirty || this.idleKey(this.now()) !== this.publishedIdle)
+    )
+      this.publish();
+  }
+
+  private setPhase(phase: Phase): void {
+    if (this.phase === phase) return;
+    this.phase = phase;
+    this.dirty = true;
+  }
+
+  private async readStream(stream: Stream): Promise<void> {
+    const sessionId = this.sessionId;
+    if (!sessionId) return;
+    const generation = this.generation;
+    let chain = 0;
+    for (;;) {
+      if (stream.agentId !== null && this.agentBlocks >= MAX_CHAIN) return;
+      let chunk = await this.reader.tail(
+        sessionId,
+        stream.offset,
+        stream.agentId,
+      );
+      if (generation !== this.generation) return;
+      if (!chunk.found) {
+        if (stream.agentId !== null) {
+          this.agents.delete(stream.agentId);
+          this.dirty = true;
+        } else {
+          this.setPhase(this.synced ? "live" : "missing");
+        }
+        return;
+      }
+      if (chunk.mtime_ms) stream.fileMtimeMs = chunk.mtime_ms;
+      let skipPartial = false;
+      if (stream.offset === null) {
+        // First read. Without an offset the reader answers with the END of
+        // the file; anything before that has to be asked for by byte. `clipped`
+        // is the reader's own word for "this is not the start".
+        const start = Math.max(0, chunk.total - MAX_START_BYTES);
+        if (chunk.clipped) {
+          if (start > 0) {
+            this.truncated = true;
+            skipPartial = true;
+          }
+          chunk = await this.reader.tail(sessionId, start, stream.agentId);
+          if (generation !== this.generation) return;
+          if (!chunk.found) return;
+        }
+      } else if (chunk.total < stream.offset) {
+        // The file is shorter than where we were: it was replaced, and the
+        // reader already restarted from byte 0. Drop the old fold with it,
+        // and whatever half line of the old file was still waiting.
+        stream.fold = createFold(stream.fold.stream);
+        stream.carry = "";
+        this.dirty = true;
+      }
+      const arrived = chunk.data !== "";
+      if (arrived && stream.agentId !== null) this.agentBlocks++;
+      const before = stream.fold.items.length;
+      this.consume(stream, chunk.data, skipPartial);
+      stream.offset = chunk.next_offset;
+      if (arrived) {
+        // Bytes of any stream mean the session is at work. A result or a turn's
+        // end changes the list without adding a row, so they count as changes.
+        this.lastActivityAt = this.now();
+        this.dirty = true;
+      }
+      if (stream.agentId === null) {
+        this.synced = true;
+        this.setPhase("live");
+      }
+      this.link(stream);
+      if (stream.fold.items.length !== before) this.linkUnlinked(stream);
+      if (!chunk.has_more || ++chain >= MAX_CHAIN) return;
+    }
+  }
+
+  private consume(stream: Stream, data: string, skipPartial: boolean): void {
+    let text = stream.carry + data;
+    stream.carry = "";
+    if (skipPartial) {
+      const cut = text.indexOf("\n");
+      text = cut === -1 ? "" : text.slice(cut + 1);
+    }
+    if (text === "") return;
+    const lines = text.split("\n");
+    // A block can end mid-line (lines reach over a megabyte): the remainder
+    // waits for the next block.
+    stream.carry = lines.pop() ?? "";
+    for (const line of lines) {
+      const before = stream.fold.items.length;
+      pushLine(stream.fold, line);
+      if (stream.fold.items.length === before) continue;
+      this.dirty = true;
+      if (stream.agentId === null) continue;
+      // A row knows its agent and its delegation from the start, so a
+      // snapshot hands it out as it is.
+      for (let i = before; i < stream.fold.items.length; i++) {
+        const item = stream.fold.items[i];
+        item.agent = stream.agentId;
+        if (stream.parent !== null) item.parent = stream.parent;
+      }
+    }
+  }
+
+  /**
+   * Read on every poll: an agent still working, or one the listing saw grow
+   * since it was read. Finished and unchanged ones wait for their turn.
+   */
+  private isWorking(stream: Stream): boolean {
+    if (!isSettled(stream.fold)) return true;
+    return stream.listedSize !== null && stream.listedSize !== stream.offset;
+  }
+
+  private async readWorkingAgents(generation: number): Promise<void> {
+    for (const stream of this.agents.values()) {
+      if (!this.isWorking(stream)) continue;
+      await this.readStream(stream);
+      if (generation !== this.generation) return;
+    }
+  }
+
+  /** Finished sub-agents take turns, so many of them do not turn each poll into a burst of reads. */
+  private async readSettledAgents(generation: number): Promise<void> {
+    const settled = [...this.agents.values()].filter(
+      (stream) => !this.isWorking(stream),
+    );
+    const start = this.agentTurn % Math.max(1, settled.length);
+    this.agentTurn++;
+    for (let i = 0; i < Math.min(AGENTS_PER_TICK, settled.length); i++) {
+      await this.readStream(settled[(start + i) % settled.length]);
+      if (generation !== this.generation) return;
+    }
+  }
+
+  private async refreshSubagents(generation: number): Promise<void> {
+    const sessionId = this.sessionId;
+    if (!sessionId || !this.main || !this.synced) return;
+    if (this.now() - this.lastSubagentsAt < SUBAGENTS_POLL_MS) return;
+    this.lastSubagentsAt = this.now();
+    const listed = await this.reader.subagents(sessionId);
+    if (generation !== this.generation) return;
+    const unread: Stream[] = [];
+    for (const info of listed) {
+      let stream = this.agents.get(info.agent_id);
+      if (!stream) {
+        stream = createStream(info.agent_id);
+        this.agents.set(info.agent_id, stream);
+      }
+      if (stream.offset === null || info.size_bytes !== stream.offset)
+        unread.push(stream);
+      stream.listedSize = info.size_bytes;
+      if (info.mtime_ms) stream.fileMtimeMs = info.mtime_ms;
+      stream.meta = {
+        finished: info.finished ?? null,
+        mtimeMs: info.meta_mtime_ms ?? null,
+      };
+      // The meta file names the call that launched the agent; only a
+      // delegation can have, whatever else the id hits.
+      const byMeta = info.tool_use_id
+        ? this.delegationByToolUseId(info.tool_use_id)
+        : undefined;
+      if (byMeta && stream.parent !== byMeta.id) this.attach(stream, byMeta);
+    }
+    for (const stream of unread) {
+      await this.readStream(stream);
+      if (generation !== this.generation) return;
+    }
+  }
+
+  private folds(): Fold[] {
+    const folds: Fold[] = [];
+    if (this.main) folds.push(this.main.fold);
+    for (const stream of this.agents.values()) folds.push(stream.fold);
+    return folds;
+  }
+
+  /**
+   * Every delegation read so far. An agent launched by an agent hangs under
+   * the call in the parent's transcript, not in the main session's.
+   */
+  private delegations(except?: Fold): WorkItem[] {
+    const found: WorkItem[] = [];
+    for (const fold of this.folds()) {
+      if (fold === except) continue;
+      for (const item of fold.items)
+        if (DELEGATE_TOOLS.has(item.tool ?? "")) found.push(item);
+    }
+    return found;
+  }
+
+  private delegationByToolUseId(toolUseId: string): WorkItem | undefined {
+    for (const fold of this.folds()) {
+      const item = fold.byToolUseId.get(toolUseId);
+      if (item && DELEGATE_TOOLS.has(item.tool ?? "")) return item;
+    }
+    return undefined;
+  }
+
+  /**
+   * Ties a sub-agent's rows to the `Agent` call that launched it: by the
+   * agent id its result names, or by the prompt (the delegation's prompt is
+   * the first line of the sub-agent's own transcript, and a delegation is
+   * only matched by prompt while no agent id is known for it).
+   */
+  private link(
+    stream: Stream,
+    delegations = this.delegations(stream.fold),
+  ): void {
+    const agentId = stream.agentId;
+    if (agentId === null || stream.parent !== null) return;
+    const byAgent = delegations.find((item) => item.agentId === agentId);
+    const byPrompt =
+      stream.fold.firstPrompt === null
+        ? undefined
+        : delegations.find(
+            (item) =>
+              item.agentId === undefined &&
+              item.delegation === stream.fold.firstPrompt,
+          );
+    const found = byAgent ?? byPrompt;
+    if (found) this.attach(stream, found);
+  }
+
+  /** A call that just arrived may be the one an agent read earlier was waiting for. */
+  private linkUnlinked(read: Stream): void {
+    const delegations = this.delegations();
+    for (const other of this.agents.values()) {
+      if (other === read || other.parent !== null) continue;
+      this.link(other, delegations);
+    }
+  }
+
+  private attach(stream: Stream, delegation: WorkItem): void {
+    stream.parent = delegation.id;
+    delegation.agentId = stream.agentId ?? delegation.agentId;
+    for (const item of stream.fold.items) item.parent = delegation.id;
+    this.dirty = true;
+  }
+
+  private streams(): Stream[] {
+    return this.main ? [this.main, ...this.agents.values()] : [];
+  }
+
+  /** Per stream, how long it has been without a line or a write, in seconds. */
+  private idleSeconds(now: number): number[] {
+    return this.streams().map((stream) =>
+      streamIdleSeconds(stream.fold.lastLineMs, stream.fileMtimeMs, now),
+    );
+  }
+
+  /**
+   * The "sem atividade" states turn on with the clock, not with the data:
+   * this says, per stream, how many hours it has been stale (0 when it is
+   * not), so a poll that read nothing knows whether the list changed anyway.
+   */
+  private idleKey(now: number): string {
+    return this.idleSeconds(now).map(idleMark).join(",");
+  }
+
+  /**
+   * Everything the streams say about each sub-agent (an agent launched by
+   * an agent has its signals in that agent's transcript), and what its meta
+   * file says: `finished`, with the file's own last write as the carimbo.
+   */
+  private agentSignals(): Map<string, AgentSignal[]> {
+    const byAgent = new Map<string, AgentSignal[]>();
+    const add = (agent: string, signal: AgentSignal): void => {
+      const list = byAgent.get(agent);
+      if (list) list.push(signal);
+      else byAgent.set(agent, [signal]);
+    };
+    for (const stream of this.streams()) {
+      for (const signal of stream.fold.signals) {
+        if (signal.kind === "interrupted-notice") {
+          if (stream.agentId !== null) add(stream.agentId, signal);
+        } else add(`agent-${signal.taskId}`, signal);
+      }
+      if (
+        stream.agentId !== null &&
+        stream.meta.finished === true &&
+        stream.meta.mtimeMs !== null
+      )
+        add(stream.agentId, {
+          kind: "meta-finished",
+          atMs: stream.meta.mtimeMs,
+        });
+    }
+    return byAgent;
+  }
+
+  private publish(): void {
+    const now = this.now();
+    const streams = this.streams();
+    const idle = this.idleSeconds(now);
+    this.publishedIdle = idle.map(idleMark).join(",");
+    const signals = this.agentSignals();
+    // The state of every agent comes first: a delegation row in any stream
+    // follows the agent it launched, wherever that stream comes in the order.
+    const views = new Map<string, AgentView>();
+    for (let i = 0; i < streams.length; i++) {
+      const stream = streams[i];
+      if (stream.agentId === null) continue;
+      const state = deriveAgentState(
+        stream.fold,
+        signals.get(stream.agentId) ?? [],
+      );
+      const status: AgentView["status"] =
+        state.status === "running" && idle[i] > IDLE_SECONDS
+          ? "stale"
+          : state.status;
+      const view: AgentView = { status };
+      if (status === "stale") view.staleHours = idleHours(idle[i] * 1000);
+      views.set(stream.agentId, view);
+    }
+    const items: WorkItem[] = [];
+    let working = 0;
+    let lastActionMs: number | null = null;
+    for (const view of views.values()) if (view.status === "running") working++;
+    this.views.clear();
+    for (const [agent, view] of views) this.views.set(agent, view);
+    for (let i = 0; i < streams.length; i++) {
+      const stream = streams[i];
+      const staleHours =
+        idle[i] > IDLE_SECONDS ? idleHours(idle[i] * 1000) : undefined;
+      for (const source of stream.fold.items)
+        items.push(this.derive(source, staleHours));
+      const last = stream.fold.lastLineMs;
+      if (last !== null && (lastActionMs === null || last > lastActionMs))
+        lastActionMs = last;
+    }
+    // ISO timestamps with the same zone sort as plain strings.
+    items.sort((a, b) =>
+      (a.ts ?? "") < (b.ts ?? "") ? -1 : (a.ts ?? "") > (b.ts ?? "") ? 1 : 0,
+    );
+    this.dirty = false;
+    this.snapshot = {
+      phase: this.phase,
+      sessionId: this.sessionId,
+      model: this.main?.fold.model,
+      items,
+      stages: buildStages(
+        items,
+        (agent) => this.views.get(agent) ?? { status: "running" },
+      ),
+      changes: changedFiles(items),
+      lastActivityAt: this.lastActivityAt,
+      lastActionMs,
+      truncated: this.truncated,
+      error: this.error,
+      /** Delegations whose sub-agent is still working. */
+      backgroundAgents: working,
+    };
+    for (const listener of this.listeners) listener();
+  }
+
+  /**
+   * A delegation follows its sub-agent: it reads as running while the agent
+   * works (the harness already answered the call "launched"), as interrupted
+   * when the agent was stopped, as stale when nobody heard of the agent for
+   * over an hour; the rows of that agent follow it too. Every other row goes
+   * out as it is, except that a call still waiting in a stream without
+   * activity is stale: a sub-agent's rows know their agent and their
+   * delegation from the moment they are read.
+   */
+  private derive(item: WorkItem, staleHours: number | undefined): WorkItem {
+    const stale = (row: WorkItem, hours: number | undefined): WorkItem =>
+      hours === undefined
+        ? row
+        : { ...row, status: "stale", staleHours: hours };
+    const delegation = DELEGATE_TOOLS.has(item.tool ?? "");
+    const agent = delegation ? item.agentId : item.agent;
+    const view = agent === undefined ? undefined : this.views.get(agent);
+    if (
+      view !== undefined &&
+      item.status !== "error" &&
+      (delegation || item.status === "running")
+    ) {
+      if (view.status === "running")
+        return delegation && item.status === "done"
+          ? { ...item, status: "running" }
+          : item;
+      if (view.status === "interrupted")
+        return { ...item, status: "interrupted" };
+      if (view.status === "stale")
+        return stale({ ...item, status: "running" }, view.staleHours);
+    }
+    return item.status === "running" ? stale(item, staleHours) : item;
+  }
+}
+
+export function useWorkFeed(args: {
+  active: boolean;
+  sessionId: string | null;
+}): FeedSnapshot {
+  const feedRef = useRef<WorkFeed | null>(null);
+  if (!feedRef.current) feedRef.current = new WorkFeed();
+  const feed = feedRef.current;
+  const { active, sessionId } = args;
+
+  useEffect(() => {
+    if (!active || !sessionId) {
+      feed.stop();
+      return;
+    }
+    feed.start(sessionId);
+    void feed.tick();
+    const timer = window.setInterval(() => void feed.tick(), POLL_MS);
+    return () => {
+      window.clearInterval(timer);
+      feed.stop();
+    };
+  }, [active, sessionId, feed]);
+
+  return useSyncExternalStore(
+    feed.subscribe,
+    feed.getSnapshot,
+    feed.getSnapshot,
+  );
+}

@@ -1,0 +1,1068 @@
+/**
+ * AI at Work: the mirror of what the model of the OPEN TAB is doing, as a
+ * list of clickable titles, in two zones: what is being done right now on top
+ * (the newest first), and below everything that already happened, in the
+ * order it happened. Every prompt, every tool call and every file change of
+ * the tab's session, in real time, including what its sub-agents do in the
+ * background. Data is the session transcript on this machine, read by offset
+ * while the panel is open (lib/useWorkFeed.ts); nothing crosses the network
+ * and nothing is read when the panel is closed.
+ *
+ * Surfaces are opaque and every color is a theme token or a role of
+ * lib/palette.ts: section cards on a recessed panel, so each zone tells from
+ * the next by its surface, and color only says what state a thing is in.
+ */
+import {
+  Alert01Icon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  Cancel01Icon,
+  CancelCircleIcon,
+  Clock01Icon,
+  Comment01Icon,
+  Delete01Icon,
+  EyeIcon,
+  File01Icon,
+  FileEditIcon,
+  Folder01Icon,
+  Globe02Icon,
+  HourglassIcon,
+  Link01Icon,
+  Loading03Icon,
+  Notebook01Icon,
+  PencilEdit01Icon,
+  Robot01Icon,
+  Robot02Icon,
+  Search01Icon,
+  SearchList01Icon,
+  SentIcon,
+  StopCircleIcon,
+  Task01Icon,
+  TaskAdd01Icon,
+  TerminalIcon,
+  Tick02Icon,
+  ToolsIcon,
+  UserIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import {
+  type ReactNode,
+  type UIEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { cn } from "@/lib/utils";
+import { useTheme } from "@/modules/theme";
+import type { Stage, WorkItem } from "./lib/fold";
+import { formatClock, SAO_PAULO_TZ } from "./lib/clock";
+import {
+  clipDone,
+  displayTitle,
+  epochOf,
+  splitZones,
+  topKey,
+  type TopItem,
+  type Zone,
+} from "./lib/layout";
+import { type Palette, type PaletteRole, paletteFor } from "./lib/palette";
+import { ORIGIN_LABEL, type SessionPick } from "./lib/sessionPick";
+import { onStageRows } from "./lib/stageCard";
+import { useWorkFeed } from "./lib/useWorkFeed";
+import { type TabScope, useSessionScope } from "./lib/useSessionScope";
+
+export type AiWorkAreaProps = {
+  active: boolean;
+  scope: TabScope;
+  onOpenFile: (path: string, line?: number) => void;
+};
+
+/** Rows on screen at once; the rest behind one click. A very long session
+ * must not pay for thousands of DOM nodes nobody is looking at. */
+const RENDER_LIMIT = 500;
+/** The session counts as live while its last line is this recent. */
+const LIVE_WINDOW_MS = 30_000;
+
+/** Icon of WHAT a call acted on, so the list scans by shape, not by reading. */
+const TYPE_ICONS: Record<string, IconSvgElement> = {
+  Read: File01Icon,
+  Edit: FileEditIcon,
+  MultiEdit: FileEditIcon,
+  NotebookEdit: Notebook01Icon,
+  Write: PencilEdit01Icon,
+  Bash: TerminalIcon,
+  run_command: TerminalIcon,
+  shell_session_run: TerminalIcon,
+  shell_bg_spawn: TerminalIcon,
+  Grep: Search01Icon,
+  fs_grep: Search01Icon,
+  fs_search: Search01Icon,
+  Glob: SearchList01Icon,
+  LS: Folder01Icon,
+  list_directory: Folder01Icon,
+  Agent: Robot01Icon,
+  Task: Robot01Icon,
+  run_subagent: Robot01Icon,
+  ListAgents: Robot02Icon,
+  WebSearch: Globe02Icon,
+  WebFetch: Link01Icon,
+  ToolSearch: ToolsIcon,
+  SendMessage: SentIcon,
+  Monitor: EyeIcon,
+  ScheduleWakeup: Clock01Icon,
+  CronCreate: TaskAdd01Icon,
+  CronDelete: Delete01Icon,
+  CronList: Task01Icon,
+  TaskStop: CancelCircleIcon,
+  TodoWrite: Task01Icon,
+};
+
+function typeIcon(item: WorkItem): IconSvgElement {
+  if (item.kind === "prompt") return UserIcon;
+  if (item.kind === "say") return Comment01Icon;
+  return TYPE_ICONS[item.tool ?? ""] ?? ToolsIcon;
+}
+
+/** The origin label, short enough to sit beside the tab's name. */
+const ORIGIN_SHORT: Record<SessionPick["why"], string> = {
+  "focused-leaf": "ancorada no painel focado",
+  "single-anchored": "ancorada na aba",
+  ambiguous: "dois painéis com sessão",
+  "live-process": "do Claude rodando no painel",
+  "live-recent": "do Claude rodando no painel",
+  "auto-recent": "mais recente do diretório",
+  none: "sem sessão",
+};
+
+const STAGE_ROLE: Record<
+  Exclude<Stage["status"], "interrupted" | "stale">,
+  PaletteRole
+> = {
+  running: "running",
+  done: "done",
+  error: "error",
+};
+
+const STAGE_TEXT: Record<Stage["status"], string> = {
+  running: "em andamento",
+  done: "concluído",
+  error: "erro",
+  interrupted: "interrompido",
+  stale: "sem atividade",
+};
+
+/** "sem atividade há N h": whole hours, said by the row and by the card. */
+const staleText = (hours: number | undefined): string =>
+  `${STAGE_TEXT.stale} há ${hours ?? 1} h`;
+
+/** A 20px rounded badge with an icon on a tint. */
+function Badge({ tone, icon }: { tone: string; icon: IconSvgElement }) {
+  return (
+    <span
+      className={cn(
+        "flex h-5 w-5 shrink-0 items-center justify-center rounded-md",
+        tone,
+      )}
+    >
+      <HugeiconsIcon icon={icon} size={13} />
+    </span>
+  );
+}
+
+/** The state of a call, by shape as well as by color. */
+function StateIcon({
+  status,
+  palette,
+}: {
+  status: "running" | "done" | "error";
+  palette: Palette;
+}) {
+  if (status === "running")
+    return (
+      <HugeiconsIcon
+        icon={Loading03Icon}
+        size={13}
+        className={cn(
+          "motion-reduce:animate-none animate-spin",
+          palette.running.text,
+        )}
+      />
+    );
+  if (status === "error")
+    return (
+      <HugeiconsIcon
+        icon={Cancel01Icon}
+        size={13}
+        className={palette.error.text}
+      />
+    );
+  return (
+    <HugeiconsIcon icon={Tick02Icon} size={13} className={palette.done.text} />
+  );
+}
+
+/**
+ * The two states color alone does not tell, said with an icon and a word:
+ * a call that was stopped, and one nobody has heard of for hours.
+ */
+function Selo({
+  tone,
+  icon,
+  children,
+}: {
+  tone: string;
+  icon: IconSvgElement;
+  children: ReactNode;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-px text-[11px] font-medium",
+        tone,
+      )}
+    >
+      <HugeiconsIcon icon={icon} size={12} />
+      {children}
+    </span>
+  );
+}
+
+/** Entrance and exit of a call, short and with secrets masked. */
+function Detail({ item, palette }: { item: WorkItem; palette: Palette }) {
+  const block = (label: string, text: string): ReactNode =>
+    text ? (
+      <div className="mt-1.5">
+        <div className={cn("text-[11px] font-semibold", palette.meta)}>
+          {label}
+        </div>
+        <pre
+          className={cn(
+            "mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/60 p-2 font-mono text-[11px] leading-relaxed text-foreground",
+            palette.inset,
+          )}
+        >
+          {text}
+        </pre>
+      </div>
+    ) : null;
+  return (
+    <div className="px-2 pb-2 pl-10">
+      {block("Entrada", item.input)}
+      {block("Saída", item.output)}
+    </div>
+  );
+}
+
+/** One action of the session, the same row in a zone and on a stage. */
+function Row({
+  item,
+  open,
+  background,
+  now,
+  onActivate,
+  palette,
+}: {
+  item: WorkItem;
+  open: boolean;
+  background: boolean;
+  /** The clock the times are read against, to know which day is today. */
+  now: number;
+  onActivate: (item: WorkItem) => void;
+  palette: Palette;
+}) {
+  const expandable = item.kind === "tool" && !item.file;
+  const running = item.status === "running";
+  const interrupted = item.status === "interrupted";
+  const stale = item.status === "stale";
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const badge =
+    item.kind === "prompt"
+      ? "bg-primary/10 text-primary"
+      : running
+        ? palette.running.badge
+        : item.status === "error"
+          ? palette.error.badge
+          : interrupted
+            ? palette.interrupted.badge
+            : stale
+              ? palette.stale.badge
+              : palette.neutralBadge;
+
+  // The detail opens under the row: bring the whole of it into view, or
+  // a row near the end would open half outside the list.
+  useEffect(() => {
+    if (open) rowRef.current?.scrollIntoView({ block: "nearest" });
+  }, [open]);
+
+  return (
+    <div
+      ref={rowRef}
+      data-ai-work-item={item.tool ?? item.kind}
+      data-ai-work-status={item.status}
+      data-ai-work-ts={item.ts ?? ""}
+      data-ai-work-stale={stale ? (item.staleHours ?? 1) : undefined}
+      data-ai-work-background-row={background ? "1" : "0"}
+      className={cn(
+        "border-l-2 border-l-transparent",
+        running ? palette.running.rail : palette.hoverRail,
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => onActivate(item)}
+        title={item.file?.path ?? item.title}
+        className="flex h-[30px] w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      >
+        <Badge tone={badge} icon={typeIcon(item)} />
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-xs",
+            item.kind === "prompt" ? palette.prompt : palette.title,
+            item.status === "error" && palette.error.text,
+          )}
+        >
+          {displayTitle(item)}
+        </span>
+        {item.change ? (
+          <span className="flex shrink-0 gap-1.5 text-[11px] font-semibold tabular-nums">
+            <span className={palette.done.text}>+{item.change.added}</span>
+            <span className={palette.error.text}>-{item.change.removed}</span>
+          </span>
+        ) : null}
+        {interrupted ? (
+          <Selo tone={palette.interrupted.pill} icon={StopCircleIcon}>
+            {STAGE_TEXT.interrupted}
+          </Selo>
+        ) : null}
+        {stale ? (
+          <Selo tone={palette.stale.pill} icon={HourglassIcon}>
+            {staleText(item.staleHours)}
+          </Selo>
+        ) : null}
+        <span className={cn("shrink-0 text-[11px] tabular-nums", palette.meta)}>
+          <span data-ai-work-clock>{formatClock(epochOf(item.ts), now)}</span>
+        </span>
+        <span className="flex w-3.5 shrink-0 justify-center">
+          {item.status === "running" ||
+          item.status === "error" ||
+          item.status === "done" ? (
+            <StateIcon status={item.status} palette={palette} />
+          ) : null}
+        </span>
+        {expandable ? (
+          <HugeiconsIcon
+            icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+            size={14}
+            className={cn("shrink-0", palette.meta)}
+          />
+        ) : null}
+      </button>
+      {open ? <Detail item={item} palette={palette} /> : null}
+    </div>
+  );
+}
+
+/** A sub-agent's stage: a header that folds its rows, which scroll on their own. */
+function StageCard({
+  stage,
+  open,
+  onToggle,
+  openId,
+  now,
+  onActivate,
+  palette,
+}: {
+  stage: Stage;
+  open: boolean;
+  onToggle: () => void;
+  openId: string | null;
+  /** The clock the times are read against, to know which day is today. */
+  now: number;
+  onActivate: (item: WorkItem) => void;
+  palette: Palette;
+}) {
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const followRef = useRef(true);
+  const running = stage.status === "running";
+  const last = stage.items[stage.items.length - 1];
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: rows arriving is what moves the view; none of them is read
+  useEffect(() => {
+    const node = bodyRef.current;
+    if (!node || onStageRows(followRef.current, open) === "stay") return;
+    node.scrollTop = node.scrollHeight;
+  }, [stage.items, open]);
+
+  // Only the person's scrolling leaves the end: the card's own always lands there.
+  const onBodyScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    const node = e.currentTarget;
+    const atEnd = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
+    followRef.current = atEnd;
+  }, []);
+
+  const added = stage.changes.reduce((sum, file) => sum + file.added, 0);
+  const removed = stage.changes.reduce((sum, file) => sum + file.removed, 0);
+
+  return (
+    <div
+      data-ai-work-stage={stage.agent}
+      data-ai-work-stage-status={stage.status}
+      data-ai-work-ts={stage.items[0]?.ts ?? ""}
+      data-ai-work-stale={
+        stage.status === "stale" ? (stage.staleHours ?? 1) : undefined
+      }
+      className={cn(
+        "shrink-0 overflow-hidden rounded-lg border border-border border-l-2 bg-card",
+        running ? palette.running.rail : palette.hoverRail,
+      )}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          if (!open) followRef.current = true;
+          onToggle();
+        }}
+        title={[stage.title, stage.model].filter(Boolean).join(" · ")}
+        className="flex w-full cursor-pointer items-start gap-2 px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      >
+        <span className="mt-px">
+          <Badge tone={palette.agent.badge} icon={Robot01Icon} />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-2">
+            <span
+              data-ai-work-stage-title={stage.title}
+              className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground"
+            >
+              {stage.title}
+            </span>
+            {stage.status === "interrupted" ? (
+              <Selo tone={palette.interrupted.pill} icon={StopCircleIcon}>
+                {STAGE_TEXT.interrupted}
+              </Selo>
+            ) : stage.status === "stale" ? (
+              <Selo tone={palette.stale.pill} icon={HourglassIcon}>
+                {staleText(stage.staleHours)}
+              </Selo>
+            ) : (
+              <span
+                className={cn(
+                  "shrink-0 rounded-full px-2 py-px text-[11px] font-medium",
+                  palette[STAGE_ROLE[stage.status]].pill,
+                )}
+              >
+                {STAGE_TEXT[stage.status]}
+              </span>
+            )}
+            <span
+              className={cn("shrink-0 text-[11px] tabular-nums", palette.meta)}
+            >
+              <span data-ai-work-clock>
+                {formatClock(epochOf(last?.ts), now)}
+              </span>
+            </span>
+            <HugeiconsIcon
+              icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+              size={14}
+              className={cn("shrink-0", palette.meta)}
+            />
+          </span>
+          <span
+            className={cn(
+              "flex min-w-0 items-center gap-1.5 text-[11px] tabular-nums",
+              palette.meta,
+            )}
+          >
+            <span>{stage.items.length} ações</span>
+            {added > 0 || removed > 0 ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="flex gap-1.5 font-semibold">
+                  <span className={palette.done.text}>+{added}</span>
+                  <span className={palette.error.text}>-{removed}</span>
+                </span>
+              </>
+            ) : null}
+            {stage.model ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="truncate">{stage.model}</span>
+              </>
+            ) : null}
+            {stage.delegation === null ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="shrink-0">sem delegação</span>
+              </>
+            ) : null}
+          </span>
+        </span>
+      </button>
+      {open ? (
+        <div
+          ref={bodyRef}
+          onScroll={onBodyScroll}
+          className={cn("max-h-64 overflow-y-auto px-1.5 py-1", palette.inset)}
+        >
+          {stage.items.map((item) => (
+            <Row
+              key={item.id}
+              item={item}
+              open={openId === item.id}
+              background
+              now={now}
+              onActivate={onActivate}
+              palette={palette}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A grouped section: its title stays put and its body is the container that
+ * scrolls. `zone` and `list` mark the body, which is what the proof reads.
+ * Without a title the body is the whole section (an empty state fills it).
+ */
+function Section({
+  title,
+  count = 0,
+  live = false,
+  palette,
+  zone,
+  list = false,
+  className,
+  bodyClassName,
+  bodyRef,
+  onBodyScroll,
+  children,
+}: {
+  title?: string;
+  count?: number;
+  live?: boolean;
+  palette: Palette;
+  zone?: Zone;
+  list?: boolean;
+  className?: string;
+  bodyClassName?: string;
+  bodyRef?: React.Ref<HTMLDivElement>;
+  onBodyScroll?: (e: UIEvent<HTMLDivElement>) => void;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      className={cn(
+        "flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card",
+        className,
+      )}
+    >
+      {title ? (
+        <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border bg-card px-3">
+          {live ? (
+            <span
+              className={cn(
+                "h-1.5 w-1.5 shrink-0 rounded-full",
+                palette.running.bg,
+              )}
+            />
+          ) : null}
+          <h2 className="text-[11px] font-semibold text-foreground">{title}</h2>
+          <span className={cn("text-[11px] tabular-nums", palette.meta)}>
+            {count}
+          </span>
+        </header>
+      ) : null}
+      <div
+        ref={bodyRef}
+        onScroll={onBodyScroll}
+        data-ai-work-zone={zone}
+        data-ai-work-list={list ? "" : undefined}
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto px-1.5 py-1",
+          bodyClassName,
+        )}
+      >
+        {children}
+      </div>
+    </section>
+  );
+}
+
+function Pill({
+  className,
+  dot,
+  title,
+  live,
+  background,
+  children,
+}: {
+  className?: string;
+  dot?: string;
+  title?: string;
+  live?: "0" | "1";
+  background?: number;
+  children: ReactNode;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-5 min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2 text-[11px]",
+        className,
+      )}
+      title={title}
+      data-ai-work-live={live}
+      data-ai-work-background={background}
+    >
+      {dot ? (
+        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dot)} />
+      ) : null}
+      <span className="truncate">{children}</span>
+    </span>
+  );
+}
+
+function Empty({
+  title,
+  hint,
+  palette,
+}: {
+  title: string;
+  hint?: string;
+  palette: Palette;
+}) {
+  return (
+    <div
+      className="flex flex-1 flex-col items-center justify-center gap-1 px-6 py-10 text-center"
+      data-ai-work-empty={title}
+    >
+      <span className="mb-2 flex h-14 w-14 items-center justify-center rounded-full bg-accent">
+        <HugeiconsIcon
+          icon={Comment01Icon}
+          size={26}
+          className={palette.meta}
+        />
+      </span>
+      <p className="text-[13px] font-medium text-foreground">{title}</p>
+      {hint ? (
+        <p className={cn("text-[11px] leading-relaxed", palette.meta)}>
+          {hint}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
+  const { resolvedMode, activeTheme } = useTheme();
+  const palette = useMemo(
+    () => paletteFor(activeTheme, resolvedMode),
+    [activeTheme, resolvedMode],
+  );
+  const { pick, resolving } = useSessionScope(scope, active);
+  const feed = useWorkFeed({
+    active: active && pick.session !== null,
+    sessionId: pick.session,
+  });
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const [stagesOpen, setStagesOpen] = useState<Record<string, boolean>>({});
+  const [clock, setClock] = useState(() => Date.now());
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const listContentRef = useRef<HTMLDivElement | null>(null);
+  const followRef = useRef(true);
+
+  // "Ao vivo" is about recency and each clock about which day is today, so
+  // the panel needs a clock even while no byte arrives to move anything.
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setClock(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+
+  // Sub-agent rows have their stage; the zones take the main session's rows.
+  const items = useMemo(() => feed.items.filter((i) => !i.agent), [feed.items]);
+  const stages = feed.stages;
+  const zones = useMemo(() => splitZones(items, stages), [items, stages]);
+  const done = useMemo(
+    () =>
+      showAll
+        ? { visible: zones.done, hidden: 0 }
+        : clipDone(zones.done, RENDER_LIMIT),
+    [zones.done, showAll],
+  );
+  // "Done" is newest first: the newest thing done is the first on the list.
+  const lastDoneKey = zones.done.length ? topKey(zones.done[0]) : "";
+
+  // "Feito" follows its start while the person has not scrolled down to
+  // read. Something starting to run above does not move the list below: only
+  // a new thing done does. Until the next one, whatever makes the list grow
+  // below (older rows arriving, a card's rows) keeps it at the start.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new last thing done, or a new session, re-arms the observer and goes to the start at once
+  useEffect(() => {
+    const node = listRef.current;
+    const content = listContentRef.current;
+    if (!node || !content) return;
+    const toStart = () => {
+      if (followRef.current) node.scrollTop = 0;
+    };
+    toStart();
+    // Rows that arrive above the viewport (a card growing) push the content
+    // down; following means going back to the start.
+    const observer = new ResizeObserver(toStart);
+    observer.observe(content);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [lastDoneKey]);
+
+  const onScroll = useCallback(() => {
+    const node = listRef.current;
+    if (!node) return;
+    followRef.current = node.scrollTop < 24;
+  }, []);
+
+  const activate = useCallback(
+    (item: WorkItem) => {
+      if (item.file) {
+        onOpenFile(item.file.path, item.file.line);
+        return;
+      }
+      // Opening a detail grows the list below the chosen row: nothing must
+      // jump back to the start and push that row out of view.
+      followRef.current = false;
+      setExpanded((current) => (current === item.id ? null : item.id));
+    },
+    [onOpenFile],
+  );
+
+  const toggleStage = useCallback((agent: string) => {
+    setStagesOpen((current) => ({
+      ...current,
+      [agent]: !(agent in current ? current[agent] : true),
+    }));
+  }, []);
+
+  // A new session starts a new list: nothing of the previous one stays open.
+  const listedSession = useRef<string | null>(null);
+  useEffect(() => {
+    if (listedSession.current === feed.sessionId) return;
+    listedSession.current = feed.sessionId;
+    setExpanded(null);
+    setShowAll(false);
+    setStagesOpen({});
+    followRef.current = true;
+  });
+
+  const live =
+    feed.lastActionMs !== null && clock - feed.lastActionMs < LIVE_WINDOW_MS;
+  const hidden = done.hidden;
+  const lastAction = formatClock(feed.lastActionMs, clock) || "--:--:--";
+  const showingItems = feed.phase === "live" && feed.items.length > 0;
+  // Only the empty state centers in the body; with rows, the body is a plain
+  // block, or a flex line would squeeze an agent card below its rows.
+  const emptyList =
+    pick.session === null ||
+    feed.phase === "idle" ||
+    feed.phase === "loading" ||
+    feed.phase === "missing" ||
+    feed.items.length === 0;
+  const renderTop = (top: TopItem) =>
+    top.kind === "row" ? (
+      <Row
+        key={top.item.id}
+        item={top.item}
+        open={expanded === top.item.id}
+        background={false}
+        now={clock}
+        onActivate={activate}
+        palette={palette}
+      />
+    ) : (
+      <StageCard
+        key={top.stage.agent}
+        stage={top.stage}
+        open={
+          top.stage.agent in stagesOpen ? stagesOpen[top.stage.agent] : true
+        }
+        onToggle={() => toggleStage(top.stage.agent)}
+        openId={expanded}
+        now={clock}
+        onActivate={activate}
+        palette={palette}
+      />
+    );
+
+  return (
+    <section
+      className={cn(
+        "flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-2",
+        palette.surface,
+      )}
+      aria-label="AI at Work"
+      data-ai-work-phase={feed.phase}
+      data-ai-work-tab={scope.tabId ?? ""}
+      data-ai-work-session={feed.sessionId ?? ""}
+      data-ai-work-origin={pick.why}
+      data-ai-work-tz={SAO_PAULO_TZ}
+      data-ai-work-count={feed.items.length}
+      data-ai-work-stages={stages.length}
+    >
+      <header
+        className={cn(
+          "sticky top-0 z-10 -mt-2 flex shrink-0 flex-col gap-1.5 px-1 pb-0.5 pt-2.5",
+          palette.surface,
+        )}
+      >
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h1 className="shrink-0 text-[13px] font-semibold text-foreground">
+            AI at Work
+          </h1>
+          <span
+            className="min-w-0 max-w-[45%] shrink-0 truncate text-xs font-medium text-foreground"
+            title={scope.cwd ?? ""}
+          >
+            {scope.tabTitle ?? "aba"}
+          </span>
+          {feed.sessionId ? (
+            <span
+              className={cn(
+                "shrink-0 font-mono text-[11px]",
+                palette.metaSurface,
+              )}
+              title={`Id da sessão: ${feed.sessionId}`}
+            >
+              {feed.sessionId.slice(0, 8)}
+            </span>
+          ) : null}
+          <span
+            className={cn(
+              "ml-auto min-w-0 truncate text-[11px]",
+              palette.metaSurface,
+            )}
+            title={ORIGIN_LABEL[pick.why]}
+          >
+            {ORIGIN_SHORT[pick.why]}
+          </span>
+        </div>
+        {feed.sessionId ? (
+          <div className="flex flex-wrap gap-1">
+            {feed.model ? (
+              <Pill className={palette.pill}>{feed.model}</Pill>
+            ) : null}
+            {feed.phase === "live" ? (
+              <Pill
+                live={live ? "1" : "0"}
+                title="Última ação lida do transcript"
+                className={cn(
+                  palette.pill,
+                  live && "font-medium text-foreground",
+                )}
+                dot={live ? palette.done.bg : undefined}
+              >
+                {live ? (
+                  "ao vivo"
+                ) : (
+                  <>
+                    última ação <span data-ai-work-clock>{lastAction}</span>
+                  </>
+                )}
+              </Pill>
+            ) : null}
+            {zones.now.length > 0 ? (
+              <Pill className={palette.pill} dot={palette.running.bg}>
+                {zones.now.length} em andamento
+              </Pill>
+            ) : null}
+            {feed.backgroundAgents > 0 ? (
+              <Pill
+                className={palette.pill}
+                dot={palette.agent.bg}
+                background={feed.backgroundAgents}
+              >
+                {feed.backgroundAgents} em segundo plano
+              </Pill>
+            ) : null}
+            <span
+              className={cn(
+                "ml-auto shrink-0 text-[11px]",
+                palette.metaSurface,
+              )}
+              title={`Todo horário deste painel é de ${SAO_PAULO_TZ}.`}
+            >
+              Horário de Brasília
+            </span>
+          </div>
+        ) : null}
+      </header>
+
+      {feed.phase === "error" ? (
+        <p
+          className="flex shrink-0 items-start gap-2 break-words rounded-xl border border-border bg-card px-3 py-2 text-[11px] text-foreground"
+          role="alert"
+        >
+          <HugeiconsIcon
+            icon={Cancel01Icon}
+            size={13}
+            className={cn("mt-px shrink-0", palette.error.text)}
+          />
+          Não consegui ler a sessão: {feed.error}
+        </p>
+      ) : null}
+      {feed.truncated ? (
+        <p className="flex shrink-0 items-center gap-2 break-words rounded-xl border border-border bg-card px-3 py-2 text-[11px] text-foreground">
+          <HugeiconsIcon
+            icon={Alert01Icon}
+            size={13}
+            className={cn("shrink-0", palette.meta)}
+          />
+          Sessão muito longa: mostrando as últimas ações.
+        </p>
+      ) : null}
+
+      {showingItems ? (
+        <Section
+          title="Sendo feito agora"
+          count={zones.now.length}
+          live={zones.now.length > 0}
+          palette={palette}
+          zone="now"
+          className="max-h-[40%] shrink-0"
+        >
+          {zones.now.length > 0 ? (
+            <div className="flex flex-col gap-1">
+              {zones.now.map(renderTop)}
+            </div>
+          ) : (
+            <p
+              data-ai-work-now-empty
+              className={cn("px-2 py-1.5 text-[11px]", palette.meta)}
+            >
+              Nada em andamento
+            </p>
+          )}
+        </Section>
+      ) : null}
+
+      {feed.changes.length > 0 ? (
+        <Section
+          title="Modificações"
+          count={feed.changes.length}
+          live={false}
+          palette={palette}
+          className="shrink-0"
+        >
+          <div
+            data-ai-work-changes
+            className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto px-1 py-1.5"
+          >
+            {feed.changes.map((file) => (
+              <button
+                key={file.path}
+                type="button"
+                data-ai-work-change={file.path}
+                title={file.path}
+                onClick={() => onOpenFile(file.path, file.last.file?.line)}
+                className={cn(
+                  "flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-[11px] text-foreground outline-none transition-colors duration-[var(--dur-base)] focus-visible:ring-2 focus-visible:ring-primary/40",
+                  palette.chip,
+                  palette.chipHover,
+                )}
+              >
+                <span className="truncate font-mono">{file.name}</span>
+                <span
+                  className={cn(
+                    "shrink-0 font-semibold tabular-nums",
+                    palette.chipAdded,
+                  )}
+                >
+                  +{file.added}
+                </span>
+                <span
+                  className={cn(
+                    "shrink-0 font-semibold tabular-nums",
+                    palette.chipRemoved,
+                  )}
+                >
+                  -{file.removed}
+                </span>
+                {file.created ? (
+                  <span
+                    className={cn("shrink-0 font-medium", palette.chipCreated)}
+                  >
+                    novo
+                  </span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+
+      <Section
+        title={emptyList ? undefined : "Feito"}
+        count={zones.done.length}
+        palette={palette}
+        zone="done"
+        list
+        className="min-h-[88px] flex-1"
+        bodyRef={listRef}
+        onBodyScroll={onScroll}
+        bodyClassName={emptyList ? "flex flex-col" : undefined}
+      >
+        {pick.session === null ? (
+          scope.tabId === null ? (
+            <Empty title="Nenhuma aba de terminal aberta." palette={palette} />
+          ) : pick.why === "ambiguous" ? (
+            <Empty
+              title="Dois painéis com sessão e nenhum focado."
+              hint="Clique no painel cuja IA você quer acompanhar."
+              palette={palette}
+            />
+          ) : resolving ? (
+            <Empty title="Procurando a sessão desta aba…" palette={palette} />
+          ) : (
+            <Empty
+              title="Ainda não há sessão de IA nesta aba."
+              hint="Abra o micah ou o claude nesta aba: o que ele fizer aparece aqui."
+              palette={palette}
+            />
+          )
+        ) : feed.phase === "idle" || feed.phase === "loading" ? (
+          <Empty title="Lendo a sessão…" palette={palette} />
+        ) : feed.phase === "missing" ? (
+          <Empty
+            title="O transcript dessa sessão não existe mais."
+            palette={palette}
+          />
+        ) : feed.items.length === 0 ? (
+          <Empty title="A sessão ainda não fez nada." palette={palette} />
+        ) : (
+          <div ref={listContentRef}>
+            {zones.done.length === 0 ? (
+              <p className={cn("px-2 py-2 text-[11px]", palette.meta)}>
+                Nada feito ainda nesta sessão.
+              </p>
+            ) : null}
+            {done.visible.map(renderTop)}
+            {hidden > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowAll(true)}
+                className={cn(
+                  "mt-1 w-full cursor-pointer rounded-md px-2 py-1.5 text-left text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40",
+                  palette.meta,
+                )}
+              >
+                Mostrar as {hidden} ações anteriores
+              </button>
+            ) : null}
+          </div>
+        )}
+      </Section>
+    </section>
+  );
+}

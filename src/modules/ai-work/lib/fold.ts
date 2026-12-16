@@ -1,0 +1,630 @@
+/**
+ * Folds transcript lines into the list the panel shows: one item per prompt,
+ * per thing the model said and per tool call, with the tool result joined
+ * back onto its call. Incremental by design: lines arrive as new bytes are
+ * read, and nothing is ever re-read.
+ */
+import {
+  type Block,
+  asRecord,
+  parseTranscriptLine,
+  toEpochMs,
+} from "./transcript";
+import {
+  basename,
+  detailText,
+  normalizePath,
+  resultText,
+  summarizeTool,
+  titleText,
+} from "./titles";
+
+export type ItemStatus = "running" | "done" | "error" | "interrupted" | "stale";
+
+export type WorkItem = {
+  /** Stable: `<stream>:<n>`, where stream is `main` or a sub-agent id. */
+  id: string;
+  ts?: string;
+  kind: "prompt" | "say" | "tool";
+  title: string;
+  status: ItemStatus;
+  /** Whole hours without a line in the stream, when `stale`. */
+  staleHours?: number;
+  tool?: string;
+  file?: { path: string; line?: number };
+  change?: { added: number; removed: number; created: boolean };
+  /** Short detail shown when the row is expanded. */
+  input: string;
+  output: string;
+  /** Model that produced this row, when the transcript says. */
+  model?: string;
+  /** Item id of the `Agent` call that launched the sub-agent behind this row. */
+  parent?: string;
+  /** Sub-agent whose transcript this row comes from; absent on the main session's. */
+  agent?: string;
+  /** Sub-agent a delegation launched, once the harness names it. */
+  agentId?: string;
+  /** Prompt of a delegation: what ties a sub-agent transcript to its call. */
+  delegation?: string;
+  toolUseId?: string;
+};
+
+/** A tool call still waiting for its result, and the message that made it. */
+type PendingCall = { item: WorkItem; messageId: string | symbol };
+
+/**
+ * What a stream says about a sub-agent of the session, with the carimbo of
+ * the line that said it. `taskId` is the harness's own id, without `agent-`.
+ */
+export type StreamSignal =
+  | { kind: "interrupted-notice"; atMs: number }
+  | {
+      kind: "notice-stopped" | "notice-completed" | "task-stop";
+      taskId: string;
+      atMs: number;
+    };
+
+/** What says a sub-agent is over: the streams' signals, or its meta file. */
+export type AgentSignal =
+  | StreamSignal
+  | { kind: "meta-finished"; atMs: number };
+
+export type Fold = {
+  stream: string;
+  items: WorkItem[];
+  byToolUseId: Map<string, WorkItem>;
+  /** First prompt of a sub-agent transcript: what the delegation asked for. */
+  firstPrompt: string | null;
+  model?: string;
+  lastStopReason?: string;
+  pending: PendingCall[];
+  /** Carimbo of the last line read that has one. */
+  lastLineMs: number | null;
+  /** Newest carimbo of a line that shows the model or the person went on (a line of the model that is not injected, or a request). */
+  newestSpokenMs: number | null;
+  /** What came after the model's last line: nothing, a new request, or the note that the turn was interrupted. */
+  afterModel: "none" | "request" | "interrupted";
+  /** Notes that the turn was interrupted, wherever they sit in the transcript. */
+  interruptions: number;
+  /** What this stream says: its own interruption, and the ends of the sub-agents launched from it. */
+  signals: StreamSignal[];
+};
+
+export const DETAIL_MAX = 600;
+/** Tools that launch a sub-agent: their call is what a sub-agent's rows hang under. */
+export const DELEGATE_TOOLS = new Set(["Agent", "Task", "run_subagent"]);
+/** `stop_reason`s that end a turn without calling anything. */
+const TURN_OVER = new Set(["end_turn", "stop_sequence"]);
+
+export function createFold(stream = "main"): Fold {
+  return {
+    stream,
+    items: [],
+    byToolUseId: new Map(),
+    firstPrompt: null,
+    pending: [],
+    lastLineMs: null,
+    newestSpokenMs: null,
+    afterModel: "none",
+    interruptions: 0,
+    signals: [],
+  };
+}
+
+export type PatchStats = { added: number; removed: number; line?: number };
+
+/** Lines of a text, the way an editor counts them. */
+export function lineCount(text: unknown): number {
+  if (typeof text !== "string" || text === "") return 0;
+  const parts = text.split("\n");
+  if (parts[parts.length - 1] === "") parts.pop();
+  return parts.length;
+}
+
+/** Lines added and removed by an Edit or Write, from the result's own patch. */
+export function patchStats(toolUseResult: unknown): PatchStats | null {
+  if (Array.isArray(toolUseResult)) {
+    let added = 0;
+    let removed = 0;
+    let line: number | undefined;
+    for (const part of toolUseResult) {
+      const stats = patchStats(part);
+      if (!stats) continue;
+      added += stats.added;
+      removed += stats.removed;
+      line =
+        line === undefined ? stats.line : Math.min(line, stats.line ?? line);
+    }
+    return { added, removed, line };
+  }
+  const record = asRecord(toolUseResult);
+  const hunks = record?.structuredPatch;
+  if (!Array.isArray(hunks)) return null;
+  let added = 0;
+  let removed = 0;
+  let line: number | undefined;
+  for (const hunk of hunks) {
+    const h = asRecord(hunk);
+    const lines = Array.isArray(h?.lines) ? (h.lines as unknown[]) : [];
+    for (const l of lines) {
+      if (typeof l !== "string") continue;
+      if (l.startsWith("+")) added++;
+      else if (l.startsWith("-")) removed++;
+    }
+    const start = h?.oldStart;
+    if (typeof start === "number" && Number.isFinite(start)) {
+      // The hunk starts with context lines: the edit itself is lower.
+      const changed = lines.findIndex(
+        (l) =>
+          typeof l === "string" && (l.startsWith("+") || l.startsWith("-")),
+      );
+      const at = start + Math.max(0, changed);
+      line = line === undefined ? at : Math.min(line, at);
+    }
+  }
+  return { added, removed, line };
+}
+
+function isCreate(toolUseResult: unknown): boolean {
+  const record = Array.isArray(toolUseResult)
+    ? asRecord(toolUseResult[0])
+    : asRecord(toolUseResult);
+  return record?.type === "create";
+}
+
+/** What the call asked for, in a form worth reading. */
+export function describeInput(
+  tool: string,
+  input: Record<string, unknown>,
+): string {
+  if (tool === "Write" && typeof input.content === "string") {
+    return detailText(input.content, DETAIL_MAX);
+  }
+  if (
+    (tool === "Edit" || tool === "MultiEdit") &&
+    input.old_string !== undefined
+  ) {
+    return detailText(
+      `${String(input.old_string)}\n-- vira --\n${String(input.new_string)}`,
+      DETAIL_MAX,
+    );
+  }
+  if (tool === "Bash" && typeof input.command === "string") {
+    return detailText(input.command, DETAIL_MAX);
+  }
+  try {
+    return detailText(JSON.stringify(input, null, 1), DETAIL_MAX);
+  } catch {
+    return "";
+  }
+}
+
+function fileOf(input: Record<string, unknown>): string | undefined {
+  const raw =
+    input.file_path ?? input.filePath ?? input.path ?? input.notebook_path;
+  return typeof raw === "string" && raw.trim() !== ""
+    ? normalizePath(raw)
+    : undefined;
+}
+
+function isToolUse(block: Block): boolean {
+  return (
+    (block.type === "tool_use" || block.type === "mcp_tool_use") &&
+    typeof block.name === "string"
+  );
+}
+
+function pushToolUse(
+  fold: Fold,
+  block: Block,
+  ts: string | undefined,
+  model: string | undefined,
+  messageId: string | symbol,
+): void {
+  const input = block.input ?? {};
+  const name = block.name ?? "";
+  const summary = summarizeTool(name, input);
+  const path = fileOf(input);
+  const item: WorkItem = {
+    id: `${fold.stream}:${fold.items.length}`,
+    ts,
+    kind: "tool",
+    title: summary.title,
+    status: "running",
+    model,
+    tool: name,
+    file: summary.file ?? (path ? { path } : undefined),
+    input: describeInput(name, input),
+    output: "",
+  };
+  if (summary.edit) item.change = { added: 0, removed: 0, created: false };
+  fold.items.push(item);
+  if (DELEGATE_TOOLS.has(name) && typeof input.prompt === "string")
+    item.delegation = input.prompt;
+  if (typeof block.id === "string") {
+    item.toolUseId = block.id;
+    fold.byToolUseId.set(block.id, item);
+  }
+  fold.pending.push({ item, messageId });
+}
+
+function pushToolResult(
+  fold: Fold,
+  block: Block,
+  toolUseResult: unknown,
+  atMs: number | null,
+): void {
+  const item =
+    typeof block.tool_use_id === "string"
+      ? fold.byToolUseId.get(block.tool_use_id)
+      : undefined;
+  if (!item) return;
+  // A result that arrives late wins over the interruption it was given.
+  item.status = block.is_error === true ? "error" : "done";
+  fold.pending = fold.pending.filter((call) => call.item !== item);
+  item.output = detailText(resultText(block.content), DETAIL_MAX);
+  if (DELEGATE_TOOLS.has(item.tool ?? "")) {
+    const agentId = asRecord(toolUseResult)?.agentId;
+    if (typeof agentId === "string" && agentId !== "") item.agentId = agentId;
+  }
+  if (item.tool === "TaskStop" && block.is_error !== true) {
+    const taskId = asRecord(toolUseResult)?.task_id;
+    if (typeof taskId === "string" && taskId !== "" && atMs !== null)
+      fold.signals.push({ kind: "task-stop", taskId, atMs });
+  }
+  const stats = item.change ? patchStats(toolUseResult) : null;
+  if (item.change && stats) {
+    const created = isCreate(toolUseResult);
+    // A file the harness just created comes back with an empty patch: its
+    // lines are the ones written.
+    const content = asRecord(
+      Array.isArray(toolUseResult) ? toolUseResult[0] : toolUseResult,
+    )?.content;
+    item.change = {
+      added: created && stats.added === 0 ? lineCount(content) : stats.added,
+      removed: stats.removed,
+      created,
+    };
+    if (stats.line !== undefined)
+      item.file = { ...(item.file ?? { path: "" }), line: stats.line };
+  }
+}
+
+/** Calls still waiting whose message is not `own` never get their result: the stream went on past them. */
+function interruptOtherMessages(fold: Fold, own?: string | symbol): void {
+  const kept: PendingCall[] = [];
+  for (const call of fold.pending) {
+    if (own === undefined || call.messageId !== own)
+      call.item.status = "interrupted";
+    else kept.push(call);
+  }
+  fold.pending = kept;
+}
+
+/** The model spoke again, or the person asked again: the note that the turn was interrupted is behind. */
+function movePastInterrupt(fold: Fold, what: "none" | "request"): void {
+  fold.afterModel = what;
+  fold.signals = fold.signals.filter((s) => s.kind !== "interrupted-notice");
+}
+
+function readCarimbo(
+  fold: Fold,
+  ts: string | undefined,
+  spoken: boolean,
+): number | null {
+  const atMs = toEpochMs(ts);
+  if (atMs !== null) {
+    fold.lastLineMs = atMs;
+    if (spoken && (fold.newestSpokenMs === null || atMs > fold.newestSpokenMs))
+      fold.newestSpokenMs = atMs;
+  }
+  return atMs;
+}
+
+export function pushLine(fold: Fold, line: string): void {
+  const parsed = parseTranscriptLine(line);
+  if (parsed.kind === "noise") return;
+  const atMs = readCarimbo(
+    fold,
+    parsed.ts,
+    parsed.kind === "prompt" ||
+      (parsed.kind === "turn" &&
+        parsed.role === "assistant" &&
+        parsed.isMeta !== true),
+  );
+  if (parsed.kind === "prompt") {
+    if (fold.firstPrompt === null) fold.firstPrompt = parsed.text;
+    interruptOtherMessages(fold);
+    movePastInterrupt(fold, "request");
+    fold.items.push({
+      id: `${fold.stream}:${fold.items.length}`,
+      ts: parsed.ts,
+      kind: "prompt",
+      title: `Pedido: ${titleText(parsed.text)}`,
+      status: "done",
+      input: detailText(parsed.text, DETAIL_MAX),
+      output: "",
+    });
+    return;
+  }
+  if (parsed.kind === "notice") {
+    if (parsed.notice === "interrupted") {
+      interruptOtherMessages(fold);
+      fold.afterModel = "interrupted";
+      fold.interruptions++;
+      if (atMs !== null)
+        fold.signals.push({ kind: "interrupted-notice", atMs });
+    } else if (
+      atMs !== null &&
+      parsed.taskId !== "" &&
+      (parsed.status === "stopped" || parsed.status === "completed")
+    ) {
+      fold.signals.push({
+        kind:
+          parsed.status === "stopped" ? "notice-stopped" : "notice-completed",
+        taskId: parsed.taskId,
+        atMs,
+      });
+    }
+    return;
+  }
+  if (parsed.role === "assistant") {
+    const messageId = parsed.messageId ?? Symbol("message");
+    if (parsed.isMeta !== true) {
+      // A line the harness injected (isMeta) is not the model going on.
+      interruptOtherMessages(fold, messageId);
+      movePastInterrupt(fold, "none");
+    }
+    if (parsed.model) fold.model = parsed.model;
+    if (parsed.stopReason) fold.lastStopReason = parsed.stopReason;
+    for (const block of parsed.blocks) {
+      if (
+        block.type === "text" &&
+        typeof block.text === "string" &&
+        block.text.trim()
+      ) {
+        fold.items.push({
+          id: `${fold.stream}:${fold.items.length}`,
+          ts: parsed.ts,
+          kind: "say",
+          title: `Disse ${titleText(block.text)}`,
+          status: "done",
+          model: parsed.model,
+          input: detailText(block.text, DETAIL_MAX),
+          output: "",
+        });
+      } else if (isToolUse(block)) {
+        pushToolUse(fold, block, parsed.ts, parsed.model, messageId);
+      }
+    }
+    return;
+  }
+  for (const block of parsed.blocks) {
+    if (block.type === "tool_result")
+      pushToolResult(fold, block, parsed.toolUseResult, atMs);
+  }
+}
+
+export function hasRunningTools(fold: Fold): boolean {
+  return fold.items.some(
+    (item) => item.kind === "tool" && item.status === "running",
+  );
+}
+
+export function hasInterruptedCall(fold: Fold): boolean {
+  return fold.items.some(
+    (item) => item.kind === "tool" && item.status === "interrupted",
+  );
+}
+
+/**
+ * The model's last line ended its turn, nothing opened another since, and
+ * no tool call is still waiting for a result.
+ */
+export function isSettled(fold: Fold): boolean {
+  return (
+    TURN_OVER.has(fold.lastStopReason ?? "") &&
+    fold.afterModel === "none" &&
+    !hasRunningTools(fold)
+  );
+}
+
+/** A stream with no line and no write for longer than this is not at work. */
+export const IDLE_SECONDS = 60 * 60;
+
+/**
+ * Seconds since the newest of the last line read and the file's last write.
+ * 0 when neither is known: a stream nothing is known about is never idle.
+ */
+export function streamIdleSeconds(
+  lastLineMs: number | null,
+  fileMtimeMs: number | null,
+  nowMs: number,
+): number {
+  const newest = Math.max(lastLineMs ?? 0, fileMtimeMs ?? 0);
+  if (newest === 0) return 0;
+  return Math.max(0, (nowMs - newest) / 1000);
+}
+
+export type AgentState = {
+  status: "done" | "interrupted" | "running";
+  /** What decided it: the kind of the signal that won, `turn-over`, or `none`. */
+  why: "turn-over" | AgentSignal["kind"] | "none";
+};
+
+/** A line of the agent written this long after a signal shows it went on: the signal no longer counts. */
+export const RESUME_GRACE_MS = 60_000;
+
+const STOP_KINDS = new Set<AgentSignal["kind"]>([
+  "interrupted-notice",
+  "notice-stopped",
+  "task-stop",
+]);
+/** Ties go to the kind that says the least: a stop beats an end, an end beats the meta file. */
+const SIGNAL_RANK: Record<AgentSignal["kind"], number> = {
+  "interrupted-notice": 0,
+  "notice-stopped": 1,
+  "task-stop": 2,
+  "notice-completed": 3,
+  "meta-finished": 4,
+};
+
+/**
+ * Where a sub-agent stands, from its transcript and every signal about it.
+ * Never stored: derived again at each publication, so an agent that resumes
+ * goes back to running the moment its transcript says so. A signal only
+ * counts while the agent has not gone on past it: a line of the model, or a
+ * new request, more than a minute after it voids it. A result the harness
+ * writes late says nothing about the agent, so it does not.
+ */
+export function deriveAgentState(
+  fold: Fold,
+  signals: readonly AgentSignal[],
+): AgentState {
+  if (isSettled(fold)) return { status: "done", why: "turn-over" };
+  const newest = fold.newestSpokenMs;
+  let latest: AgentSignal | null = null;
+  for (const signal of signals) {
+    if (newest !== null && newest > signal.atMs + RESUME_GRACE_MS) continue;
+    if (
+      !latest ||
+      signal.atMs > latest.atMs ||
+      (signal.atMs === latest.atMs &&
+        SIGNAL_RANK[signal.kind] < SIGNAL_RANK[latest.kind])
+    )
+      latest = signal;
+  }
+  if (!latest) return { status: "running", why: "none" };
+  if (STOP_KINDS.has(latest.kind))
+    return { status: "interrupted", why: latest.kind };
+  if (latest.kind === "notice-completed")
+    return { status: "done", why: latest.kind };
+  return hasInterruptedCall(fold) || fold.interruptions > 0
+    ? { status: "interrupted", why: latest.kind }
+    : { status: "done", why: latest.kind };
+}
+
+/** Files changed in this fold, with the totals of every edit to each. */
+export type ChangedFile = {
+  path: string;
+  name: string;
+  added: number;
+  removed: number;
+  created: boolean;
+  /** Newest item that touched it: what a click opens. */
+  last: WorkItem;
+};
+
+export function changedFiles(items: WorkItem[]): ChangedFile[] {
+  const byPath = new Map<string, ChangedFile>();
+  for (const item of items) {
+    if (!item.file || !item.change) continue;
+    const path = item.file.path;
+    const existing = byPath.get(path);
+    if (existing) {
+      existing.added += item.change.added;
+      existing.removed += item.change.removed;
+      existing.created = existing.created || item.change.created;
+      existing.last = item;
+    } else {
+      byPath.set(path, {
+        path,
+        name: basename(path),
+        added: item.change.added,
+        removed: item.change.removed,
+        created: item.change.created,
+        last: item,
+      });
+    }
+  }
+  return [...byPath.values()];
+}
+
+/** One sub-agent on stage: its rows, under the delegation that launched it. */
+export type Stage = {
+  /** Sub-agent id. */
+  agent: string;
+  /** Item id of the delegation (`Agent` call), or null until it is tied. */
+  delegation: string | null;
+  /** The delegation's text without its verb, or `Sub-agente <8 hex>`. */
+  title: string;
+  status: ItemStatus;
+  /** Whole hours without a line in the agent's stream, when `stale`. */
+  staleHours?: number;
+  /** Model of the sub-agent's newest row that names one. */
+  model?: string;
+  /** The agent's rows, in the order they arrived. */
+  items: WorkItem[];
+  changes: ChangedFile[];
+};
+
+/** What the feed derived for a sub-agent: its state and, when `stale`, for how long. */
+export type AgentView = { status: ItemStatus; staleHours?: number };
+
+/** `agent-ae0f48925f8d67260` reads as `ae0f4892`. */
+export function shortAgent(agent: string): string {
+  return agent.replace(/^agent-/, "").slice(0, 8);
+}
+
+/**
+ * Groups the sub-agent rows by agent. Tied to a delegation, a stage has its
+ * status, since the feed already makes the delegation follow the sub-agent;
+ * not tied, it has the state the feed derived for the agent.
+ * Running stages come first, then the oldest.
+ */
+export function buildStages(
+  items: readonly WorkItem[],
+  stateOf: (agent: string) => AgentView,
+): Stage[] {
+  const byId = new Map<string, WorkItem>();
+  for (const item of items) byId.set(item.id, item);
+  const stages = new Map<string, Stage>();
+  for (const item of items) {
+    const agent = item.agent;
+    if (agent === undefined) continue;
+    let stage = stages.get(agent);
+    if (!stage) {
+      const delegation = item.parent ?? null;
+      const call = delegation === null ? undefined : byId.get(delegation);
+      const view: AgentView = call
+        ? { status: call.status, staleHours: call.staleHours }
+        : stateOf(agent);
+      const status = view.status;
+      const staleHours = view.staleHours;
+      stage = {
+        agent,
+        delegation,
+        title: call
+          ? call.title.replace(/^Delegou /, "")
+          : `Sub-agente ${shortAgent(agent)}`,
+        status,
+        items: [],
+        changes: [],
+      };
+      if (status === "stale" && staleHours !== undefined)
+        stage.staleHours = staleHours;
+      stages.set(agent, stage);
+    }
+    if (item.model !== undefined) stage.model = item.model;
+    stage.items.push(item);
+  }
+  const ordered = [...stages.values()];
+  for (const stage of ordered) stage.changes = changedFiles(stage.items);
+  // ISO timestamps with the same zone sort as plain strings.
+  const firstTs = (stage: Stage) => stage.items[0]?.ts ?? "";
+  ordered.sort((a, b) => {
+    const running = (stage: Stage) => stage.status === "running";
+    if (running(a) !== running(b)) return running(a) ? -1 : 1;
+    return firstTs(a) < firstTs(b) ? -1 : firstTs(a) > firstTs(b) ? 1 : 0;
+  });
+  // Two agents under one delegation, or two delegations described the same
+  // way, would read as one card: the id's first characters tell them apart.
+  const sameTitle = new Map<string, number>();
+  for (const stage of ordered)
+    sameTitle.set(stage.title, (sameTitle.get(stage.title) ?? 0) + 1);
+  for (const stage of ordered) {
+    if ((sameTitle.get(stage.title) ?? 0) > 1)
+      stage.title = `${stage.title} · ${shortAgent(stage.agent)}`;
+  }
+  return ordered;
+}

@@ -1,0 +1,397 @@
+import { describe, expect, it } from "vitest";
+import {
+  isHarnessNotice,
+  normalizeTs,
+  parseTranscriptLine,
+  toEpochMs,
+} from "./transcript";
+
+const TS = "2026-12-08T18:42:17.407Z";
+
+describe("parseTranscriptLine", () => {
+  it("a typed line with only the exact type counts", () => {
+    const toolUse = {
+      type: "api-request-blob",
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }],
+      },
+    };
+    expect(parseTranscriptLine(JSON.stringify(toolUse))).toEqual({
+      kind: "noise",
+    });
+    expect(
+      parseTranscriptLine(JSON.stringify({ type: "mode", mode: "default" })),
+    ).toEqual({
+      kind: "noise",
+    });
+    expect(
+      parseTranscriptLine(JSON.stringify({ type: "assistantx", message: {} })),
+    ).toEqual({
+      kind: "noise",
+    });
+  });
+
+  it("garbage, non-objects and empty lines are noise", () => {
+    for (const bad of ["", "not json", "[1,2]", "null", "42", "{", "{}"]) {
+      expect(parseTranscriptLine(bad), bad).toEqual({ kind: "noise" });
+    }
+  });
+
+  it("a tool call keeps its id, name and input", () => {
+    const line = {
+      type: "assistant",
+      timestamp: TS,
+      message: {
+        role: "assistant",
+        model: "glm-5.4",
+        stop_reason: "tool_use",
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_1",
+            name: "Edit",
+            input: { file_path: "/a.ts" },
+          },
+        ],
+      },
+    };
+    expect(parseTranscriptLine(JSON.stringify(line))).toEqual({
+      kind: "turn",
+      role: "assistant",
+      model: "glm-5.4",
+      stopReason: "tool_use",
+      ts: TS,
+      blocks: [
+        {
+          type: "tool_use",
+          id: "toolu_1",
+          name: "Edit",
+          input: { file_path: "/a.ts" },
+        },
+      ],
+    });
+  });
+
+  it("a tool result is a user turn, with or without is_error, content string or array", () => {
+    const mk = (content: unknown, is_error?: boolean) =>
+      JSON.stringify({
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "toolu_1",
+              content,
+              ...(is_error !== undefined && { is_error }),
+            },
+          ],
+        },
+        toolUseResult: { stdout: "ok" },
+      });
+    const text = parseTranscriptLine(mk("ok", false)) as {
+      kind: string;
+      blocks: { content: unknown; is_error?: boolean }[];
+      toolUseResult?: unknown;
+    };
+    expect(text.kind).toBe("turn");
+    expect(text.blocks[0]).toEqual({
+      type: "tool_result",
+      tool_use_id: "toolu_1",
+      content: "ok",
+      is_error: false,
+    });
+    expect(text.toolUseResult).toEqual({ stdout: "ok" });
+    const arr = parseTranscriptLine(mk([{ type: "text", text: "x" }])) as {
+      blocks: { content: unknown; is_error?: boolean }[];
+    };
+    expect(arr.blocks[0].content).toEqual([{ type: "text", text: "x" }]);
+    expect(arr.blocks[0]).not.toHaveProperty("is_error");
+  });
+
+  it("a person's message is a prompt; an injected one is not", () => {
+    expect(
+      parseTranscriptLine(
+        JSON.stringify({
+          type: "user",
+          timestamp: TS,
+          message: { role: "user", content: "conserta a aba" },
+        }),
+      ),
+    ).toEqual({
+      kind: "prompt",
+      text: "conserta a aba",
+      ts: TS,
+    });
+    expect(
+      parseTranscriptLine(
+        JSON.stringify({
+          type: "user",
+          isMeta: true,
+          message: {
+            role: "user",
+            content: "<system-reminder>x</system-reminder>",
+          },
+        }),
+      ),
+    ).toEqual({
+      kind: "turn",
+      role: "user",
+      isMeta: true,
+      blocks: [{ type: "text", text: "<system-reminder>x</system-reminder>" }],
+    });
+  });
+
+  it("exposes message.id on a turn and on a request, and says nothing when the line has none", () => {
+    const turn = parseTranscriptLine(
+      JSON.stringify({
+        type: "assistant",
+        timestamp: TS,
+        message: {
+          id: "msg_01HXYZ",
+          role: "assistant",
+          model: "glm-5.4",
+          content: [{ type: "text", text: "oi" }],
+        },
+      }),
+    );
+    expect(turn).toMatchObject({ kind: "turn", messageId: "msg_01HXYZ" });
+    expect(turn).not.toHaveProperty("isMeta");
+    expect(
+      parseTranscriptLine(
+        JSON.stringify({
+          type: "user",
+          message: { id: "msg_01PROMPT", role: "user", content: "conserta" },
+        }),
+      ),
+    ).toMatchObject({
+      kind: "prompt",
+      text: "conserta",
+      messageId: "msg_01PROMPT",
+    });
+    // No id, an empty one, or one that is not a string: the line is a message of its own.
+    for (const id of [undefined, "", 42]) {
+      const line = parseTranscriptLine(
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            id,
+            role: "assistant",
+            content: [{ type: "text", text: "oi" }],
+          },
+        }),
+      );
+      expect(line).not.toHaveProperty("messageId");
+    }
+  });
+
+  it("lines the harness writes as the user are not a request", () => {
+    // Measured on real sessions: about a fifth of the plain user lines.
+    for (const text of [
+      "<command-name>/clear</command-name>",
+      "<local-command-stdout>ok</local-command-stdout>",
+      "<bash-input>ls</bash-input>",
+      "<bash-stdout>a</bash-stdout>",
+      "  <command-message>pdi</command-message>",
+    ]) {
+      expect(
+        parseTranscriptLine(
+          JSON.stringify({
+            type: "user",
+            message: { role: "user", content: text },
+          }),
+        ),
+        text,
+      ).toMatchObject({ kind: "turn" });
+    }
+    expect(
+      parseTranscriptLine(
+        JSON.stringify({
+          type: "user",
+          message: { role: "user", content: "<b>conserta</b> a aba" },
+        }),
+      ),
+    ).toMatchObject({ kind: "prompt" });
+    expect(isHarnessNotice("<meuprompt>oi</meuprompt>")).toBe(false);
+  });
+
+  it("the interruption notes and the artifact marker are not a request", () => {
+    // Written by the harness in the user's voice when the person stops a turn.
+    const line = (content: unknown) =>
+      parseTranscriptLine(
+        JSON.stringify({ type: "user", message: { role: "user", content } }),
+      );
+
+    // The note that the person stopped the turn is typed: it ends calls and agents.
+    for (const text of [
+      "[Request interrupted by user]",
+      "[Request interrupted by user for tool use]",
+      "  [Request interrupted by user]\n<system-reminder>x</system-reminder>",
+    ]) {
+      expect(isHarnessNotice(text), text).toBe(true);
+      expect(
+        parseTranscriptLine(
+          JSON.stringify({
+            type: "user",
+            timestamp: TS,
+            message: { role: "user", content: text },
+          }),
+        ),
+        text,
+      ).toEqual({ kind: "notice", notice: "interrupted", ts: TS });
+    }
+    // As a block of text too, not only as a string.
+    expect(
+      line([{ type: "text", text: "[Request interrupted by user]" }]),
+    ).toEqual({ kind: "notice", notice: "interrupted" });
+
+    // The other harness notes stay plain user turns.
+    for (const text of [
+      "<artifact-content-authored-by-others/>",
+      "<artifact-content-authored-by-others>",
+    ]) {
+      expect(isHarnessNotice(text), text).toBe(true);
+      expect(line(text), text).toMatchObject({ kind: "turn" });
+    }
+    expect(isHarnessNotice("[Fix] the interrupt handler")).toBe(false);
+  });
+
+  it("the harness's note about a sub-agent is typed, as a string or as a block, and is never a request", () => {
+    // Shape measured on a real session: one user line per agent that ended,
+    // `<task-id>` without the `agent-` prefix, `<tool-use-id>` when it concluded.
+    const stopped = [
+      "<task-notification>",
+      "<task-id>a2a615c382cb2e500</task-id>",
+      "<status>stopped</status>",
+      "<summary>The sub-agent was stopped...</summary>",
+      "</task-notification>",
+    ].join("\n");
+    const completed = [
+      "<task-notification>",
+      "<task-id>ae0f48925f8d67260</task-id>",
+      "<status>completed</status>",
+      "<summary>Done.</summary>",
+      "<tool-use-id>toolu_01ABC</tool-use-id>",
+      "<result>ok</result>",
+      "</task-notification>",
+    ].join("\n");
+    const line = (content: unknown, extra: Record<string, unknown> = {}) =>
+      parseTranscriptLine(
+        JSON.stringify({
+          type: "user",
+          timestamp: TS,
+          message: { role: "user", content },
+          ...extra,
+        }),
+      );
+
+    const expectStopped = {
+      kind: "notice",
+      notice: "task-notification",
+      taskId: "a2a615c382cb2e500",
+      status: "stopped",
+      ts: TS,
+    };
+    expect(line(stopped)).toEqual(expectStopped);
+    // The same text in a text block.
+    expect(line([{ type: "text", text: stopped }])).toEqual(expectStopped);
+    // The notification can sit in a line that carries other fields.
+    expect(line(stopped, { toolUseResult: { stdout: "" } })).toEqual(
+      expectStopped,
+    );
+    // A line the harness injected as meta is not typed: like a meta request,
+    // it proves nothing about what the person or the model did.
+    expect(line(stopped, { isMeta: true })).toMatchObject({ kind: "turn" });
+    expect(
+      line("[Request interrupted by user]", { isMeta: true }),
+    ).toMatchObject({
+      kind: "turn",
+      isMeta: true,
+    });
+
+    const expectCompleted = {
+      kind: "notice",
+      notice: "task-notification",
+      taskId: "ae0f48925f8d67260",
+      status: "completed",
+      toolUseId: "toolu_01ABC",
+      ts: TS,
+    };
+    expect(line(completed)).toEqual(expectCompleted);
+    expect(line([{ type: "text", text: completed }])).toEqual(expectCompleted);
+
+    // A status the harness invents is typed as it comes: the fold decides what counts.
+    expect(
+      line(
+        "<task-notification><task-id>x1</task-id><status>running</status></task-notification>",
+      ),
+    ).toEqual({
+      kind: "notice",
+      notice: "task-notification",
+      taskId: "x1",
+      status: "running",
+      ts: TS,
+    });
+    // Nothing typed is ever a request, whatever it says.
+    for (const text of [stopped, completed, "[Request interrupted by user]"]) {
+      expect(line(text).kind, text).not.toBe("prompt");
+      expect(isHarnessNotice(text)).toBe(true);
+    }
+  });
+
+  it("a carimbo with more than three decimal places is cut to milliseconds", () => {
+    expect(normalizeTs("2026-12-09T02:22:02.123456Z")).toBe(
+      "2026-12-09T02:22:02.123Z",
+    );
+    expect(normalizeTs("2026-12-09T02:22:02.1234+02:00")).toBe(
+      "2026-12-09T02:22:02.123+02:00",
+    );
+    // Three, two or none stay as they are: they already read and sort.
+    for (const ts of [
+      "2026-12-09T02:22:02.123Z",
+      "2026-12-09T02:22:02.12Z",
+      "2026-12-09T02:22:02Z",
+    ])
+      expect(normalizeTs(ts)).toBe(ts);
+    // Every carimbo the parser hands out is cut.
+    expect(
+      parseTranscriptLine(
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-12-09T02:22:02.123456Z",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "oi" }],
+          },
+        }),
+      ),
+    ).toMatchObject({ kind: "turn", ts: "2026-12-09T02:22:02.123Z" });
+    expect(toEpochMs("2026-12-09T02:22:02.123456Z")).toBe(
+      Date.UTC(2026, 11, 9, 2, 22, 2, 123),
+    );
+    expect(toEpochMs(undefined)).toBeNull();
+    expect(toEpochMs("amanhã")).toBeNull();
+  });
+
+  it("a leading byte-order mark does not hide a good line", () => {
+    const line = JSON.stringify({
+      type: "user",
+      message: { role: "user", content: "oi" },
+    });
+    expect(parseTranscriptLine(`\uFEFF${line}`)).toMatchObject({
+      kind: "prompt",
+      text: "oi",
+    });
+  });
+
+  it("a message without content is noise", () => {
+    expect(
+      parseTranscriptLine(
+        JSON.stringify({ type: "assistant", message: { role: "assistant" } }),
+      ),
+    ).toEqual({
+      kind: "noise",
+    });
+  });
+});

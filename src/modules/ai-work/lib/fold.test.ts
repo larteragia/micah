@@ -1,0 +1,1407 @@
+import { describe, expect, it } from "vitest";
+import {
+  type AgentSignal,
+  type AgentView,
+  buildStages,
+  changedFiles,
+  createFold,
+  DETAIL_MAX,
+  deriveAgentState,
+  describeInput,
+  type Fold,
+  hasInterruptedCall,
+  hasRunningTools,
+  IDLE_SECONDS,
+  isSettled,
+  lineCount,
+  patchStats,
+  pushLine,
+  RESUME_GRACE_MS,
+  shortAgent,
+  streamIdleSeconds,
+  type WorkItem,
+} from "./fold";
+
+const T = (n: number) =>
+  `2026-12-08T18:${String(42).padStart(2, "0")}:${String(n).padStart(2, "0")}.000Z`;
+const line = (o: unknown) => `${JSON.stringify(o)}\n`;
+const prompt = (text: string, n = 1) =>
+  line({
+    type: "user",
+    timestamp: T(n),
+    message: { role: "user", content: text },
+  });
+const toolUse = (id: string, name: string, input: unknown, n = 2) =>
+  line({
+    type: "assistant",
+    timestamp: T(n),
+    message: {
+      role: "assistant",
+      model: "glm-5.4",
+      stop_reason: "tool_use",
+      content: [{ type: "tool_use", id, name, input }],
+    },
+  });
+const toolResult = (
+  id: string,
+  content: unknown,
+  extra: Record<string, unknown> = {},
+  n = 3,
+) =>
+  line({
+    type: "user",
+    timestamp: T(n),
+    message: {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: id, content }],
+    },
+    ...extra,
+  });
+const say = (text: string, stop: string, n = 4) =>
+  line({
+    type: "assistant",
+    timestamp: T(n),
+    message: {
+      role: "assistant",
+      model: "glm-5.4",
+      stop_reason: stop,
+      content: [{ type: "text", text }],
+    },
+  });
+
+function feedOf(...lines: string[]): Fold {
+  const fold = createFold();
+  for (const l of lines) pushLine(fold, l);
+  return fold;
+}
+
+describe("pushLine", () => {
+  it("prompt, speech and tool calls become titled items in order", () => {
+    const fold = feedOf(
+      prompt("conserta a aba"),
+      say("vou olhar", "tool_use"),
+      toolUse("t1", "Read", { file_path: "/r/a.ts" }),
+    );
+    expect(fold.items.map((i) => i.title)).toEqual([
+      "Pedido: conserta a aba",
+      "Disse vou olhar",
+      "Leu a.ts",
+    ]);
+    expect(fold.items.map((i) => i.kind)).toEqual(["prompt", "say", "tool"]);
+    expect(fold.items.map((i) => i.id)).toEqual(["main:0", "main:1", "main:2"]);
+    expect(fold.model).toBe("glm-5.4");
+  });
+
+  it("a call with no result yet is running; the result settles it as done or error", () => {
+    const running = feedOf(toolUse("t1", "Bash", { command: "ls" }));
+    expect(running.items[0].status).toBe("running");
+    expect(hasRunningTools(running)).toBe(true);
+
+    const done = feedOf(
+      toolUse("t1", "Bash", { command: "ls" }),
+      toolResult("t1", "a\nb"),
+    );
+    expect(done.items[0].status).toBe("done");
+    expect(done.items[0].output).toBe("a\nb");
+    expect(hasRunningTools(done)).toBe(false);
+
+    const failed = feedOf(
+      toolUse("t1", "Bash", { command: "ls" }),
+      toolResult("t1", "boom"),
+    );
+    const withError = feedOf(
+      toolUse("t1", "Bash", { command: "ls" }),
+      line({
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "t1",
+              content: "boom",
+              is_error: true,
+            },
+          ],
+        },
+      }),
+    );
+    expect(failed.items[0].status).toBe("done");
+    expect(withError.items[0].status).toBe("error");
+  });
+
+  it("a result for an unknown call is dropped", () => {
+    const fold = feedOf(toolResult("nope", "x"));
+    expect(fold.items).toEqual([]);
+  });
+
+  it("telemetry lines that repeat the same blocks never count twice", () => {
+    const fold = feedOf(
+      line({
+        type: "api-request-blob",
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "t1",
+              name: "Bash",
+              input: { command: "ls" },
+            },
+          ],
+        },
+      }),
+      toolUse("t1", "Bash", { command: "ls" }),
+    );
+    expect(fold.items).toHaveLength(1);
+  });
+
+  it("thinking blocks are not actions", () => {
+    const fold = feedOf(
+      line({
+        type: "assistant",
+        message: {
+          role: "assistant",
+          stop_reason: "tool_use",
+          content: [{ type: "thinking", thinking: "hmm", signature: "s" }],
+        },
+      }),
+    );
+    expect(fold.items).toEqual([]);
+  });
+});
+
+describe("file changes", () => {
+  it("an Edit counts lines from the result patch and points at the first edited line", () => {
+    const fold = feedOf(
+      toolUse("t1", "Edit", {
+        file_path: "/r/a.ts",
+        old_string: "x",
+        new_string: "y",
+      }),
+      toolResult("t1", "ok", {
+        toolUseResult: {
+          filePath: "/r/a.ts",
+          structuredPatch: [
+            {
+              oldStart: 110,
+              oldLines: 2,
+              newLines: 2,
+              lines: [" a", "-x", "+y", " b", "+c"],
+            },
+            { oldStart: 200, oldLines: 1, newLines: 0, lines: ["-d"] },
+          ],
+        },
+      }),
+    );
+    const item = fold.items[0];
+    expect(item.change).toEqual({ added: 2, removed: 2, created: false });
+    // The hunk opens with a context line: the edit itself is one lower.
+    expect(item.file).toEqual({ path: "/r/a.ts", line: 111 });
+    expect(changedFiles(fold.items)).toEqual([
+      expect.objectContaining({
+        path: "/r/a.ts",
+        name: "a.ts",
+        added: 2,
+        removed: 2,
+        created: false,
+        last: item,
+      }),
+    ]);
+  });
+
+  it("a batch of edits in one result adds up", () => {
+    const stats = patchStats([
+      { structuredPatch: [{ oldStart: 5, lines: ["+a"] }] },
+      { structuredPatch: [{ oldStart: 9, lines: ["-b", "+c", "+d"] }] },
+    ]);
+    expect(stats).toEqual({ added: 3, removed: 1, line: 5 });
+    expect(patchStats({})).toBeNull();
+    expect(patchStats("x")).toBeNull();
+  });
+
+  it("a Write of a new file says so, and a later edit sums into the same file", () => {
+    const fold = feedOf(
+      toolUse("t1", "Write", { file_path: "/r/n.ts", content: "a\nb" }),
+      toolResult("t1", "ok", {
+        toolUseResult: {
+          type: "create",
+          structuredPatch: [{ oldStart: 0, lines: ["+a", "+b"] }],
+        },
+      }),
+      toolUse("t2", "Edit", { file_path: "/r/n.ts" }, 5),
+      toolResult(
+        "t2",
+        "ok",
+        {
+          toolUseResult: {
+            structuredPatch: [{ oldStart: 2, lines: ["-b", "+B"] }],
+          },
+        },
+        6,
+      ),
+    );
+    expect(fold.items[0].change).toEqual({
+      added: 2,
+      removed: 0,
+      created: true,
+    });
+    const files = changedFiles(fold.items);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ added: 3, removed: 1, created: true });
+    expect(files[0].last).toBe(fold.items[1]);
+  });
+
+  it("a file the harness just created comes back with an EMPTY patch: its lines are the content", () => {
+    // Shape measured on real sessions: 637 of 644 Write results that create
+    // a file carry structuredPatch: [] and the content that was written.
+    const fold = feedOf(
+      toolUse("t1", "Write", { file_path: "/r/novo.ts", content: "a\nb\nc\n" }),
+      toolResult("t1", "File created successfully at: /r/novo.ts", {
+        toolUseResult: {
+          type: "create",
+          filePath: "/r/novo.ts",
+          content: "a\nb\nc\n",
+          originalFile: "",
+          structuredPatch: [],
+          userModified: false,
+        },
+      }),
+    );
+    expect(fold.items[0].change).toEqual({
+      added: 3,
+      removed: 0,
+      created: true,
+    });
+  });
+
+  it("a file rewritten in place is not new and keeps the patch count", () => {
+    const fold = feedOf(
+      toolUse("t1", "Write", { file_path: "/r/velho.ts", content: "a\nb\n" }),
+      toolResult("t1", "ok", {
+        toolUseResult: {
+          type: "update",
+          content: "a\nb\n",
+          structuredPatch: [{ oldStart: 1, lines: ["-x", "+a", "+b"] }],
+        },
+      }),
+    );
+    expect(fold.items[0].change).toEqual({
+      added: 2,
+      removed: 1,
+      created: false,
+    });
+  });
+
+  it("titles never carry a secret", () => {
+    const fold = feedOf(
+      toolUse("t1", "Bash", {
+        command:
+          "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123' x",
+      }),
+      toolUse("t2", "WebFetch", { url: "https://a.co/?token=abc" }),
+    );
+    expect(fold.items[0].title).toContain("<REDACTED");
+    expect(fold.items[0].title).not.toContain("abcdefghijklmnopqrstuvwxyz0123");
+    expect(fold.items[1].title).not.toContain("token=abc");
+  });
+
+  it("a key the cut would leave too short is masked, in the title and in the detail", () => {
+    // The pattern needs 20 characters after `sk-ant-`: cut first, the 9 that
+    // reach the title would not match and the prefix would show.
+    const key = `sk-ant-${"k".repeat(40)}`;
+    const lead = "x ".repeat(55);
+    const command = `${lead}${key}${"y".repeat(143)}`;
+    const fold = feedOf(
+      toolUse("t1", "Bash", { command }),
+      toolResult("t1", `${"o ".repeat(295)}${key}`),
+    );
+    expect(command).toHaveLength(300);
+    expect(fold.items[0].title).toHaveLength("Rodou ".length + 120);
+    expect(fold.items[0].title).not.toContain("sk-ant-");
+    expect(fold.items[0].title).toContain(lead.trimEnd());
+    expect(fold.items[0].title).toContain("<REDACTED");
+    expect(fold.items[0].input).toContain("<REDACTED");
+    expect(fold.items[0].input).not.toContain("sk-ant-");
+    expect(fold.items[0].output).toHaveLength(DETAIL_MAX);
+    expect(fold.items[0].output).not.toContain("sk-ant-");
+    const said = feedOf(prompt(`${lead}${key}${"q".repeat(200)}`));
+    expect(said.items[0].title).not.toContain("sk-ant-");
+    expect(said.items[0].input).not.toContain("sk-ant-");
+  });
+
+  it("lineCount counts the way an editor does", () => {
+    expect(lineCount("")).toBe(0);
+    expect(lineCount(undefined)).toBe(0);
+    expect(lineCount("a")).toBe(1);
+    expect(lineCount("a\nb\n")).toBe(2);
+    expect(lineCount("a\nb\n\n")).toBe(3);
+  });
+
+  it("a call that never got its patch reports zero lines", () => {
+    const fold = feedOf(toolUse("t1", "Edit", { file_path: "/r/a.ts" }));
+    expect(fold.items[0].change).toEqual({
+      added: 0,
+      removed: 0,
+      created: false,
+    });
+  });
+});
+
+describe("delegations", () => {
+  it("keeps the prompt and, once the harness names it, the sub-agent id", () => {
+    const fold = feedOf(
+      toolUse("t1", "Agent", {
+        description: "Revisa",
+        prompt: "revise o plano",
+        subagent_type: "general-purpose",
+      }),
+    );
+    expect(fold.items[0].title).toBe("Delegou Revisa");
+    expect(fold.items[0].delegation).toBe("revise o plano");
+    pushLine(
+      fold,
+      toolResult("t1", "launched", {
+        toolUseResult: {
+          agentId: "agent-ae0f48925f8d67260",
+          status: "async_launched",
+        },
+      }),
+    );
+    expect(fold.items[0].agentId).toBe("agent-ae0f48925f8d67260");
+  });
+
+  it("a sub-agent transcript starts with the delegation's prompt", () => {
+    const fold = createFold("agent-ae0f48925f8d67260");
+    pushLine(fold, prompt("revise o plano"));
+    expect(fold.firstPrompt).toBe("revise o plano");
+    pushLine(fold, toolUse("s1", "Read", { file_path: "/r/a.ts" }));
+    expect(fold.items[1].id).toBe("agent-ae0f48925f8d67260:1");
+  });
+
+  it("is settled only after a turn that ends without calling anything", () => {
+    const fold = createFold("agent-x");
+    pushLine(fold, toolUse("s1", "Read", { file_path: "/r/a.ts" }));
+    pushLine(fold, toolResult("s1", "ok"));
+    pushLine(fold, say("pronto", "end_turn"));
+    expect(isSettled(fold)).toBe(true);
+    pushLine(fold, say("ainda nao", "tool_use"));
+    expect(isSettled(fold)).toBe(false);
+  });
+
+  it("is not over while a call of the turn that ended is still waiting", () => {
+    // Two lines of ONE message (`message.id`): the model's last word ends the
+    // turn, and the call made with it has not been answered.
+    const fold = createFold("agent-x");
+    pushLine(
+      fold,
+      line({
+        type: "assistant",
+        timestamp: T(2),
+        message: {
+          id: "m1",
+          role: "assistant",
+          stop_reason: "tool_use",
+          content: [{ type: "tool_use", id: "s1", name: "Read", input: {} }],
+        },
+      }),
+    );
+    pushLine(
+      fold,
+      line({
+        type: "assistant",
+        timestamp: T(3),
+        message: {
+          id: "m1",
+          role: "assistant",
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: "pronto" }],
+        },
+      }),
+    );
+    expect(fold.items[0].status).toBe("running");
+    expect(isSettled(fold)).toBe(false);
+    pushLine(fold, toolResult("s1", "ok"));
+    expect(isSettled(fold)).toBe(true);
+  });
+
+  it("lines without message.id are messages of their own: the next one interrupts the call left behind", () => {
+    // Old transcripts and fixtures carry no `message.id`.
+    const fold = createFold("agent-x");
+    pushLine(fold, toolUse("s1", "Read", { file_path: "/r/a.ts" }));
+    pushLine(fold, say("pronto", "end_turn"));
+    expect(fold.items[0].status).toBe("interrupted");
+    expect(isSettled(fold)).toBe(true);
+  });
+
+  it("a turn stopped by a stop sequence ends the agent like end_turn", () => {
+    const fold = createFold("agent-x");
+    pushLine(fold, toolUse("s1", "Read", { file_path: "/r/a.ts" }));
+    pushLine(fold, toolResult("s1", "ok"));
+    pushLine(fold, say("", "stop_sequence"));
+    expect(isSettled(fold)).toBe(true);
+    pushLine(fold, say("seguindo", "max_tokens"));
+    expect(isSettled(fold)).toBe(false);
+  });
+
+  it("rows carry the model that produced them", () => {
+    const fold = feedOf(
+      prompt("oi"),
+      toolUse("t1", "Read", { file_path: "/r/a.ts" }),
+      toolResult("t1", "ok"),
+      say("feito", "end_turn"),
+    );
+    expect(fold.items.map((i) => i.model)).toEqual([
+      undefined,
+      "glm-5.4",
+      "glm-5.4",
+    ]);
+  });
+});
+
+describe("buildStages", () => {
+  const A = "agent-ae0f48925f8d67260";
+  const B = "agent-be0f48925f8d67260";
+  const C = "agent-ce0f48925f8d67260";
+  const row = (id: string, n: number, extra: Partial<WorkItem> = {}) =>
+    ({
+      id,
+      ts: T(n),
+      kind: "tool",
+      title: id,
+      status: "done",
+      input: "",
+      output: "",
+      ...extra,
+    }) satisfies WorkItem;
+  const delegation = (
+    id: string,
+    n: number,
+    title: string,
+    status: WorkItem["status"] = "done",
+    extra: Partial<WorkItem> = {},
+  ) => row(id, n, { title, status, tool: "Agent", ...extra });
+  const agentRow = (
+    agent: string,
+    n: number,
+    parent: string | null,
+    extra: Partial<WorkItem> = {},
+  ) =>
+    row(`${agent}:${n}`, n, { agent, ...(parent ? { parent } : {}), ...extra });
+
+  /** The feed's word on an agent not tied to a call: settled, or still running. */
+  const settled =
+    (...over: string[]) =>
+    (agent: string): AgentView =>
+      over.includes(agent) ? { status: "done" } : { status: "running" };
+
+  it("groups the rows by agent under their delegation, with its status and title", () => {
+    const items = [
+      delegation("main:0", 1, "Delegou Revisa o plano", "running"),
+      row("main:1", 2),
+      agentRow(A, 3, "main:0", {
+        kind: "prompt",
+        title: "Pedido: revise o plano",
+      }),
+      agentRow(A, 4, "main:0", {
+        title: "Editou p.ts",
+        file: { path: "/r/p.ts" },
+        change: { added: 3, removed: 1, created: false },
+        model: "glm-5.4",
+      }),
+    ];
+    expect(buildStages(items, settled())).toEqual([
+      {
+        agent: A,
+        delegation: "main:0",
+        title: "Revisa o plano",
+        status: "running",
+        model: "glm-5.4",
+        items: [items[2], items[3]],
+        changes: [
+          expect.objectContaining({
+            path: "/r/p.ts",
+            added: 3,
+            removed: 1,
+            last: items[3],
+          }),
+        ],
+      },
+    ]);
+  });
+
+  it("a failed delegation makes the stage an error", () => {
+    const items = [
+      delegation("main:0", 1, "Delegou Escreve testes", "error"),
+      agentRow(A, 2, "main:0"),
+    ];
+    expect(buildStages(items, settled(A))[0]).toMatchObject({
+      delegation: "main:0",
+      title: "Escreve testes",
+      status: "error",
+    });
+  });
+
+  it("an agent not tied to a delegation is named by its id and over once the feed says it settled", () => {
+    expect(buildStages([agentRow(A, 1, null)], settled())[0]).toMatchObject({
+      delegation: null,
+      title: "Sub-agente ae0f4892",
+      status: "running",
+    });
+    expect(buildStages([agentRow(A, 1, null)], settled(A))[0]).toMatchObject({
+      status: "done",
+    });
+    expect(shortAgent(B)).toBe("be0f4892");
+  });
+
+  it("a delegation whose agent was stopped makes the stage interrupted, and a stale one stale with its hours", () => {
+    const stopped = [
+      delegation("main:0", 1, "Delegou Captura o painel", "interrupted"),
+      agentRow(A, 2, "main:0", { status: "interrupted" }),
+    ];
+    expect(buildStages(stopped, settled())[0]).toMatchObject({
+      agent: A,
+      status: "interrupted",
+    });
+    expect(buildStages(stopped, settled())[0]).not.toHaveProperty("staleHours");
+    const stale = buildStages(
+      [
+        delegation("main:0", 1, "Delegou Captura o painel", "stale", {
+          staleHours: 12,
+        }),
+        agentRow(A, 2, "main:0"),
+      ],
+      settled(),
+    );
+    expect(stale[0]).toMatchObject({
+      agent: A,
+      status: "stale",
+      staleHours: 12,
+    });
+    // An agent with no card tied to a call takes the hours from the feed's word.
+    const orphan = buildStages([agentRow(B, 1, null)], () => ({
+      status: "stale",
+      staleHours: 3,
+    }));
+    expect(orphan[0]).toMatchObject({
+      agent: B,
+      status: "stale",
+      staleHours: 3,
+    });
+    // Interrupted and stale are not running: they sort with the finished ones.
+    const order = buildStages(
+      [
+        delegation("main:0", 1, "Delegou X", "interrupted"),
+        agentRow(A, 2, "main:0"),
+        delegation("main:1", 3, "Delegou Y", "running"),
+        agentRow(B, 4, "main:1"),
+      ],
+      settled(),
+    );
+    expect(order.map((s) => [s.agent, s.status])).toEqual([
+      [B, "running"],
+      [A, "interrupted"],
+    ]);
+  });
+
+  it("rows of the main session are not a stage", () => {
+    expect(
+      buildStages(
+        [
+          row("main:0", 1),
+          delegation("main:0", 1, "Delegou X"),
+          row("main:1", 2),
+        ],
+        settled(),
+      ),
+    ).toEqual([]);
+  });
+
+  it("running stages come first, then the oldest", () => {
+    const items = [
+      delegation("main:0", 1, "Delegou A"),
+      agentRow(A, 2, "main:0"),
+      delegation("main:1", 3, "Delegou B", "running"),
+      agentRow(B, 4, "main:1"),
+      agentRow(C, 5, null),
+    ];
+    expect(
+      buildStages(items, settled()).map((s) => [s.agent, s.status]),
+    ).toEqual([
+      [B, "running"],
+      [C, "running"],
+      [A, "done"],
+    ]);
+  });
+
+  it("a delegation made by a sub-agent is the stage of the agent it launched", () => {
+    const items = [
+      delegation("main:0", 1, "Delegou Revisa o plano"),
+      agentRow(A, 2, "main:0"),
+      delegation(`${A}:3`, 3, "Delegou Confere os testes", "running"),
+      agentRow(C, 4, `${A}:3`),
+    ];
+    expect(buildStages(items, settled(A))).toEqual([
+      expect.objectContaining({
+        agent: C,
+        delegation: `${A}:3`,
+        title: "Confere os testes",
+        status: "running",
+      }),
+      expect.objectContaining({ agent: A, status: "done" }),
+    ]);
+  });
+
+  it("stages that would read the same carry their agent's id", () => {
+    const items = [
+      delegation("main:0", 1, "Delegou Revisa o plano"),
+      agentRow(A, 2, "main:0"),
+      agentRow(B, 3, "main:0"),
+      delegation("main:1", 4, "Delegou Escreve testes"),
+      agentRow(C, 5, "main:1"),
+    ];
+    expect(buildStages(items, settled()).map((s) => s.title)).toEqual([
+      `Revisa o plano · ${shortAgent(A)}`,
+      `Revisa o plano · ${shortAgent(B)}`,
+      "Escreve testes",
+    ]);
+  });
+});
+
+describe("a call that never got its result", () => {
+  /** An assistant line of message `message` calling `id`; no id makes the line a message of its own. */
+  const call = (
+    id: string,
+    message?: string,
+    n = 2,
+    extra: Record<string, unknown> = {},
+  ) =>
+    line({
+      type: "assistant",
+      timestamp: T(n),
+      ...extra,
+      message: {
+        id: message,
+        role: "assistant",
+        model: "glm-5.4",
+        stop_reason: "tool_use",
+        content: [
+          { type: "tool_use", id, name: "Bash", input: { command: id } },
+        ],
+      },
+    });
+  const says = (message: string | undefined, n = 5, text = "seguindo") =>
+    line({
+      type: "assistant",
+      timestamp: T(n),
+      message: {
+        id: message,
+        role: "assistant",
+        model: "glm-5.4",
+        stop_reason: "end_turn",
+        content: [{ type: "text", text }],
+      },
+    });
+  const notice = (status: string, taskId = "a2a615c382cb2e500", n = 6) =>
+    line({
+      type: "user",
+      timestamp: T(n),
+      message: {
+        role: "user",
+        content: `<task-notification>\n<task-id>${taskId}</task-id>\n<status>${status}</status>\n<summary>x</summary>\n</task-notification>`,
+      },
+    });
+  const interruptedNote = (n = 6) =>
+    line({
+      type: "user",
+      timestamp: T(n),
+      message: { role: "user", content: "[Request interrupted by user]" },
+    });
+  const statusOf = (fold: Fold) => fold.items.map((i) => i.status);
+
+  it("two calls of one message, both answered, are both done", () => {
+    const fold = feedOf(
+      call("a", "m1"),
+      call("b", "m1", 2.5),
+      toolResult("a", "ok", {}, 3),
+      toolResult("b", "ok", {}, 4),
+    );
+    expect(statusOf(fold)).toEqual(["done", "done"]);
+    expect(hasRunningTools(fold)).toBe(false);
+  });
+
+  it("with the file at its end a call still waiting is running: nothing came after it", () => {
+    expect(feedOf(call("a", "m1"), toolResult("a", "ok")).items[0].status).toBe(
+      "done",
+    );
+    const waiting = feedOf(
+      call("a", "m1"),
+      call("b", "m1", 2.5),
+      toolResult("a", "ok"),
+    );
+    expect(statusOf(waiting)).toEqual(["done", "running"]);
+    expect(hasInterruptedCall(waiting)).toBe(false);
+  });
+
+  it("a line of the model from ANOTHER message after it makes it interrupted", () => {
+    const fold = feedOf(
+      call("a", "m1"),
+      toolResult("outra", "ok de outra chamada"),
+      says("m2"),
+    );
+    expect(fold.items[0].status).toBe("interrupted");
+    expect(hasInterruptedCall(fold)).toBe(true);
+    // The result of another call, on its own, proves nothing.
+    expect(
+      feedOf(call("a", "m1"), toolResult("outra", "ok")).items[0].status,
+    ).toBe("running");
+  });
+
+  it("a call still waiting when the turn is interrupted, or when the person asks again, is interrupted", () => {
+    expect(statusOf(feedOf(call("a", "m1"), interruptedNote()))).toEqual([
+      "interrupted",
+    ]);
+    expect(feedOf(call("a", "m1"), prompt("de novo")).items[0].status).toBe(
+      "interrupted",
+    );
+  });
+
+  it("the harness's notes are not the model going on: the call stays running", () => {
+    for (const note of [
+      notice("stopped"),
+      notice("completed"),
+      notice("running"),
+      line({
+        type: "user",
+        timestamp: T(6),
+        message: {
+          role: "user",
+          content: "<local-command-stdout>ok</local-command-stdout>",
+        },
+      }),
+    ]) {
+      expect(feedOf(call("a", "m1"), note).items[0].status, note).toBe(
+        "running",
+      );
+    }
+    // Nor a line the harness injected as if the model had said it.
+    const injected = (n: number) =>
+      line({
+        type: "assistant",
+        isMeta: true,
+        timestamp: T(n),
+        message: {
+          id: "m2",
+          role: "assistant",
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: "lembranca injetada" }],
+        },
+      });
+    // The injected text is a row like any speech; the call before it is untouched.
+    expect(
+      statusOf(
+        feedOf(
+          call("a", "m1"),
+          injected(5),
+          call("meta", "m2", 6, { isMeta: true }),
+        ),
+      ),
+    ).toEqual(["running", "done", "running"]);
+    expect(feedOf(call("a", "m1"), injected(5)).afterModel).toBe("none");
+  });
+
+  it("a result that arrives late wins: the call goes back to done or error", () => {
+    const fold = feedOf(call("a", "m1"), says("m2"));
+    expect(fold.items[0].status).toBe("interrupted");
+    pushLine(fold, toolResult("a", "chegou", {}, 7));
+    expect(fold.items[0].status).toBe("done");
+    expect(fold.items[0].output).toBe("chegou");
+    expect(hasInterruptedCall(fold)).toBe(false);
+    const failed = feedOf(call("b", "m1"), says("m2"));
+    pushLine(
+      failed,
+      line({
+        type: "user",
+        timestamp: T(7),
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "b",
+              content: "boom",
+              is_error: true,
+            },
+          ],
+        },
+      }),
+    );
+    expect(failed.items[0].status).toBe("error");
+    // A result that comes before anything interrupts it only settles it.
+    expect(
+      feedOf(call("c", "m1"), toolResult("c", "ok"), says("m2")).items[0]
+        .status,
+    ).toBe("done");
+  });
+
+  it("a line without message.id is a message of its own", () => {
+    // Two calls in one line without id: one message, they wait together.
+    const both = feedOf(
+      line({
+        type: "assistant",
+        timestamp: T(2),
+        message: {
+          role: "assistant",
+          stop_reason: "tool_use",
+          content: [
+            { type: "tool_use", id: "a", name: "Bash", input: {} },
+            { type: "tool_use", id: "b", name: "Read", input: {} },
+          ],
+        },
+      }),
+    );
+    expect(statusOf(both)).toEqual(["running", "running"]);
+    // Another line without id is another message.
+    expect(feedOf(call("a"), says(undefined)).items[0].status).toBe(
+      "interrupted",
+    );
+    // The same message split over lines is still one message.
+    expect(
+      statusOf(
+        feedOf(call("a", "m1"), call("b", "m1", 3), toolResult("a", "ok")),
+      ),
+    ).toEqual(["done", "running"]);
+  });
+});
+
+describe("what a stream says about the agents it launched", () => {
+  const notice = (status: string, n: number, taskId = "a2a615c382cb2e500") =>
+    line({
+      type: "user",
+      timestamp: T(n),
+      message: {
+        role: "user",
+        content: `<task-notification>\n<task-id>${taskId}</task-id>\n<status>${status}</status>\n<summary>x</summary>\n</task-notification>`,
+      },
+    });
+  const stopCall = (n: number) =>
+    line({
+      type: "assistant",
+      timestamp: T(n),
+      message: {
+        id: "m9",
+        role: "assistant",
+        stop_reason: "tool_use",
+        content: [
+          {
+            type: "tool_use",
+            id: "s1",
+            name: "TaskStop",
+            input: { task_id: "a2a615c382cb2e500" },
+          },
+        ],
+      },
+    });
+  const stopResult = (
+    toolUseResult: unknown,
+    extra: Record<string, unknown> = {},
+    n = 7,
+  ) =>
+    line({
+      type: "user",
+      timestamp: T(n),
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "s1",
+            content:
+              '{"message":"Successfully stopped task: a2a615c382cb2e500 (Capture current pane)","task_id":"a2a615c382cb2e500","task_type":"local_bash","command":"x"}',
+            ...extra,
+          },
+        ],
+      },
+      toolUseResult,
+    });
+
+  it("a notification is a signal with the carimbo of its line, stopped or completed", () => {
+    const fold = feedOf(
+      notice("stopped", 3),
+      notice("completed", 4, "be0f48925f8d67260"),
+    );
+    expect(fold.signals).toEqual([
+      {
+        kind: "notice-stopped",
+        taskId: "a2a615c382cb2e500",
+        atMs: Date.parse(T(3)),
+      },
+      {
+        kind: "notice-completed",
+        taskId: "be0f48925f8d67260",
+        atMs: Date.parse(T(4)),
+      },
+    ]);
+    // A status the harness invents, or a note without a task, says nothing.
+    expect(feedOf(notice("running", 3)).signals).toEqual([]);
+    expect(feedOf(notice("stopped", 3, "")).signals).toEqual([]);
+  });
+
+  it("a TaskStop that worked is a signal, with the carimbo of the line of its result", () => {
+    // Shape measured on a real session: the result is a JSON string in the
+    // content and an object in toolUseResult, with the id without `agent-`.
+    const fold = feedOf(
+      stopCall(6),
+      stopResult({
+        message: "Successfully stopped task: a2a615c382cb2e500 (Capture)",
+        task_id: "a2a615c382cb2e500",
+        task_type: "local_bash",
+        command: "x",
+      }),
+    );
+    expect(fold.signals).toEqual([
+      {
+        kind: "task-stop",
+        taskId: "a2a615c382cb2e500",
+        atMs: Date.parse(T(7)),
+      },
+    ]);
+    // The call alone, still waiting, says nothing yet.
+    expect(feedOf(stopCall(6)).signals).toEqual([]);
+    // A stop that failed, or whose result names no task, says nothing.
+    expect(
+      feedOf(stopCall(6), stopResult(undefined, { is_error: true })).signals,
+    ).toEqual([]);
+    expect(
+      feedOf(
+        stopCall(6),
+        stopResult("Could not stop task: not found", { is_error: true }),
+      ).signals,
+    ).toEqual([]);
+    expect(feedOf(stopCall(6), stopResult({ stdout: "" })).signals).toEqual([]);
+    expect(feedOf(stopCall(6), stopResult({ task_id: 42 })).signals).toEqual(
+      [],
+    );
+    // The stop is also settled like any call, and does not touch the calls of another message.
+    expect(fold.items[0].status).toBe("done");
+  });
+
+  it("the note that the turn was interrupted is a signal until the model or the person goes on", () => {
+    const note = (n: number) =>
+      line({
+        type: "user",
+        timestamp: T(n),
+        message: { role: "user", content: "[Request interrupted by user]" },
+      });
+    const fold = feedOf(note(3));
+    expect(fold.signals).toEqual([
+      { kind: "interrupted-notice", atMs: Date.parse(T(3)) },
+    ]);
+    expect(fold.afterModel).toBe("interrupted");
+    expect(fold.interruptions).toBe(1);
+    // A result the harness writes late does not take it back.
+    pushLine(fold, toolResult("x", "tarde", {}, 4));
+    expect(fold.signals).toHaveLength(1);
+    expect(fold.afterModel).toBe("interrupted");
+    // The model speaking again does.
+    pushLine(fold, say("seguindo", "end_turn", 5));
+    expect(fold.signals).toEqual([]);
+    expect(fold.afterModel).toBe("none");
+    expect(fold.interruptions).toBe(1);
+
+    const resumed = feedOf(note(3), prompt("de novo"));
+    expect(resumed.signals).toEqual([]);
+    expect(resumed.afterModel).toBe("request");
+    // Without a carimbo the note still ends the calls; it is just no signal.
+    const undated = feedOf(
+      toolUse("t1", "Bash", {}, 2),
+      line({
+        type: "user",
+        message: { role: "user", content: "[Request interrupted by user]" },
+      }),
+    );
+    expect(undated.items[0].status).toBe("interrupted");
+    expect(undated.signals).toEqual([]);
+  });
+
+  it("remembers the carimbo of its lines: the last one, and the last one the model or the person wrote", () => {
+    const fold = feedOf(prompt("oi", 1), toolUse("t1", "Bash", {}, 2));
+    expect(fold.lastLineMs).toBe(Date.parse(T(2)));
+    expect(fold.newestSpokenMs).toBe(Date.parse(T(2)));
+    pushLine(fold, toolResult("t1", "ok", {}, 9));
+    expect(fold.lastLineMs).toBe(Date.parse(T(9)));
+    expect(fold.newestSpokenMs).toBe(Date.parse(T(2)));
+    pushLine(fold, toolUse("t2", "Bash", {}, 4));
+    expect(fold.lastLineMs).toBe(Date.parse(T(4)));
+    expect(fold.newestSpokenMs).toBe(Date.parse(T(4)));
+    // A line without a carimbo moves neither; noise neither.
+    pushLine(
+      fold,
+      line({ type: "user", message: { role: "user", content: "x" } }),
+    );
+    pushLine(fold, "lixo");
+    expect(fold.lastLineMs).toBe(Date.parse(T(4)));
+    expect(createFold().lastLineMs).toBeNull();
+    expect(createFold().newestSpokenMs).toBeNull();
+  });
+});
+
+describe("deriveAgentState", () => {
+  const A = "agent-a2a615c382cb2e500";
+  /** Seconds after 02:20:00Z of the day the real agent was stopped. */
+  const iso = (s: number) =>
+    new Date(Date.UTC(2026, 11, 9, 2, 20) + s * 1000).toISOString();
+  const at = (s: number) => Date.UTC(2026, 11, 9, 2, 20) + s * 1000;
+  /** Two calls of one message, in two lines, neither ever answered. */
+  const stoppedMidTool = () => feedOf(callAt("s1", 34), callAt("s2", 73));
+  const callAt = (id: string, s: number) =>
+    line({
+      type: "assistant",
+      timestamp: iso(s),
+      message: {
+        id: "m1",
+        role: "assistant",
+        stop_reason: "tool_use",
+        content: [
+          { type: "tool_use", id, name: "Bash", input: { command: id } },
+        ],
+      },
+    });
+  const saysAt = (s: number, stop: string, message = "m2") =>
+    line({
+      type: "assistant",
+      timestamp: iso(s),
+      message: {
+        id: message,
+        role: "assistant",
+        stop_reason: stop,
+        content: [{ type: "text", text: "x" }],
+      },
+    });
+  const resultAt = (id: string, s: number) =>
+    line({
+      type: "user",
+      timestamp: iso(s),
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: id, content: "ok" }],
+      },
+    });
+  const noteAt = (s: number) =>
+    line({
+      type: "user",
+      timestamp: iso(s),
+      message: { role: "user", content: "[Request interrupted by user]" },
+    });
+  /** The TaskStop of the real session: its result 17 s after the last line. */
+  const stopped: AgentSignal = {
+    kind: "notice-stopped",
+    taskId: "a2a615c382cb2e500",
+    atMs: at(82 + 17),
+  };
+  const finished: AgentSignal = { kind: "meta-finished", atMs: at(200) };
+
+  it("without a signal the agent is running, even with calls still waiting", () => {
+    expect(stoppedMidTool().items.map((i) => i.status)).toEqual([
+      "running",
+      "running",
+    ]);
+    expect(deriveAgentState(stoppedMidTool(), [])).toEqual({
+      status: "running",
+      why: "none",
+    });
+    // A call interrupted inside the transcript is not, by itself, the agent stopped.
+    const moved = feedOf(callAt("s1", 10), saysAt(20, "tool_use"));
+    expect(moved.items[0].status).toBe("interrupted");
+    expect(deriveAgentState(moved, [])).toEqual({
+      status: "running",
+      why: "none",
+    });
+  });
+
+  it("stopped by the session's notification", () => {
+    expect(deriveAgentState(stoppedMidTool(), [stopped])).toEqual({
+      status: "interrupted",
+      why: "notice-stopped",
+    });
+  });
+
+  it("stopped by a TaskStop that worked", () => {
+    const taskStop: AgentSignal = { ...stopped, kind: "task-stop" };
+    expect(deriveAgentState(stoppedMidTool(), [taskStop])).toEqual({
+      status: "interrupted",
+      why: "task-stop",
+    });
+    // A TaskStop that failed and a notification of a status nobody knows are
+    // no signal: a session that says only that leaves the agent running.
+    const session = feedOf(
+      line({
+        type: "assistant",
+        timestamp: iso(98),
+        message: {
+          id: "m9",
+          role: "assistant",
+          stop_reason: "tool_use",
+          content: [
+            {
+              type: "tool_use",
+              id: "x",
+              name: "TaskStop",
+              input: { task_id: "a2a615c382cb2e500" },
+            },
+          ],
+        },
+      }),
+      line({
+        type: "user",
+        timestamp: iso(99),
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "x",
+              content: "Could not stop task",
+              is_error: true,
+            },
+          ],
+        },
+        toolUseResult: { message: "Could not stop task", task_id: A },
+      }),
+      line({
+        type: "user",
+        timestamp: iso(100),
+        message: {
+          role: "user",
+          content: `<task-notification>\n<task-id>a2a615c382cb2e500</task-id>\n<status>killed</status>\n</task-notification>`,
+        },
+      }),
+    );
+    expect(session.signals).toEqual([]);
+    expect(deriveAgentState(stoppedMidTool(), session.signals)).toEqual({
+      status: "running",
+      why: "none",
+    });
+  });
+
+  it("stopped by the interruption note at the end of its own transcript", () => {
+    const fold = feedOf(callAt("s1", 122), noteAt(150));
+    expect(fold.items[0].status).toBe("interrupted");
+    expect(deriveAgentState(fold, fold.signals)).toEqual({
+      status: "interrupted",
+      why: "interrupted-notice",
+    });
+  });
+
+  it("finished in its meta file: done only when nothing in the transcript says interrupted", () => {
+    // The real case of 17 agents in 264: finished without end_turn, and the
+    // transcript ends with the note that the turn was interrupted.
+    const withNote = feedOf(callAt("s1", 122), noteAt(150));
+    expect(deriveAgentState(withNote, [finished])).toEqual({
+      status: "interrupted",
+      why: "meta-finished",
+    });
+    // With a call interrupted inside: interrupted as well.
+    const withCall = feedOf(callAt("s1", 122), saysAt(150, "max_tokens"));
+    expect(withCall.items[0].status).toBe("interrupted");
+    expect(deriveAgentState(withCall, [finished])).toEqual({
+      status: "interrupted",
+      why: "meta-finished",
+    });
+    // Finished with nothing interrupted: done, even without end_turn.
+    const clean = feedOf(
+      callAt("s1", 122),
+      resultAt("s1", 140),
+      saysAt(150, "max_tokens"),
+    );
+    expect(deriveAgentState(clean, [finished])).toEqual({
+      status: "done",
+      why: "meta-finished",
+    });
+  });
+
+  it("a turn that ended is done, and nothing else is consulted", () => {
+    const fold = feedOf(
+      callAt("s1", 122),
+      resultAt("s1", 140),
+      saysAt(150, "end_turn"),
+    );
+    expect(deriveAgentState(fold, [finished, stopped])).toEqual({
+      status: "done",
+      why: "turn-over",
+    });
+    // stop_sequence ends the turn like end_turn; max_tokens does not.
+    expect(
+      deriveAgentState(feedOf(saysAt(1, "stop_sequence")), []).status,
+    ).toBe("done");
+    expect(deriveAgentState(feedOf(saysAt(1, "max_tokens")), []).status).toBe(
+      "running",
+    );
+    // An old end_turn does not count once a new request came, or once the note
+    // that it was interrupted is its last line.
+    const asked = feedOf(saysAt(10, "end_turn"), prompt("de novo"));
+    expect(deriveAgentState(asked, [])).toEqual({
+      status: "running",
+      why: "none",
+    });
+    expect(isSettled(asked)).toBe(false);
+    const noted = feedOf(saysAt(10, "end_turn"), noteAt(150));
+    expect(isSettled(noted)).toBe(false);
+    expect(deriveAgentState(noted, noted.signals)).toEqual({
+      status: "interrupted",
+      why: "interrupted-notice",
+    });
+  });
+
+  it("an old signal does not count once the agent wrote more than a minute after it", () => {
+    // The stopped agent of the real session was resumed: 139 lines after the note.
+    const still = stoppedMidTool();
+    expect(deriveAgentState(still, [stopped]).status).toBe("interrupted");
+    // A line of the model 61 s after the signal: the agent went on.
+    pushLine(still, callAt("s3", 82 + 17 + 61));
+    expect(at(82 + 78) - stopped.atMs).toBe(RESUME_GRACE_MS + 1000);
+    expect(deriveAgentState(still, [stopped])).toEqual({
+      status: "running",
+      why: "none",
+    });
+    // ...and it ends like any other agent.
+    pushLine(still, resultAt("s3", 400));
+    pushLine(still, saysAt(410, "end_turn"));
+    expect(deriveAgentState(still, [stopped]).status).toBe("done");
+  });
+
+  it("a line up to a minute after the signal does not void it", () => {
+    const edge = stoppedMidTool();
+    pushLine(edge, saysAt(82 + 17 + 60, "tool_use"));
+    expect(at(82 + 77) - stopped.atMs).toBe(RESUME_GRACE_MS);
+    expect(deriveAgentState(edge, [stopped]).status).toBe("interrupted");
+    pushLine(edge, saysAt(82 + 17 + 61, "tool_use"));
+    expect(deriveAgentState(edge, [stopped]).status).toBe("running");
+  });
+
+  it("a result the harness writes late does not void a stop: the agent did not go on", () => {
+    const fold = stoppedMidTool();
+    pushLine(fold, resultAt("s1", 82 + 17 + 600));
+    expect(fold.lastLineMs).toBe(at(82 + 617));
+    expect(deriveAgentState(fold, [stopped])).toEqual({
+      status: "interrupted",
+      why: "notice-stopped",
+    });
+  });
+
+  it("among the signals that count the newest wins", () => {
+    const completed: AgentSignal = {
+      kind: "notice-completed",
+      taskId: A,
+      atMs: at(300),
+    };
+    const agent = stoppedMidTool();
+    expect(deriveAgentState(agent, [stopped, completed])).toEqual({
+      status: "done",
+      why: "notice-completed",
+    });
+    // The other way round: the stop came last.
+    const early = { ...completed, atMs: at(50) };
+    expect(deriveAgentState(agent, [early, stopped])).toEqual({
+      status: "interrupted",
+      why: "notice-stopped",
+    });
+    // The meta file written after a stop is the newest: it says done, and the
+    // transcript here has nothing interrupted to contradict it.
+    expect(deriveAgentState(agent, [stopped, finished])).toEqual({
+      status: "done",
+      why: "meta-finished",
+    });
+    // The meta file written before the stop: the stop wins.
+    expect(
+      deriveAgentState(agent, [{ ...finished, atMs: at(50) }, stopped]),
+    ).toEqual({ status: "interrupted", why: "notice-stopped" });
+    // Same instant: a stop beats an end, an end beats the meta file.
+    expect(
+      deriveAgentState(agent, [finished, { ...completed, atMs: finished.atMs }])
+        .why,
+    ).toBe("notice-completed");
+    expect(
+      deriveAgentState(agent, [finished, { ...stopped, atMs: finished.atMs }])
+        .why,
+    ).toBe("notice-stopped");
+  });
+
+  it("a stream with no carimbo at all cannot refute a signal", () => {
+    const fold = createFold(A);
+    pushLine(
+      fold,
+      line({
+        type: "assistant",
+        message: {
+          id: "m1",
+          role: "assistant",
+          stop_reason: "tool_use",
+          content: [{ type: "tool_use", id: "s1", name: "Bash", input: {} }],
+        },
+      }),
+    );
+    expect(fold.newestSpokenMs).toBeNull();
+    expect(deriveAgentState(fold, [finished]).status).toBe("done");
+  });
+});
+
+describe("a stream without activity", () => {
+  const H = 3_600_000;
+  const now = Date.parse("2026-12-09T15:00:00.000Z");
+
+  it("is the time since the newest of the last line and the file's last write", () => {
+    expect(streamIdleSeconds(now - 61 * 60_000, null, now)).toBe(61 * 60);
+    expect(streamIdleSeconds(now - 59 * 60_000, null, now)).toBe(59 * 60);
+    // A write newer than the last line is what counts.
+    expect(streamIdleSeconds(now - 5 * H, now - 30 * 60_000, now)).toBe(
+      30 * 60,
+    );
+    expect(streamIdleSeconds(now - 30 * 60_000, now - 5 * H, now)).toBe(
+      30 * 60,
+    );
+    // Neither known, or a carimbo ahead of the clock: never idle.
+    expect(streamIdleSeconds(null, null, now)).toBe(0);
+    expect(streamIdleSeconds(null, 0, now)).toBe(0);
+    expect(streamIdleSeconds(now + H, null, now)).toBe(0);
+  });
+
+  it("is without activity only past sixty minutes", () => {
+    const idle = (last: number | null, mtime: number | null) =>
+      streamIdleSeconds(last, mtime, now) > IDLE_SECONDS;
+    expect(idle(now - 61 * 60_000, null)).toBe(true);
+    expect(idle(null, now - 61 * 60_000)).toBe(true);
+    expect(idle(now - 60 * 60_000, null)).toBe(false);
+    expect(idle(now - 59 * 60_000, null)).toBe(false);
+    expect(idle(now - 5 * H, now - 59 * 60_000)).toBe(false);
+    expect(idle(null, null)).toBe(false);
+    expect(IDLE_SECONDS).toBe(3600);
+  });
+});
+
+describe("detail", () => {
+  it("input and output are capped so one huge call cannot bloat the panel", () => {
+    const big = "x".repeat(5000);
+    const fold = feedOf(
+      toolUse("t1", "Bash", { command: big }),
+      toolResult("t1", big),
+    );
+    expect(fold.items[0].input).toHaveLength(DETAIL_MAX);
+    expect(fold.items[0].output).toHaveLength(DETAIL_MAX);
+    const p = feedOf(prompt(big));
+    expect(p.items[0].input).toHaveLength(DETAIL_MAX);
+    expect(p.items[0].title).toBe(`Pedido: ${"x".repeat(119)}…`);
+  });
+
+  it("describeInput reads like what was asked", () => {
+    expect(
+      describeInput("Write", { file_path: "/a", content: " corpo " }),
+    ).toBe(" corpo ");
+    expect(describeInput("Edit", { old_string: "a", new_string: "b" })).toBe(
+      "a\n-- vira --\nb",
+    );
+    expect(describeInput("Bash", { command: "ls -la" })).toBe("ls -la");
+    expect(describeInput("Outro", { n: 1 })).toBe('{\n "n": 1\n}');
+    expect(describeInput("Ciclico", {})).toBe("{}");
+  });
+});

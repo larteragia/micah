@@ -1,0 +1,335 @@
+import { describe, expect, it } from "vitest";
+import type { PaneNode } from "@/modules/terminal/lib/panes";
+import type { Tab } from "@/modules/tabs/lib/useTabs";
+import {
+  activeTabIndexIn,
+  pickRestoredActiveTab,
+  hydrateTabs,
+  serializeTabs,
+  type SerializedTab,
+} from "./serialize";
+import type { SpaceState } from "./store";
+
+function counter(start = 100): () => number {
+  let n = start;
+  return () => n++;
+}
+
+function leafIdsOf(node: PaneNode): number[] {
+  return node.kind === "leaf" ? [node.id] : node.children.flatMap(leafIdsOf);
+}
+
+function term(over: Partial<Extract<Tab, { kind: "terminal" }>>): Tab {
+  return {
+    id: 1,
+    kind: "terminal",
+    spaceId: "s1",
+    title: "shell",
+    paneTree: { kind: "leaf", id: 2, cwd: "/a" },
+    activeLeafId: 2,
+    ...over,
+  } as Tab;
+}
+
+describe("serializeTabs", () => {
+  it("drops private terminals and transient kinds", () => {
+    const tabs: Tab[] = [
+      term({ id: 1 }),
+      term({ id: 3, private: true }),
+      {
+        id: 5,
+        kind: "git-diff",
+        spaceId: "s1",
+        title: "d",
+        path: "/a/x",
+        repoRoot: "/a",
+        mode: "+",
+        originalPath: null,
+        preview: true,
+      },
+      {
+        id: 7,
+        kind: "editor",
+        spaceId: "s1",
+        title: "x",
+        path: "/a/x.ts",
+        dirty: false,
+        preview: false,
+      },
+    ];
+    const out = serializeTabs(tabs);
+    expect(out.map((t) => t.kind)).toEqual(["terminal", "editor"]);
+  });
+
+  it("marks the active leaf in a split tree", () => {
+    const tree: PaneNode = {
+      kind: "split",
+      id: 10,
+      dir: "row",
+      children: [
+        { kind: "leaf", id: 11, cwd: "/a" },
+        { kind: "leaf", id: 12, cwd: "/b" },
+      ],
+    };
+    const [s] = serializeTabs([term({ paneTree: tree, activeLeafId: 12 })]);
+    const node = s as Extract<SerializedTab, { kind: "terminal" }>;
+    expect(node.tree.kind).toBe("split");
+    if (node.tree.kind === "split") {
+      expect(node.tree.children[1]).toMatchObject({ cwd: "/b", active: true });
+      expect(node.tree.children[0]).not.toHaveProperty("active");
+    }
+  });
+});
+
+describe("hydrateTabs", () => {
+  it("round-trips structure, cwd, blocks and active leaf", () => {
+    const tree: PaneNode = {
+      kind: "split",
+      id: 10,
+      dir: "col",
+      children: [
+        { kind: "leaf", id: 11, cwd: "/a" },
+        { kind: "leaf", id: 12, cwd: "/b" },
+      ],
+    };
+    const tabs: Tab[] = [
+      term({
+        paneTree: tree,
+        activeLeafId: 12,
+        blocks: true,
+        customTitle: "x",
+      }),
+    ];
+    const serialized = serializeTabs(tabs);
+    const [restored] = hydrateTabs(serialized, "s2", counter());
+    expect(restored.kind).toBe("terminal");
+    if (restored.kind !== "terminal") return;
+
+    expect(restored.spaceId).toBe("s2");
+    expect(restored.cold).toBe(true);
+    expect(restored.blocks).toBe(true);
+    expect(restored.customTitle).toBe("x");
+    expect(restored.paneTree.kind).toBe("split");
+
+    const leaves = leafIdsOf(restored.paneTree);
+    expect(new Set(leaves).size).toBe(2);
+    expect(leaves).toContain(restored.activeLeafId);
+    // active leaf was the second one, which carried /b
+    expect(restored.cwd).toBe("/b");
+  });
+
+  it("allocates fresh, unique, monotonic ids across all tabs and leaves", () => {
+    const tree: PaneNode = {
+      kind: "split",
+      id: 10,
+      dir: "row",
+      children: [
+        { kind: "leaf", id: 11, cwd: "/a" },
+        { kind: "leaf", id: 12, cwd: "/b" },
+      ],
+    };
+    const serialized = serializeTabs([
+      term({ id: 1, paneTree: tree, activeLeafId: 11 }),
+      term({ id: 2 }),
+    ]);
+    const restored = hydrateTabs(serialized, "s1", counter(100));
+
+    const ids: number[] = [];
+    for (const t of restored) {
+      ids.push(t.id);
+      if (t.kind === "terminal") ids.push(...leafIdsOf(t.paneTree));
+    }
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(Math.min(...ids)).toBeGreaterThanOrEqual(100);
+  });
+
+  it("returns empty for corrupted input without throwing", () => {
+    expect(hydrateTabs([] as SerializedTab[], "s1", counter())).toEqual([]);
+    expect(
+      hydrateTabs(null as unknown as SerializedTab[], "s1", counter()),
+    ).toEqual([]);
+  });
+
+  it("round-trips the resume anchor per leaf", () => {
+    const uuid = "3f8a1c2e-9b4d-4f6a-8e2c-1a5d7b9c0e42";
+    const other = "94144000-8101-401c-808b-f7c2291aa747";
+    const tree: PaneNode = {
+      kind: "split",
+      id: 10,
+      dir: "row",
+      children: [
+        { kind: "leaf", id: 11, cwd: "/a", resume: uuid },
+        { kind: "leaf", id: 12, cwd: "/b", resume: other },
+        { kind: "leaf", id: 13, cwd: "/c" },
+      ],
+    };
+    const serialized = serializeTabs([
+      term({ paneTree: tree, activeLeafId: 11 }),
+    ]);
+    const [restored] = hydrateTabs(serialized, "s1", counter());
+    if (restored.kind !== "terminal" || restored.paneTree.kind !== "split")
+      throw new Error("bad shape");
+    expect(restored.paneTree.children[0]).toMatchObject({ resume: uuid });
+    expect(restored.paneTree.children[1]).toMatchObject({ resume: other });
+    expect(restored.paneTree.children[2]).not.toHaveProperty("resume");
+  });
+
+  it("drops a poisoned resume field on hydrate", () => {
+    for (const bad of [
+      "claude --resume x; rm -rf ~",
+      "3f8a1c2e-9b4d-4f6a-8e2c-1a5d7b9c0e4",
+      "",
+      42,
+      { evil: true },
+    ]) {
+      const serialized = [
+        {
+          kind: "terminal",
+          tree: { kind: "leaf", cwd: "/a", resume: bad },
+        },
+      ] as unknown as SerializedTab[];
+      const [restored] = hydrateTabs(serialized, "s1", counter());
+      if (restored.kind !== "terminal") throw new Error("bad shape");
+      expect(restored.paneTree).not.toHaveProperty("resume");
+    }
+  });
+
+  it("hydrates editor/preview/markdown as cold with derived titles", () => {
+    const serialized: SerializedTab[] = [
+      { kind: "editor", path: "/a/foo.ts" },
+      { kind: "preview", url: "http://localhost:5173/x" },
+      { kind: "markdown", path: "/a/README.md" },
+    ];
+    const out = hydrateTabs(serialized, "s1", counter());
+    expect(out.every((t) => t.cold === true)).toBe(true);
+    expect(out.map((t) => t.title)).toEqual([
+      "foo.ts",
+      "localhost:5173",
+      "README.md",
+    ]);
+  });
+
+  it("brings back tabs an older build saved for the left panel as workspace tabs", () => {
+    const serialized = [
+      { kind: "terminal", tree: { kind: "leaf" } },
+      { kind: "editor", path: "/a/x.ts", pane: "left" },
+      { kind: "markdown", path: "/a/README.md", pane: "left" },
+      { kind: "preview", url: "http://localhost:5173", pane: "left" },
+      { kind: "editor", path: "/a/y.ts" },
+    ] as unknown as SerializedTab[];
+    const restored = hydrateTabs(serialized, "s1", counter());
+    expect(restored.map((t) => t.kind)).toEqual([
+      "terminal",
+      "editor",
+      "markdown",
+      "preview",
+      "editor",
+    ]);
+    for (const tab of restored) expect(tab).not.toHaveProperty("pane");
+    // and a round trip through the new writer never puts the marker back
+    for (const tab of serializeTabs(restored))
+      expect(tab).not.toHaveProperty("pane");
+  });
+
+  it("drops a poisoned pane value on hydrate", () => {
+    for (const bad of ["right", "LEFT", 1, {}, ""]) {
+      const serialized = [
+        { kind: "editor", path: "/a/x.ts", pane: bad },
+      ] as unknown as SerializedTab[];
+      const [restored] = hydrateTabs(serialized, "s1", counter());
+      expect(restored).not.toHaveProperty("pane");
+    }
+  });
+});
+
+describe("activeTabIndexIn", () => {
+  const ed = (id: number): Tab =>
+    ({
+      id,
+      kind: "editor",
+      spaceId: "s1",
+      title: "x",
+      path: `/x/${id}.ts`,
+      dirty: false,
+      preview: false,
+    }) as Tab;
+
+  it("counts every serializable tab, so the index is the same one an old build wrote", () => {
+    expect(activeTabIndexIn([ed(1), ed(9), ed(2), ed(8)], 2)).toBe(2);
+    expect(activeTabIndexIn([ed(1), ed(9), ed(2), ed(8)], 8)).toBe(3);
+  });
+
+  it("skips private terminals the way the serialized list does", () => {
+    const priv = {
+      id: 5,
+      kind: "terminal",
+      spaceId: "s1",
+      private: true,
+      title: "p",
+      paneTree: { kind: "leaf", id: 50 },
+      activeLeafId: 50,
+    } as Tab;
+    expect(activeTabIndexIn([priv, ed(1), ed(9)], 1)).toBe(0);
+    expect(activeTabIndexIn([priv, ed(1)], 5)).toBe(-1);
+  });
+});
+
+describe("pickRestoredActiveTab", () => {
+  const term = (id: number, spaceId: string): Tab =>
+    ({
+      id,
+      kind: "terminal",
+      spaceId,
+      title: "t",
+      paneTree: { kind: "leaf", id: id * 10 },
+      activeLeafId: id * 10,
+    }) as Tab;
+  const file = (id: number, spaceId: string): Tab =>
+    ({
+      id,
+      kind: "editor",
+      spaceId,
+      title: "x",
+      path: `/x/${id}.ts`,
+      dirty: false,
+      preview: false,
+    }) as Tab;
+
+  it("opens on the terminal that was active, even with a file saved before it", () => {
+    // What 0.8.8 wrote for [T0, E1 (left panel), T2] with T2 active: the
+    // index counts all three. E1 now hydrates into the same list.
+    const serialized = [
+      { kind: "terminal", tree: { kind: "leaf" } },
+      { kind: "editor", path: "/a/x.ts", pane: "left" },
+      { kind: "terminal", tree: { kind: "leaf" } },
+    ] as unknown as SerializedTab[];
+    const restored = hydrateTabs(serialized, "s1", counter());
+    expect(pickRestoredActiveTab(restored, "s1", 2)?.kind).toBe("terminal");
+    expect(pickRestoredActiveTab(restored, "s1", 1)?.kind).toBe("editor");
+    // The per-pane index the same file carried is never consulted: with it,
+    // `workspace: 1` would land on the file that was on the left.
+    const stateWrittenBy088 = {
+      tabs: serialized,
+      activeTabIndex: 2,
+      activeTabIndexByPane: { workspace: 1, left: 0 },
+    } as unknown as SpaceState;
+    expect(
+      pickRestoredActiveTab(
+        hydrateTabs(stateWrittenBy088.tabs, "s1", counter()),
+        "s1",
+        stateWrittenBy088.activeTabIndex,
+      )?.kind,
+    ).toBe("terminal");
+    // and what this build writes back carries no pane marker at all
+    const rewritten = JSON.stringify(serializeTabs(restored));
+    expect(rewritten).not.toContain("pane");
+  });
+
+  it("falls to the space's last tab when the index no longer resolves", () => {
+    const tabs = [term(1, "s1"), file(2, "s1"), term(3, "s1")];
+    expect(pickRestoredActiveTab(tabs, "s1", 7)?.id).toBe(3);
+    expect(pickRestoredActiveTab(tabs, "s1", -1)?.id).toBe(3);
+    expect(pickRestoredActiveTab(tabs, "s1", undefined)?.id).toBe(3);
+    expect(pickRestoredActiveTab(tabs, "other", 0)).toBeUndefined();
+  });
+});

@@ -1,0 +1,626 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "./fonts.css";
+@import "./code-highlight.css";
+
+@source "../../node_modules/streamdown/dist/index.js";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Inter Variable', sans-serif;
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.148 0.004 228.8);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.148 0.004 228.8);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.148 0.004 228.8);
+    --primary: oklch(0.218 0.008 223.9);
+    --primary-foreground: oklch(0.987 0.002 197.1);
+    --secondary: oklch(0.963 0.002 197.1);
+    --secondary-foreground: oklch(0.218 0.008 223.9);
+    --muted: oklch(0.963 0.002 197.1);
+    --muted-foreground: oklch(0.56 0.021 213.5);
+    --accent: oklch(0.963 0.002 197.1);
+    --accent-foreground: oklch(0.218 0.008 223.9);
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: oklch(0.925 0.005 214.3);
+    --input: oklch(0.925 0.005 214.3);
+    --ring: oklch(0.723 0.014 214.4);
+    --chart-1: oklch(0.872 0.007 219.6);
+    --chart-2: oklch(0.56 0.021 213.5);
+    --chart-3: oklch(0.45 0.017 213.2);
+    --chart-4: oklch(0.378 0.015 216);
+    --chart-5: oklch(0.275 0.011 216.9);
+    --radius: 0.625rem;
+    --sidebar: oklch(0.987 0.002 197.1);
+    --sidebar-foreground: oklch(0.148 0.004 228.8);
+    --sidebar-primary: oklch(0.218 0.008 223.9);
+    --sidebar-primary-foreground: oklch(0.987 0.002 197.1);
+    --sidebar-accent: oklch(0.963 0.002 197.1);
+    --sidebar-accent-foreground: oklch(0.218 0.008 223.9);
+    --sidebar-border: oklch(0.925 0.005 214.3);
+    --sidebar-ring: oklch(0.723 0.014 214.4);
+}
+
+.dark {
+    --background: oklch(0.148 0.004 228.8);
+    --foreground: oklch(0.987 0.002 197.1);
+    --card: oklch(0.218 0.008 223.9);
+    --card-foreground: oklch(0.987 0.002 197.1);
+    --popover: oklch(0.218 0.008 223.9);
+    --popover-foreground: oklch(0.987 0.002 197.1);
+    --primary: oklch(0.925 0.005 214.3);
+    --primary-foreground: oklch(0.218 0.008 223.9);
+    --secondary: oklch(0.275 0.011 216.9);
+    --secondary-foreground: oklch(0.987 0.002 197.1);
+    --muted: oklch(0.275 0.011 216.9);
+    --muted-foreground: oklch(0.723 0.014 214.4);
+    --accent: oklch(0.275 0.011 216.9);
+    --accent-foreground: oklch(0.987 0.002 197.1);
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(0.56 0.021 213.5);
+    --chart-1: oklch(0.872 0.007 219.6);
+    --chart-2: oklch(0.56 0.021 213.5);
+    --chart-3: oklch(0.45 0.017 213.2);
+    --chart-4: oklch(0.378 0.015 216);
+    --chart-5: oklch(0.275 0.011 216.9);
+    --sidebar: oklch(0.218 0.008 223.9);
+    --sidebar-foreground: oklch(0.987 0.002 197.1);
+    --sidebar-primary: oklch(0.488 0.243 264.376);
+    --sidebar-primary-foreground: oklch(0.987 0.002 197.1);
+    --sidebar-accent: oklch(0.275 0.011 216.9);
+    --sidebar-accent-foreground: oklch(0.987 0.002 197.1);
+    --sidebar-border: oklch(1 0 0 / 10%);
+    --sidebar-ring: oklch(0.56 0.021 213.5);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    margin: 0;
+    overflow: hidden;
+    }
+  html, body, #root {
+    height: 100%;
+    }
+  html {
+    @apply font-sans;
+    }
+}
+
+:root {
+  --terminal-background: var(--background);
+  --terminal-foreground: var(--foreground);
+  --terminal-cursor: var(--foreground);
+  --terminal-cursor-accent: var(--background);
+  --terminal-selection: var(--accent);
+  --terminal-ansi-black: #18181b;
+  --terminal-ansi-red: #ef4444;
+  --terminal-ansi-green: #22c55e;
+  --terminal-ansi-yellow: #eab308;
+  --terminal-ansi-blue: #3b82f6;
+  --terminal-ansi-magenta: #a855f7;
+  --terminal-ansi-cyan: #06b6d4;
+  --terminal-ansi-white: #e4e4e7;
+  --terminal-ansi-bright-black: #52525b;
+  --terminal-ansi-bright-red: #f87171;
+  --terminal-ansi-bright-green: #4ade80;
+  --terminal-ansi-bright-yellow: #facc15;
+  --terminal-ansi-bright-blue: #60a5fa;
+  --terminal-ansi-bright-magenta: #c084fc;
+  --terminal-ansi-bright-cyan: #22d3ee;
+  --terminal-ansi-bright-white: #fafafa;
+}
+
+:root {
+  --app-zoom: 1;
+  --editor-font-size: 13px;
+  /* The one corner radius of the window itself. Every layer that reaches a
+   * window edge reads this token, so they can never drift apart. */
+  --window-radius: 12px;
+}
+
+html[data-chrome="borderless"] .micah-bg-surface {
+  border-radius: var(--window-radius);
+}
+.zoom-content {
+  zoom: var(--app-zoom);
+}
+.zoom-exempt {
+  zoom: calc(1 / var(--app-zoom));
+}
+
+/* Custom window chrome (Linux/Windows): the OS gives us a transparent
+ * borderless window, and we paint the rounded corners + border + shadow
+ * ourselves so the app doesn't look naked on GNOME/KDE/Hyprland. */
+html[data-chrome="borderless"],
+html[data-chrome="borderless"] body {
+  background: transparent !important;
+}
+html[data-chrome="borderless"] #root,
+html[data-chrome="borderless"] #settings-root {
+  height: 100%;
+  border-radius: var(--window-radius);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--background);
+}
+
+/* Radix portals every scrim and sheet to <body>, OUTSIDE #root's rounded
+ * clip, so each one paints square corners over the window while it is open —
+ * which is why the corners looked rounded only some of the time. Full-bleed
+ * layers get the radius on all four corners; a sheet only on the two corners
+ * that touch the window edge, since its inner side is flush with content.
+ * Anything added later inherits the fix by wearing data-fullbleed. */
+/* The shell carries the radius too: WebKitGTK does not always clip a
+ * composited descendant (the xterm canvas) against a rounded ancestor, and
+ * clipping one level closer to the canvas keeps the bottom corners honest. */
+html[data-chrome="borderless"] .micah-window-shell {
+  border-radius: var(--window-radius);
+}
+
+html[data-chrome="borderless"] [data-slot="dialog-overlay"],
+html[data-chrome="borderless"] [data-slot="sheet-overlay"],
+html[data-chrome="borderless"] [data-slot="alert-dialog-overlay"],
+html[data-chrome="borderless"] [data-fullbleed] {
+  border-radius: var(--window-radius);
+}
+html[data-chrome="borderless"] [data-slot="sheet-content"][data-side="right"] {
+  border-top-right-radius: var(--window-radius);
+  border-bottom-right-radius: var(--window-radius);
+}
+html[data-chrome="borderless"] [data-slot="sheet-content"][data-side="left"] {
+  border-top-left-radius: var(--window-radius);
+  border-bottom-left-radius: var(--window-radius);
+}
+html[data-chrome="borderless"] [data-slot="sheet-content"][data-side="top"] {
+  border-top-left-radius: var(--window-radius);
+  border-top-right-radius: var(--window-radius);
+}
+html[data-chrome="borderless"] [data-slot="sheet-content"][data-side="bottom"] {
+  border-bottom-left-radius: var(--window-radius);
+  border-bottom-right-radius: var(--window-radius);
+}
+
+/*
+ * xterm.js overrides — kept outside @layer so they win against the addon's
+ * own stylesheet (which is not in any layer and would otherwise override).
+ *
+ * xterm 6 renders its scrollbar as real <div class="scrollbar"> children
+ * (VS Code scrollable element): those stay VISIBLE so long scrollback can be
+ * grabbed with the mouse, themed via scrollbarSlider* in terminalTheme.ts.
+ * Only the native viewport scrollbar is hidden, or both would show.
+ */
+.xterm .xterm-viewport,
+.xterm-viewport {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+.xterm .xterm-viewport::-webkit-scrollbar,
+.xterm-viewport::-webkit-scrollbar {
+  width: 0 !important;
+  height: 0 !important;
+  display: none !important;
+}
+/* A barra do xterm 6 nasce com as classes `invisible ... fade`, opacity 0: ela
+ * so aparece durante a rolagem e some, entao na pratica nao existe barra para
+ * agarrar. Medido sob Xvfb com o CSS deste arquivo: o trilho ja nasce com 14px
+ * ENCOSTADO na borda direita (gap 0) e o slider ja vem tematizado
+ * (scrollbarSliderBackground de terminalTheme.ts) - o unico problema era a
+ * opacidade. Aqui ela fica de pe, sem margem e sem borda. */
+.xterm .xterm-scrollable-element > .scrollbar.vertical,
+.xterm-scrollable-element > .scrollbar.vertical {
+  opacity: 1 !important;
+  width: 10px !important;
+  /* A barra ENCOSTA no sidebar, que e como o usuario pediu em 2026-09-04: sai do
+   * respiro de 12px do pane (px-3 em WorkspaceSurface) e vai ate o separador.
+   *
+   * Isso so e seguro porque o separador deixou de ser 1px: com 6px proprios
+   * (resizable.tsx), a faixa em que o react-resizable-panels troca o cursor por
+   * `col-resize` comeca exatamente onde a barra termina, e os dois param de
+   * disputar pixel. Medido nesta janela: barra 635.8..645.8, separador
+   * 645.8..651.8. Com o separador fino de antes, encostar significava o divisor
+   * comendo o arrasto da barra. */
+  right: -12px !important;
+  margin: 0 !important;
+  border: 0 !important;
+  /* A classe `invisible` do xterm colide com a UTILITARIA `.invisible` do
+   * Tailwind (`visibility: hidden`), que este app carrega no mesmo documento:
+   * o trilho nascia com opacity 1 e largura 10 e AINDA ASSIM nao pintava, e o
+   * `pointer-events: none` do proprio xterm o deixava impossivel de agarrar.
+   * Medido no build e70796a instalado: `visibility: "hidden"` no computed
+   * style da barra vertical. As duas linhas abaixo terminam o que a opacidade
+   * comecou. */
+  pointer-events: auto !important;
+  /* Escondida por padrao e revelada pelo atributo abaixo: sem scrollback o xterm
+   * desenha o slider do tamanho do trilho, e uma barra cheia que nao anda passa
+   * por barra quebrada (relato do usuario com o Claude Code, um TUI de tela
+   * cheia, aberto). Quem liga o atributo e scrollbarVisibility.ts. */
+  visibility: hidden !important;
+}
+[data-micah-term-scrollable] .xterm .xterm-scrollable-element > .scrollbar.vertical,
+[data-micah-term-scrollable] .xterm-scrollable-element > .scrollbar.vertical {
+  visibility: visible !important;
+}
+
+/* Barra do Micah para TUI de tela cheia (Claude Code, vim, htop). No buffer
+ * alternativo o terminal nao guarda linha nenhuma: a do xterm nasce do tamanho
+ * do trilho e nao anda, entao ela fica fora e esta entra no lugar, mandando
+ * PageUp/PageDown (altScrollbar.ts). Mesma faixa de 10px encostada na borda da
+ * coluna, mesma cor do slider do xterm. */
+.micah-alt-scrollbar {
+  display: none;
+  position: absolute;
+  top: 0;
+  /* Mesma faixa do trilho do xterm acima: encostada no separador. */
+  right: -12px;
+  width: 10px;
+  height: 100%;
+  z-index: 5;
+}
+[data-micah-term-alt] .micah-alt-scrollbar {
+  display: block;
+}
+[data-micah-term-alt] .xterm .xterm-scrollable-element > .scrollbar.vertical,
+[data-micah-term-alt] .xterm-scrollable-element > .scrollbar.vertical {
+  visibility: hidden !important;
+}
+.micah-alt-scrollbar-thumb {
+  position: absolute;
+  left: 0;
+  width: 10px;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--foreground) 38%, transparent);
+}
+.micah-alt-scrollbar:hover .micah-alt-scrollbar-thumb {
+  background: color-mix(in oklab, var(--foreground) 60%, transparent);
+}
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider,
+.xterm-scrollable-element > .scrollbar.vertical > .slider {
+  width: 10px !important;
+  border-radius: 5px;
+  /* O tema do xterm pinta o slider com alpha sobre a cor de primeiro plano do
+   * TERMINAL, que em alguns temas sai quase preto sobre fundo preto (medido:
+   * lab(2.93 -0.43 -0.60), invisivel). O token do app contrasta sempre. */
+  background: color-mix(in oklab, var(--foreground) 38%, transparent) !important;
+}
+.xterm .xterm-scrollable-element > .scrollbar.vertical:hover > .slider,
+.xterm-scrollable-element > .scrollbar.vertical:hover > .slider {
+  background: color-mix(in oklab, var(--foreground) 60%, transparent) !important;
+}
+/* A horizontal continua fora do caminho: o terminal quebra linha, ela so
+ * roubaria uma faixa do rodape. */
+.xterm .xterm-scrollable-element > .scrollbar.horizontal,
+.xterm-scrollable-element > .scrollbar.horizontal {
+  display: none !important;
+}
+
+.xterm,
+.xterm-screen,
+.xterm:focus,
+.xterm.focus {
+  outline: none !important;
+}
+
+.cm-editor,
+.cm-scroller {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+.cm-editor::-webkit-scrollbar,
+.cm-scroller::-webkit-scrollbar {
+  width: 0 !important;
+  height: 0 !important;
+  display: none !important;
+}
+
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+input,
+textarea,
+[contenteditable="true"],
+.cm-editor,
+.select-text,
+.select-text * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.cm-color-swatch {
+  display: inline-block;
+  width: 0.85em;
+  height: 0.85em;
+  margin-right: 0.35em;
+  border-radius: 3px;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  vertical-align: middle;
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+.cm-color-swatch-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+
+.no-scrollbar {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+.no-scrollbar::-webkit-scrollbar {
+  width: 0 !important;
+  height: 0 !important;
+  display: none !important;
+}
+
+.no-scrollbar-deep,
+.no-scrollbar-deep * {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+.no-scrollbar-deep::-webkit-scrollbar,
+.no-scrollbar-deep *::-webkit-scrollbar {
+  width: 0 !important;
+  height: 0 !important;
+  display: none !important;
+}
+
+/* Kill native scrollbars everywhere by default — Linux/Windows ship chunky
+ * Chromium bars that break the chrome, and macOS WKWebView flashes its overlay
+ * scrollbar briefly during layout transitions (AI panel open, pane split,
+ * window resize) which looks like a glitch. Visible scroll affordances are
+ * provided per-region via shadcn <ScrollArea>. */
+html,
+html *,
+html *::before,
+html *::after {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+html *::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* The right column is the one place with a visible scroll affordance, and the
+ * rule above turned it off for the whole app. Opting a scroller back in takes
+ * THREE declarations, not one: `scrollbar-width: none` inherited from `html *`
+ * disables the whole `::-webkit-scrollbar` pseudo in this engine, and the
+ * global `display: none` survives on its own. Measured on webkit2gtk-4.1
+ * 2.52.3: with only `width: 8px` the track is 0px wide.
+ *
+ * Opt in per scroller (`data-micah-scroll`), never by descendant: a descendant
+ * selector also catches the commit message textarea in the source control panel
+ * (a 10px square bar inside a rounded field) and fights the Radix ScrollArea
+ * inside the explorer search, which would render two bars side by side.
+ *
+ * No padding, no margin and no border on the bar itself: it has to touch the
+ * right edge of the column. That inset is exactly what went wrong on Windows,
+ * where the shadcn ScrollBar ships `p-px` plus a transparent left border.
+ *
+ * The thumb is mixed from `--muted-foreground`, not `--border`: in the light
+ * theme `--border` is L 0.925 against an L 1.0 card, invisible in an 8px trace. */
+[data-micah-scroll] {
+  scrollbar-width: auto;
+}
+[data-micah-scroll]::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+  height: 0;
+}
+[data-micah-scroll]::-webkit-scrollbar-track {
+  background: transparent;
+}
+[data-micah-scroll]::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--muted-foreground) 40%, transparent);
+  border-radius: 4px;
+}
+[data-micah-scroll]::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--muted-foreground) 65%, transparent);
+}
+
+/* Motion tokens. Reduced-motion zeroes the durations as a global snap. */
+:root {
+  --dur-fast: 160ms;
+  --dur-base: 240ms;
+  --dur-slow: 320ms;
+  --ease-premium: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-soft: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@keyframes micah-collapsible-down {
+  from {
+    height: 0;
+    opacity: 0;
+  }
+  to {
+    height: var(--radix-collapsible-content-height);
+    opacity: 1;
+  }
+}
+
+@keyframes micah-collapsible-up {
+  from {
+    height: var(--radix-collapsible-content-height);
+    opacity: 1;
+  }
+  to {
+    height: 0;
+    opacity: 0;
+  }
+}
+
+.micah-collapsible-content {
+  overflow: hidden;
+}
+.micah-collapsible-content[data-state="open"] {
+  animation: micah-collapsible-down var(--dur-base) var(--ease-soft);
+}
+.micah-collapsible-content[data-state="closed"] {
+  animation: micah-collapsible-up var(--dur-base) var(--ease-soft);
+}
+
+/* Height auto<->0 reveal without JS measuring: animate the grid track from 0fr
+ * to 1fr. The inner child must be the sole grid row with min-height:0. Used by
+ * the docked AI input bar and the composer voice-status row. */
+.micah-reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition:
+    grid-template-rows var(--dur-base) var(--ease-premium),
+    opacity var(--dur-base) var(--ease-premium);
+  opacity: 0;
+}
+.micah-reveal[data-state="open"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.micah-reveal > * {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@keyframes micah-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(-40px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.micah-panel-in {
+  animation: micah-panel-in var(--dur-slow) var(--ease-premium);
+}
+
+@keyframes micah-tab-in {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.micah-tab-in {
+  animation: micah-tab-in var(--dur-base) var(--ease-premium);
+}
+
+@keyframes micah-pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.micah-pill-in {
+  animation: micah-pill-in var(--dur-base) var(--ease-premium);
+}
+
+/* Text shimmer loop (replaces motion background-position animation). Driven by
+ * --shimmer-duration / --shimmer-spread set inline per instance. */
+@keyframes micah-shimmer {
+  from {
+    background-position: 100% center;
+  }
+  to {
+    background-position: 0% center;
+  }
+}
+.micah-shimmer {
+  background-repeat: no-repeat, padding-box;
+  background-size:
+    250% 100%,
+    auto;
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent calc(50% - var(--shimmer-spread)),
+      var(--color-background),
+      transparent calc(50% + var(--shimmer-spread))
+    ),
+    linear-gradient(
+      var(--color-muted-foreground),
+      var(--color-muted-foreground)
+    );
+  animation: micah-shimmer var(--shimmer-duration, 2s) linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0.01ms;
+    --dur-base: 0.01ms;
+    --dur-slow: 0.01ms;
+  }
+  .micah-reveal {
+    transition: none;
+  }
+  .micah-shimmer {
+    animation: none;
+    background-position: 0% center;
+  }
+}
