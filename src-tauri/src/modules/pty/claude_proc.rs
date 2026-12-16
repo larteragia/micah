@@ -75,8 +75,7 @@ pub(crate) fn is_claude_cmdline(args: &[String]) -> bool {
         return false;
     };
     let name = program_name(first);
-    let is_cli = name.eq_ignore_ascii_case("claude")
-        || name.eq_ignore_ascii_case("claude.exe")
+    let is_cli = name == "claude"
         || (name.starts_with("node")
             && args.iter().skip(1).any(|a| {
                 a.contains("claude-code") && (a.ends_with("cli.js") || a.ends_with("cli.mjs"))
@@ -124,9 +123,6 @@ struct ProcRow {
 
 /// `/proc/<pid>/stat`: the program name sits in parentheses and may hold
 /// spaces; after it come `state ppid pgrp ...`, the start time 20 fields on.
-/// Linux-only in production (the Windows table comes from ToolHelp); the
-/// test suite keeps it honest on every platform.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_stat(stat: &str) -> Option<ProcRow> {
     let (pid, rest) = stat.split_once(' ')?;
     let after = rest.rsplit_once(')')?.1;
@@ -286,114 +282,6 @@ mod linux {
 #[cfg(target_os = "linux")]
 pub(crate) use linux::claude_under;
 
-#[cfg(target_os = "windows")]
-mod windows {
-    use std::collections::HashMap;
-    use std::mem::{size_of, zeroed};
-
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32First, Process32Next, PROCESSENTRY32,
-        TH32CS_SNAPPROCESS,
-    };
-    use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-
-    use super::{ClaudeProcess, ProcessFacts, ProcRow, claude_in_tree};
-
-    /// Kernel FILETIME (100 ns since 1601) to Unix epoch milliseconds.
-    pub(super) fn filetime_to_epoch_ms(creation: &FILETIME) -> u64 {
-        let t100 = ((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64;
-        t100 / 10_000 - 11_644_473_600_000
-    }
-
-    /// Start of a process in epoch ms; 0 when it died or cannot be opened.
-    /// The search only walks the pane's own tree, so an unreadable stray is
-    /// a fact-less link and never matches the CLI.
-    fn started_epoch_ms(pid: u32) -> u64 {
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return 0;
-            }
-            let (mut creation, mut exit, mut kernel, mut user) =
-                (zeroed::<FILETIME>(), zeroed::<FILETIME>(), zeroed::<FILETIME>(), zeroed::<FILETIME>());
-            let ok = GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user);
-            CloseHandle(handle);
-            if ok == 0 {
-                return 0;
-            }
-            filetime_to_epoch_ms(&creation)
-        }
-    }
-
-    /// Every process of the machine as (tree rows, image names). The walk
-    /// only descends from the pane's shell, so the rest of the table is
-    /// just links to keep parent paths resolvable.
-    fn snapshot() -> (Vec<ProcRow>, HashMap<u32, String>) {
-        let mut rows = Vec::new();
-        let mut names: HashMap<u32, String> = HashMap::new();
-        unsafe {
-            let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if handle == INVALID_HANDLE_VALUE {
-                return (rows, names);
-            }
-            let mut entry: PROCESSENTRY32 = zeroed();
-            entry.dwSize = size_of::<PROCESSENTRY32>() as u32;
-            if Process32First(handle, &mut entry) != 0 {
-                loop {
-                    let pid = entry.th32ProcessID;
-                    let len = entry
-                        .szExeFile
-                        .iter()
-                        .position(|b| *b == 0)
-                        .unwrap_or(entry.szExeFile.len());
-                    let as_bytes: Vec<u8> = entry.szExeFile[..len].iter().map(|b| *b as u8).collect();
-                    let name = String::from_utf8_lossy(&as_bytes).into_owned();
-                    rows.push(ProcRow {
-                        pid,
-                        ppid: entry.th32ParentProcessID,
-                        start_ticks: started_epoch_ms(pid),
-                    });
-                    names.insert(pid, name);
-                    if Process32Next(handle, &mut entry) == 0 {
-                        break;
-                    }
-                }
-            }
-            CloseHandle(handle);
-        }
-        (rows, names)
-    }
-
-    /// The interactive Claude of a pane's shell tree. ConPTY has no
-    /// foreground process group, so the walk starts at the shell the pane
-    /// spawned; the caller passes the shell pid and never 0. Only the
-    /// image name stands in for the command line — another process's argv
-    /// is not readable on Windows — so a `claude -p` a tool spawned deeper
-    /// in the tree loses to the interactive CLI near the root, and a CLI
-    /// installed under node/cli.js does not match at all.
-    pub(crate) fn claude_under(leader: u32) -> Option<ClaudeProcess> {
-        if leader == 0 {
-            return None;
-        }
-        let (table, names) = snapshot();
-        let facts = |pid: u32| {
-            names.get(&pid).and_then(|name| {
-                (!name.is_empty()).then(|| ProcessFacts {
-                    args: vec![name.clone()],
-                    config_dir: None,
-                })
-            })
-        };
-        claude_in_tree(&table, leader, 0, 1, facts)
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) use windows::claude_under;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,28 +310,6 @@ mod tests {
         assert!(!is_claude_cmdline(&args(&["claude", "--version"])));
         assert!(!is_claude_cmdline(&args(&["claude", "mcp", "list"])));
         assert!(!is_claude_cmdline(&args(&[])));
-    }
-
-    #[test]
-    fn the_windows_native_binary_matches_the_cli() {
-        assert!(is_claude_cmdline(&args(&["claude.exe"])));
-        assert!(is_claude_cmdline(&args(&["C:\\Users\\u\\.local\\bin\\claude.exe"])));
-        assert!(is_claude_cmdline(&args(&["CLAUDE.EXE"])));
-        assert!(!is_claude_cmdline(&args(&["claudex.exe"])));
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn filetime_becomes_epoch_ms() {
-        use super::windows::filetime_to_epoch_ms;
-        use windows_sys::Win32::Foundation::FILETIME;
-        // The Unix epoch itself in FILETIME: 100 ns since 1601.
-        let t = 116_444_736_000_000_000u64;
-        let creation = FILETIME {
-            dwLowDateTime: (t & 0xFFFF_FFFF) as u32,
-            dwHighDateTime: (t >> 32) as u32,
-        };
-        assert_eq!(filetime_to_epoch_ms(&creation), 0);
     }
 
     #[test]

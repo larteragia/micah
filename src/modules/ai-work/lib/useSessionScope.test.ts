@@ -1,14 +1,24 @@
 import { describe, expect, it } from "vitest";
 import {
+  type HeaderReader,
+  isKnownMaintenance,
+  MAINTENANCE_PROMPT_MARKER,
+  MAINTENANCE_PROMPT_PREFIX,
+  pickRealSession,
+} from "./maintenanceSession";
+import { ORIGIN_LABEL, resolveSession } from "./sessionPick";
+import {
+  anchorTarget,
+  type ClaudeProcess,
   LIVE_RECHECK_MS,
   LIVE_WAIT_MS,
-  type ClaudeProcess,
   LiveResolver,
+  pickLive,
+  pickWithMaintenance,
   RESOLVE_RECHECK_MS,
   RESOLVE_RETRY_MS,
   ScopeResolver,
   type Timers,
-  pickLive,
 } from "./useSessionScope";
 
 function fakeTimers() {
@@ -367,5 +377,105 @@ describe("pickLive", () => {
       session: "s",
       why: "live-process",
     });
+  });
+});
+
+describe("the memory extractor never takes the panel from real work", () => {
+  const extractorHeader = () =>
+    `${MAINTENANCE_PROMPT_PREFIX} /repo). ${MAINTENANCE_PROMPT_MARKER}:\n\n<trecho sintetico>`;
+  const read: HeaderReader = async (id) => {
+    if (id.startsWith("ext-")) return extractorHeader();
+    if (id.startsWith("real-")) return "pedido de trabalho real";
+    return null;
+  };
+
+  it("with the extractor newest and real work present, the panel follows the real session", async () => {
+    const t = fakeTimers();
+    // The listing, newest first, extractor on top.
+    const lookup = async () =>
+      pickRealSession(
+        [{ session_id: "ext-1" }, { session_id: "real-1" }],
+        read,
+      );
+    const r = new ScopeResolver(lookup, t.timers);
+    r.start("/repo");
+    await flush();
+    expect(r.getSnapshot()).toEqual({
+      session: "real-1",
+      forCwd: "/repo",
+      resolving: false,
+    });
+    const pick = pickWithMaintenance(
+      resolveSession(
+        { session: null, why: "none" },
+        { session: r.getSnapshot().session, forCwd: "/repo" },
+        "/repo",
+      ),
+    );
+    expect(pick).toEqual({ session: "real-1", why: "auto-recent" });
+    expect(isKnownMaintenance("ext-1")).toBe(true);
+  });
+
+  it("with nothing but the extractor, it shows as maintenance, never as work, and anchors nothing", async () => {
+    const t = fakeTimers();
+    const lookup = async () => pickRealSession([{ session_id: "ext-2" }], read);
+    const r = new ScopeResolver(lookup, t.timers);
+    r.start("/repo");
+    await flush();
+    const base = resolveSession(
+      { session: null, why: "none" },
+      { session: r.getSnapshot().session, forCwd: "/repo" },
+      "/repo",
+    );
+    expect(base).toEqual({ session: "ext-2", why: "auto-recent" });
+    const pick = pickWithMaintenance(base);
+    expect(pick).toEqual({ session: "ext-2", why: "maintenance" });
+    expect(ORIGIN_LABEL[pick.why]).toBe("manutenção de memória");
+    // Only a live why rewrites an anchor: maintenance replaces it, so the
+    // housekeeping never anchors a pane, even alone in the directory.
+    expect(anchorTarget(pick)).toBeNull();
+    const live = pickLive(
+      { leafId: 7, session: "ext-2", why: "live-recent" },
+      7,
+    );
+    if (live === null) throw new Error("pickLive devolveu null");
+    expect(anchorTarget(pickWithMaintenance(live))).toBeNull();
+  });
+
+  it("born between two polls, the extractor does not switch the panel nor rewrite the anchor", async () => {
+    const t = fakeTimers();
+    let listing: Array<{ session_id: string }> = [{ session_id: "real-3" }];
+    const r = new LiveResolver(
+      {
+        process: async () => ({ ...CLI, session: null }),
+        written: async () => pickRealSession(listing, read),
+      },
+      t.timers,
+    );
+    let told = 0;
+    r.subscribe(() => told++);
+    r.start(7, "/repo");
+    await flush();
+    expect(r.getSnapshot()).toEqual({
+      leafId: 7,
+      session: "real-3",
+      why: "live-recent",
+    });
+    expect(told).toBe(1);
+    // The extractor is born between the two polls: newest of the listing.
+    listing = [{ session_id: "ext-3" }, { session_id: "real-3" }];
+    await t.advance(LIVE_RECHECK_MS);
+    expect(r.getSnapshot()).toEqual({
+      leafId: 7,
+      session: "real-3",
+      why: "live-recent",
+    });
+    expect(told).toBe(1);
+    expect(isKnownMaintenance("ext-3")).toBe(true);
+    // The anchor keeps the real session; the extractor never anchors.
+    const live = pickLive(r.getSnapshot(), 7);
+    if (live === null) throw new Error("pickLive devolveu null");
+    expect(anchorTarget(pickWithMaintenance(live))).toBe("real-3");
+    expect(anchorTarget({ session: "ext-3", why: "maintenance" })).toBeNull();
   });
 });

@@ -1,17 +1,21 @@
 /**
  * AI at Work: the mirror of what the model of the OPEN TAB is doing, as a
- * list of clickable titles, in two zones: what is being done right now on top
- * (the newest first), and below everything that already happened, in the
- * order it happened. Every prompt, every tool call and every file change of
- * the tab's session, in real time, including what its sub-agents do in the
- * background. Data is the session transcript on this machine, read by offset
- * while the panel is open (lib/useWorkFeed.ts); nothing crosses the network
- * and nothing is read when the panel is closed.
+ * list of clickable titles, in two zones: what is being done right now on
+ * top, and below everything that already happened, both reading top to
+ * bottom in the order it happened, each new thing landing at the bottom
+ * with the scroll following it. Every prompt, every tool call and every
+ * file change of the tab's session, in real time, including what its
+ * sub-agents do in the background. Data is the session transcript on this
+ * machine, read by offset while the panel is open (lib/useWorkFeed.ts);
+ * nothing crosses the network and nothing is read when the panel is closed.
  *
  * Surfaces are opaque and every color is a theme token or a role of
  * lib/palette.ts: section cards on a recessed panel, so each zone tells from
  * the next by its surface, and color only says what state a thing is in.
  */
+
+import { cn } from "@/lib/utils";
+import { useTheme } from "@/modules/theme";
 import {
   Alert01Icon,
   ArrowDown01Icon,
@@ -54,24 +58,24 @@ import {
   useRef,
   useState,
 } from "react";
-import { cn } from "@/lib/utils";
-import { useTheme } from "@/modules/theme";
-import type { Stage, WorkItem } from "./lib/fold";
 import { formatClock, SAO_PAULO_TZ } from "./lib/clock";
+import type { Stage, WorkItem } from "./lib/fold";
 import {
   clipDone,
   displayTitle,
   epochOf,
   splitZones,
-  topKey,
   type TopItem,
+  topKey,
   type Zone,
 } from "./lib/layout";
 import { type Palette, type PaletteRole, paletteFor } from "./lib/palette";
 import { ORIGIN_LABEL, type SessionPick } from "./lib/sessionPick";
 import { onStageRows } from "./lib/stageCard";
-import { useWorkFeed } from "./lib/useWorkFeed";
 import { type TabScope, useSessionScope } from "./lib/useSessionScope";
+import { useCavaloMirrorSync } from "./lib/cavaloSync";
+import { useWorkFeed } from "./lib/useWorkFeed";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 
 export type AiWorkAreaProps = {
   active: boolean;
@@ -133,6 +137,8 @@ const ORIGIN_SHORT: Record<SessionPick["why"], string> = {
   "live-process": "do Claude rodando no painel",
   "live-recent": "do Claude rodando no painel",
   "auto-recent": "mais recente do diretório",
+  "tui-recente": "TUI do Cavalo (espelho)",
+  maintenance: "manutenção de memória",
   none: "sem sessão",
 };
 
@@ -668,6 +674,10 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
     active: active && pick.session !== null,
     sessionId: pick.session,
   });
+  // The mirror of the Cavalo's TUI is refreshed while the panel is open, and
+  // only if the user turned it on; off by default, nothing runs otherwise.
+  const mirror = usePreferencesStore((s) => s.aiWorkTuiMirror);
+  const mirrorState = useCavaloMirrorSync(active, mirror);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [stagesOpen, setStagesOpen] = useState<Record<string, boolean>>({});
@@ -675,6 +685,9 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const listContentRef = useRef<HTMLDivElement | null>(null);
   const followRef = useRef(true);
+  const nowListRef = useRef<HTMLDivElement | null>(null);
+  const nowContentRef = useRef<HTMLDivElement | null>(null);
+  const nowFollowRef = useRef(true);
 
   // "Ao vivo" is about recency and each clock about which day is today, so
   // the panel needs a clock even while no byte arrives to move anything.
@@ -695,34 +708,67 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
         : clipDone(zones.done, RENDER_LIMIT),
     [zones.done, showAll],
   );
-  // "Done" is newest first: the newest thing done is the first on the list.
-  const lastDoneKey = zones.done.length ? topKey(zones.done[0]) : "";
+  // The last thing done is the one at the bottom: it is what a new happening
+  // replaces there, and what re-arms the follow of the zone.
+  const lastDoneKey = zones.done.length
+    ? topKey(zones.done[zones.done.length - 1])
+    : "";
 
-  // "Feito" follows its start while the person has not scrolled down to
-  // read. Something starting to run above does not move the list below: only
-  // a new thing done does. Until the next one, whatever makes the list grow
-  // below (older rows arriving, a card's rows) keeps it at the start.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new last thing done, or a new session, re-arms the observer and goes to the start at once
+  // "Feito" follows its end while the person has not scrolled up to read.
+  // The newest thing lands at the bottom; whatever makes the list grow (rows
+  // arriving, a card growing, a detail opening) keeps that end in view until
+  // the person scrolls away.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new last thing done, or a new session, re-arms the observer and goes to the end at once
   useEffect(() => {
     const node = listRef.current;
     const content = listContentRef.current;
     if (!node || !content) return;
-    const toStart = () => {
-      if (followRef.current) node.scrollTop = 0;
+    const toEnd = () => {
+      if (followRef.current) node.scrollTop = node.scrollHeight;
     };
-    toStart();
-    // Rows that arrive above the viewport (a card growing) push the content
-    // down; following means going back to the start.
-    const observer = new ResizeObserver(toStart);
+    toEnd();
+    const observer = new ResizeObserver(toEnd);
     observer.observe(content);
     observer.observe(node);
     return () => observer.disconnect();
   }, [lastDoneKey]);
 
+  // Only the person's scrolling leaves the end: the list's own jump lands there.
   const onScroll = useCallback(() => {
     const node = listRef.current;
     if (!node) return;
-    followRef.current = node.scrollTop < 24;
+    followRef.current =
+      node.scrollHeight - node.scrollTop - node.clientHeight < 24;
+  }, []);
+
+  const lastNowKey = zones.now.length
+    ? topKey(zones.now[zones.now.length - 1])
+    : "";
+
+  // "Sendo feito agora" reads like the rest of the panel and scrolls like
+  // the rest of it (the zone is capped and can overflow): each new happening
+  // or new card lands at the bottom of it, and the follow keeps that end in
+  // view until the person scrolls up.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new last thing running, or a new session, re-arms the observer and goes to the end at once
+  useEffect(() => {
+    const node = nowListRef.current;
+    const content = nowContentRef.current;
+    if (!node || !content) return;
+    const toEnd = () => {
+      if (nowFollowRef.current) node.scrollTop = node.scrollHeight;
+    };
+    toEnd();
+    const observer = new ResizeObserver(toEnd);
+    observer.observe(content);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [lastNowKey]);
+
+  const onNowScroll = useCallback(() => {
+    const node = nowListRef.current;
+    if (!node) return;
+    nowFollowRef.current =
+      node.scrollHeight - node.scrollTop - node.clientHeight < 24;
   }, []);
 
   const activate = useCallback(
@@ -732,8 +778,9 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
         return;
       }
       // Opening a detail grows the list below the chosen row: nothing must
-      // jump back to the start and push that row out of view.
+      // jump back to the end and push that row out of view.
       followRef.current = false;
+      nowFollowRef.current = false;
       setExpanded((current) => (current === item.id ? null : item.id));
     },
     [onOpenFile],
@@ -755,6 +802,7 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
     setShowAll(false);
     setStagesOpen({});
     followRef.current = true;
+    nowFollowRef.current = true;
   });
 
   const live =
@@ -807,6 +855,11 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
       data-ai-work-tab={scope.tabId ?? ""}
       data-ai-work-session={feed.sessionId ?? ""}
       data-ai-work-origin={pick.why}
+      data-ai-work-mirror={
+        mirrorState.ok === null
+          ? undefined
+          : `${mirrorState.ok ? "ok" : "falha"}:${mirrorState.failures}:${(mirrorState.detail ?? "").slice(0, 140)}`
+      }
       data-ai-work-tz={SAO_PAULO_TZ}
       data-ai-work-count={feed.items.length}
       data-ai-work-stages={stages.length}
@@ -931,9 +984,11 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
           palette={palette}
           zone="now"
           className="max-h-[40%] shrink-0"
+          bodyRef={nowListRef}
+          onBodyScroll={onNowScroll}
         >
           {zones.now.length > 0 ? (
-            <div className="flex flex-col gap-1">
+            <div ref={nowContentRef} className="flex flex-col gap-1">
               {zones.now.map(renderTop)}
             </div>
           ) : (
@@ -1047,19 +1102,19 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
                 Nada feito ainda nesta sessão.
               </p>
             ) : null}
-            {done.visible.map(renderTop)}
             {hidden > 0 ? (
               <button
                 type="button"
                 onClick={() => setShowAll(true)}
                 className={cn(
-                  "mt-1 w-full cursor-pointer rounded-md px-2 py-1.5 text-left text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40",
+                  "mb-1 w-full cursor-pointer rounded-md px-2 py-1.5 text-left text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40",
                   palette.meta,
                 )}
               >
                 Mostrar as {hidden} ações anteriores
               </button>
             ) : null}
+            {done.visible.map(renderTop)}
           </div>
         )}
       </Section>

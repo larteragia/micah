@@ -16,14 +16,42 @@
  * and then (every 20 s), so a session started later in the same tab is
  * still picked up. Never per poll.
  */
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { invoke } from "@tauri-apps/api/core";
+
 import { ptyIdForLeaf } from "@/modules/terminal";
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { isKnownMaintenance, pickRealSession } from "./maintenanceSession";
 import {
-  type SessionPick,
   pickAnchoredSession,
+  pickWithTuiFallback,
   resolveSession,
+  type SessionPick,
 } from "./sessionPick";
+
+/**
+ * A TUI session of the mirror: the same listing the Rust command returns,
+ * with the channel so only the TUI itself is ever picked (the mirror carries
+ * every channel's sessions).
+ */
+export type TuiRecentSession = {
+  session_id: string;
+  mtime_ms: number;
+  size_bytes: number;
+  channel_type: string | null;
+  created_at: string | null;
+  last_activity_ms: number;
+};
+
+/** The newest TUI session of the mirror; null with no mirror or none in it. */
+export async function recentTuiSession(): Promise<string | null> {
+  const res = await invoke<TuiRecentSession[]>("cavalo_session_recent", {
+    limit: LOOKUP_LIMIT,
+  });
+  for (const session of res) {
+    if (session.channel_type === "tui") return session.session_id;
+  }
+  return null;
+}
 
 export type TabScope = {
   tabId: number | null;
@@ -64,12 +92,19 @@ export const LIVE_WAIT_MS = 1000;
 /** The start of a process is known to the second and its file times to the millisecond. */
 const START_SLACK_MS = 5000;
 
+/**
+ * The listing's own ceiling (claude_session.rs HARD_LIMIT): a burst of
+ * extractor sessions between two real writes must not push the real one out
+ * of the window the maintenance filter reads.
+ */
+const LOOKUP_LIMIT = 50;
+
 export async function recentSessionOf(cwd: string): Promise<string | null> {
   const res = await invoke<RecentSession[]>("claude_sessions_recent", {
     cwd,
-    limit: 1,
+    limit: LOOKUP_LIMIT,
   });
-  return res[0]?.session_id ?? null;
+  return pickRealSession(res);
 }
 
 /** The Claude CLI in the foreground of a pane; null when the pane runs none. */
@@ -95,11 +130,11 @@ export async function sessionWrittenBy(
 ): Promise<string | null> {
   const res = await invoke<RecentSession[]>("claude_sessions_recent", {
     cwd,
-    limit: 1,
+    limit: LOOKUP_LIMIT,
     configDir: live.config_dir ?? undefined,
     writtenSinceMs: live.started_ms - START_SLACK_MS,
   });
-  return res[0]?.session_id ?? null;
+  return pickRealSession(res);
 }
 
 export type Lookup = (cwd: string) => Promise<string | null>;
@@ -316,6 +351,26 @@ export function pickLive(
   return { session: live.session, why: live.why };
 }
 
+/**
+ * A session known to be maintenance keeps its pick but takes the maintenance
+ * why, replacing the live and automatic ones: only a live why rewrites an
+ * anchor, so the housekeeping never anchors a pane, even when it is all
+ * there is to follow.
+ */
+export function pickWithMaintenance(pick: SessionPick): SessionPick {
+  if (pick.session !== null && isKnownMaintenance(pick.session)) {
+    return { session: pick.session, why: "maintenance" };
+  }
+  return pick;
+}
+
+/** The session whose arrival rewrites the focused pane's anchor: only a live one. */
+export function anchorTarget(pick: SessionPick): string | null {
+  return pick.why === "live-process" || pick.why === "live-recent"
+    ? pick.session
+    : null;
+}
+
 export function useSessionScope(
   scope: TabScope,
   active: boolean,
@@ -382,24 +437,44 @@ export function useSessionScope(
     liveResolver.getSnapshot,
     liveResolver.getSnapshot,
   );
-  const pick =
+
+  // The TUI of the Cavalo is the fallback when the directory has no Claude
+  // session of its own: the mirror is one tree without a cwd of its own, so
+  // its auto match is "the newest TUI session", read on the same cadence.
+  const tuiRef = useRef<ScopeResolver | null>(null);
+  if (!tuiRef.current) tuiRef.current = new ScopeResolver(recentTuiSession);
+  const tuiResolver = tuiRef.current;
+  const needsTui = needsAuto && resolution.session === null;
+  useEffect(() => {
+    if (needsTui && cwd !== null) tuiResolver.start(cwd);
+    else tuiResolver.stop();
+    return () => tuiResolver.stop();
+  }, [tuiResolver, needsTui, cwd]);
+  const tuiResolution = useSyncExternalStore(
+    tuiResolver.subscribe,
+    tuiResolver.getSnapshot,
+    tuiResolver.getSnapshot,
+  );
+
+  const claudePick = pickWithMaintenance(
     pickLive(liveResolution, activeLeafId) ??
-    resolveSession(
-      anchored,
-      resolution.forCwd === null
-        ? null
-        : { session: resolution.session, forCwd: resolution.forCwd },
-      needsAuto ? cwd : null,
-    );
+      resolveSession(
+        anchored,
+        resolution.forCwd === null
+          ? null
+          : { session: resolution.session, forCwd: resolution.forCwd },
+        needsAuto ? cwd : null,
+      ),
+  );
+  // A session is only ever the fallback: a Claude pick (including none,
+  // which stays none with its own reasons) always wins over the mirror.
+  const pick = pickWithTuiFallback(claudePick, needsTui, tuiResolution, cwd);
 
   // The anchor of a pane is "the Claude session living in it": once its own
   // Claude says which, the anchor says so too, and the pane keeps following
   // that conversation after the CLI is gone.
   const anchorLeaf = scope.anchorLeaf;
-  const liveSession =
-    pick.why === "live-process" || pick.why === "live-recent"
-      ? pick.session
-      : null;
+  const liveSession = anchorTarget(pick);
   useEffect(() => {
     if (!anchorLeaf || liveSession === null || activeLeafId === null) return;
     if (resolveLeafResume(activeLeafId) === liveSession) return;

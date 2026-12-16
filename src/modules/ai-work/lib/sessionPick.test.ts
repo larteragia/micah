@@ -8,6 +8,7 @@ import {
   absentStatus,
   type SessionPick,
   pickAnchoredSession,
+  pickWithTuiFallback,
   resolveSession,
   scopeTabId,
 } from "./sessionPick";
@@ -112,5 +113,28 @@ describe("scopeTabId", () => {
   it("is nothing when no terminal tab was ever active", () => {
     expect(scopeTabId({ id: 9, kind: "editor" }, null)).toBeNull();
     expect(scopeTabId(undefined, null)).toBeNull();
+  });
+});
+
+describe("pickWithTuiFallback", () => {
+  const SEM_SESSAO = { session: null, why: "none" } as const;
+
+  it("a sessao TUI do espelho so preenche a ausencia de sessao Claude", () => {
+    const tui = { session: "tui-demo-real", forCwd: "/tmp/aba" };
+    expect(
+      pickWithTuiFallback(SEM_SESSAO, true, tui, "/tmp/aba"),
+    ).toEqual({ session: "tui-demo-real", why: "tui-recente" });
+    // Uma sessao Claude decide, mesmo com a TUI disponivel.
+    expect(
+      pickWithTuiFallback({ session: "11111111-2222-3333-4444-555555555555", why: "auto-recent" }, true, tui, "/tmp/aba").session,
+    ).toBe("11111111-2222-3333-4444-555555555555");
+  });
+
+  it("sem pedido (aba inativa, sem diretorio) o espelho nunca decide", () => {
+    const tui = { session: "tui-demo-real", forCwd: "/tmp/aba" };
+    expect(pickWithTuiFallback(SEM_SESSAO, false, tui, "/tmp/aba").why).toBe("none");
+    expect(pickWithTuiFallback(SEM_SESSAO, true, tui, null).why).toBe("none");
+    // Resultado de outra diretorio nao vaza para esta aba.
+    expect(pickWithTuiFallback(SEM_SESSAO, true, tui, "/tmp/outro").why).toBe("none");
   });
 });

@@ -1,7 +1,8 @@
 /**
  * Where each top-level thing of the panel goes, as a pure function of what
  * the feed has: "now" holds what is running and "done" everything that
- * already happened, both newest on top and oldest at the bottom.
+ * already happened, both in the order it happened, oldest on top and newest
+ * at the bottom.
  * A sub-agent's rows are not top-level: they stay on their card, in the order
  * they arrived, because a running agent has almost all of its rows done.
  */
@@ -78,8 +79,8 @@ export function splitZones(
     });
   }
   const byArrival = (a: Placed, b: Placed) => a.order - b.order;
-  const newestFirst = (a: Placed, b: Placed) =>
-    b.epoch - a.epoch || byArrival(a, b);
+  const oldestFirst = (a: Placed, b: Placed) =>
+    a.epoch - b.epoch || byArrival(a, b);
   const pick = (
     zone: Zone,
     order: (a: Placed, b: Placed) => number,
@@ -103,9 +104,10 @@ export function splitZones(
       .filter((top) => top.kind !== "row" || !delegated.has(top.item.id));
   };
   return {
-    // Both zones read newest on top: what just happened is always in sight.
-    now: pick("now", newestFirst),
-    done: pick("done", newestFirst),
+    // Both zones read top to bottom in the order it happened: each new thing
+    // lands at the bottom, where the eye already is.
+    now: pick("now", oldestFirst),
+    done: pick("done", oldestFirst),
   };
 }
 
@@ -138,19 +140,20 @@ export type Clip = {
 
 /**
  * The row limit and the "show the N earlier" button belong to "done" only:
- * what is running is never cut. "Done" is newest first, so the newest
- * `limit` lines are the first ones and the older ones are what gets cut.
+ * what is running is never cut. "Done" reads oldest on top, so the newest
+ * `limit` lines are the last ones, at the bottom, and the older ones are
+ * what gets cut, up at the top.
  */
 export function clipDone(done: readonly TopItem[], limit: number): Clip {
   let lines = 0;
-  let keep = 0;
-  for (let i = 0; i < done.length; i++) {
+  let start = done.length;
+  for (let i = done.length - 1; i >= 0; i--) {
     const next = lines + linesOf(done[i]);
-    // The newest thing stays even when it alone is over the limit.
-    if (keep > 0 && next > limit) break;
+    // The last thing stays even when it alone is over the limit.
+    if (start < done.length && next > limit) break;
     lines = next;
-    keep++;
+    start = i;
   }
-  const hidden = done.slice(keep).reduce((n, top) => n + linesOf(top), 0);
-  return { visible: done.slice(0, keep), hidden };
+  const hidden = done.slice(0, start).reduce((n, top) => n + linesOf(top), 0);
+  return { visible: done.slice(start), hidden };
 }

@@ -340,19 +340,7 @@ pub fn pty_claude_process(
             _ => None,
         })
     }
-    // ConPTY has no foreground process group: the pane's shell is the walk
-    // root. Unknown shell (0) means no tree to walk — returning the whole
-    // machine would follow another pane's Claude.
-    #[cfg(target_os = "windows")]
-    {
-        let shell_pid = session.shell_pid;
-        Ok(if shell_pid > 0 {
-            claude_proc::claude_under(shell_pid)
-        } else {
-            None
-        })
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(target_os = "linux"))]
     {
         let _ = session;
         Ok(None)

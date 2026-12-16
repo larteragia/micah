@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -21,6 +22,7 @@ import {
 } from "@/modules/agents/lib/notify";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { ThemePref } from "@/modules/settings/store";
+import { setAiWorkTuiMirror } from "@/modules/settings/store";
 import {
   setAgentNotifications,
   setResumeClaudeTabs,
@@ -95,6 +97,7 @@ export function GeneralSection() {
   const { mode, setMode } = useTheme();
 
   const autostart = usePreferencesStore((s) => s.autostart);
+  const mirror = usePreferencesStore((s) => s.aiWorkTuiMirror);
   const restoreWindowState = usePreferencesStore((s) => s.restoreWindowState);
   const showHidden = usePreferencesStore((s) => s.showHidden);
   const explorerGitDecorations = usePreferencesStore(
@@ -241,6 +244,63 @@ export function GeneralSection() {
             onCheckedChange={(v) => void setExplorerGitDecorations(v)}
           />
         </SettingRow>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <Label>AI at Work</Label>
+        <SettingRow
+          title="Mirror of the Cavalo's TUI sessions"
+          description="Copies a remote sessions/ and memory/ pair into the local mirror with rsync, only while the AI at Work panel is open. Off by default: nothing reads, nothing reaches anywhere."
+        >
+          <Switch
+            checked={mirror.enabled}
+            onCheckedChange={(v) =>
+              void setAiWorkTuiMirror({ ...mirror, enabled: v })
+            }
+          />
+        </SettingRow>
+        {mirror.enabled ? (
+          <div className="grid gap-2 rounded-lg border border-border/60 p-3">
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px] text-muted-foreground">
+                SSH host (alias or user@host; empty for local paths)
+              </Label>
+              <MirrorInput
+                value={mirror.host}
+                placeholder="my-ssh-alias"
+                onCommit={(v) =>
+                  void setAiWorkTuiMirror({ ...mirror, host: v })
+                }
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-[11px] text-muted-foreground">
+                Remote root (holds sessions/ and memory/)
+              </Label>
+              <MirrorInput
+                value={mirror.remoteRoot}
+                placeholder="~/.cavalo-magico"
+                onCommit={(v) =>
+                  void setAiWorkTuiMirror({ ...mirror, remoteRoot: v })
+                }
+              />
+            </div>
+            {mirror.host ? (
+              <div className="flex flex-col gap-1">
+                <Label className="text-[11px] text-muted-foreground">
+                  SSH config file (optional; empty uses your ~/.ssh/config)
+                </Label>
+                <MirrorInput
+                  value={mirror.sshConfig}
+                  placeholder="/caminho/config"
+                  onCommit={(v) =>
+                    void setAiWorkTuiMirror({ ...mirror, sshConfig: v })
+                  }
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <div className="flex flex-col gap-2">
@@ -553,9 +613,20 @@ export function GeneralSection() {
   );
 }
 
-function Label({ children }: { children: React.ReactNode }) {
+function Label({
+  children,
+  className,
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
   return (
-    <span className="text-[11px] font-medium tracking-tight text-muted-foreground">
+    <span
+      className={cn(
+        "text-[11px] font-medium tracking-tight text-muted-foreground",
+        className,
+      )}
+    >
       {children}
     </span>
   );
@@ -591,6 +662,47 @@ function notificationTestTitle(status: NotificationTestState): string {
     default:
       return "Send a native test notification after two seconds";
   }
+}
+
+/** One mirror endpoint: typed freely, committed (and trimmed) on blur or
+ * Enter, so the store is written once per edit and never per keystroke. */
+function MirrorInput({
+  value,
+  placeholder,
+  onCommit,
+}: {
+  value: string;
+  placeholder: string;
+  onCommit: (v: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const commit = () => {
+    const next = draft.trim();
+    if (next !== draft) setDraft(next);
+    if (next !== value) onCommit(next);
+  };
+
+  return (
+    <Input
+      type="text"
+      value={draft}
+      placeholder={placeholder}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit();
+        }
+      }}
+      className="h-8 font-mono text-[12px]"
+    />
+  );
 }
 
 function FontFamilyInput({

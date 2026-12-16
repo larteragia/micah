@@ -821,6 +821,18 @@ describe("the module outside palette.ts", () => {
     expect(found).toBeGreaterThan(0);
   });
 
+  it("keeps the order the zones hand over: no flex-col-reverse, no reverse, no unshift anywhere in the module", () => {
+    // The primary lock of the top to bottom invariant is the WorkFeed test
+    // over splitZones and clipDone; this is the tripwire that keeps any other
+    // file of the module from flipping a list behind that test's back.
+    for (const { file, text } of files) {
+      const hit = /flex-col-reverse|\.reverse\(|\bunshift\s*\(/.exec(
+        stripComments(text),
+      );
+      expect(hit, `${file}: ${hit?.[0] ?? ""}`).toBeNull();
+    }
+  });
+
   it("AiWorkArea: the zones, timestamps, signals and sizes the design asks for", () => {
     const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
     expect(area).toContain("data-ai-work-zone={zone}");

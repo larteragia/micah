@@ -188,6 +188,21 @@ export type Preferences = {
   editorCustomFormatCommand: string;
   lspActivation: Record<string, LspActivation>;
   lspCustomServers: LspCustomServer[];
+  /**
+   * The AI at Work mirror of a Cavalo TUI: rsync endpoints the user
+   * configures, off and empty by default (a fresh install reads nothing and
+   * reaches nowhere). The host is an ssh alias, the root is where the
+   * session/memory directories live on the other side.
+   */
+  aiWorkTuiMirror: TuiMirrorConfig;
+};
+
+export type TuiMirrorConfig = {
+  enabled: boolean;
+  host: string;
+  remoteRoot: string;
+  /** ssh config file for the host (-F); empty uses the user's own ~/.ssh/config. */
+  sshConfig: string;
 };
 
 export type EditorFormatter =
@@ -281,6 +296,7 @@ const KEY_EDITOR_FORMATTER_BY_LANG = "editorFormatterByLang";
 const KEY_EDITOR_CUSTOM_FORMAT_COMMAND = "editorCustomFormatCommand";
 const KEY_LSP_ACTIVATION = "lspActivation";
 const KEY_LSP_CUSTOM_SERVERS = "lspCustomServers";
+const KEY_AIWORK_TUI_MIRROR = "aiWorkTuiMirror";
 
 export const TERMINAL_FONT_SIZE_DEFAULT = 14;
 export const TERMINAL_FONT_SIZE_MIN = 8;
@@ -325,6 +341,14 @@ export function sanitizePathList(value: unknown, cap: number): string[] {
   }
   return out;
 }
+
+/** Off and empty: nothing reads, nothing reaches anywhere. */
+export const DEFAULT_TUI_MIRROR: TuiMirrorConfig = {
+  enabled: false,
+  host: "",
+  remoteRoot: "",
+  sshConfig: "",
+};
 
 export const DEFAULT_PREFERENCES: Preferences = {
   theme: "system",
@@ -390,7 +414,36 @@ export const DEFAULT_PREFERENCES: Preferences = {
   editorCustomFormatCommand: "",
   lspActivation: {},
   lspCustomServers: [],
+  aiWorkTuiMirror: DEFAULT_TUI_MIRROR,
 };
+
+/** Anything a hand-edited store or an older build left behind: strings only,
+ * control characters dropped, bounded. */
+export function coerceTuiMirror(value: unknown): TuiMirrorConfig {
+  const raw =
+    typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)
+      : {};
+  const text = (v: unknown): string =>
+    typeof v === "string"
+      ? v
+          .split("")
+          .filter((c) => c.charCodeAt(0) >= 32)
+          .join("")
+          .trim()
+          .slice(0, 300)
+      : "";
+  return {
+    enabled: raw.enabled === true,
+    host: text(raw.host),
+    remoteRoot: text(raw.remoteRoot),
+    sshConfig: text(raw.sshConfig),
+  };
+}
+
+export async function setAiWorkTuiMirror(value: TuiMirrorConfig): Promise<void> {
+  await writePref(KEY_AIWORK_TUI_MIRROR, coerceTuiMirror(value));
+}
 
 const store = new LazyStore(STORE_PATH, { defaults: {}, autoSave: 200 });
 
@@ -597,6 +650,7 @@ export async function loadPreferences(): Promise<Preferences> {
     lspCustomServers:
       get<LspCustomServer[]>(KEY_LSP_CUSTOM_SERVERS) ??
       DEFAULT_PREFERENCES.lspCustomServers,
+    aiWorkTuiMirror: coerceTuiMirror(get<unknown>(KEY_AIWORK_TUI_MIRROR)),
   };
 }
 
@@ -1028,6 +1082,7 @@ export async function onPreferencesChange(
     [KEY_EDITOR_CUSTOM_FORMAT_COMMAND]: "editorCustomFormatCommand",
     [KEY_LSP_ACTIVATION]: "lspActivation",
     [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
+    [KEY_AIWORK_TUI_MIRROR]: "aiWorkTuiMirror",
   };
   // Same-process writes still fire onChange immediately; cross-window writes
   // arrive via the Tauri event emitted by writePref().

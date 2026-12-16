@@ -8,6 +8,8 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { idleHours } from "./clock";
+import { isCavaloSessionId } from "./cavaloTranscript";
+import { cavaloReader } from "./cavaloReader";
 import {
   type AgentSignal,
   type AgentView,
@@ -62,6 +64,22 @@ export const defaultReader: TailReader = {
   tail: (sessionId, offset, agent) =>
     invoke("claude_session_tail", { sessionId, offset, agent }),
   subagents: (sessionId) => invoke("claude_session_subagents", { sessionId }),
+};
+
+/**
+ * One reader for both sources: a TUI session id (a slug, never a uuid) is
+ * the Cavalo mirror's, everything else stays on the Claude Code path
+ * untouched.
+ */
+export const routingReader: TailReader = {
+  tail: (sessionId, offset, agent) =>
+    isCavaloSessionId(sessionId)
+      ? cavaloReader.tail(sessionId, offset, agent)
+      : defaultReader.tail(sessionId, offset, agent),
+  subagents: (sessionId) =>
+    isCavaloSessionId(sessionId)
+      ? cavaloReader.subagents(sessionId)
+      : defaultReader.subagents(sessionId),
 };
 
 /** How often the transcript is asked for new bytes while the panel is open. */
@@ -181,7 +199,7 @@ export class WorkFeed {
   private snapshot: FeedSnapshot = IDLE;
 
   constructor(
-    reader: TailReader = defaultReader,
+    reader: TailReader = routingReader,
     now: () => number = Date.now,
   ) {
     this.reader = reader;
@@ -578,14 +596,19 @@ export class WorkFeed {
     for (const view of views.values()) if (view.status === "running") working++;
     this.views.clear();
     for (const [agent, view] of views) this.views.set(agent, view);
+    // A TUI transcript has no per-message timestamps (every row carries the
+    // session's createdAt), so its "at work" clock is the mirror file's own
+    // last write, which rsync keeps equal to the source's.
+    const byWrite =
+      this.sessionId !== null && isCavaloSessionId(this.sessionId);
     for (let i = 0; i < streams.length; i++) {
       const stream = streams[i];
       const staleHours =
         idle[i] > IDLE_SECONDS ? idleHours(idle[i] * 1000) : undefined;
       for (const source of stream.fold.items)
         items.push(this.derive(source, staleHours));
-      const last = stream.fold.lastLineMs;
-      if (last !== null && (lastActionMs === null || last > lastActionMs))
+      const last = byWrite ? stream.fileMtimeMs : stream.fold.lastLineMs;
+      if (last !== null && last !== undefined && (lastActionMs === null || last > lastActionMs))
         lastActionMs = last;
     }
     // ISO timestamps with the same zone sort as plain strings.

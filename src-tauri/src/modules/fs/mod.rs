@@ -1,3 +1,4 @@
+pub mod cavalo_session;
 pub mod claude_session;
 pub mod encoding;
 pub mod file;

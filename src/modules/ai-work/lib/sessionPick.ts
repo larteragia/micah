@@ -20,6 +20,8 @@ export type SessionPick = {
     | "live-process"
     | "live-recent"
     | "auto-recent"
+    | "tui-recente"
+    | "maintenance"
     | "none";
 };
 
@@ -68,6 +70,29 @@ export function resolveSession(
 }
 
 /**
+ * A TUI session of the mirror is the fallback when the tab has no Claude
+ * session of its own: the mirror has no cwd to be scoped by, so its auto
+ * match is "the newest TUI session", and it only ever fills a gap (a Claude
+ * pick, including its honest none, always wins).
+ */
+export function pickWithTuiFallback(
+  claude: SessionPick,
+  needsTui: boolean,
+  tui: { session: string | null; forCwd: string | null },
+  cwd: string | null,
+): SessionPick {
+  if (
+    claude.session === null &&
+    needsTui &&
+    tui.forCwd === cwd &&
+    tui.session !== null
+  ) {
+    return { session: tui.session, why: "tui-recente" };
+  }
+  return claude;
+}
+
+/**
  * The tab the panel is about: the active tab when it is a terminal. A file
  * tab opened from the panel does not break the binding: the panel stays on
  * the last terminal tab that was active, so clicking a title and reading the
@@ -97,5 +122,7 @@ export const ORIGIN_LABEL: Record<SessionPick["why"], string> = {
   "live-process": "sessão que o Claude rodando no painel retomou",
   "live-recent": "sessão que o Claude rodando no painel está escrevendo",
   "auto-recent": "sessão mais recente deste diretório",
+  "tui-recente": "sessão TUI do Cavalo mais recente (espelho)",
+  maintenance: "manutenção de memória",
   none: "sem sessão",
 };

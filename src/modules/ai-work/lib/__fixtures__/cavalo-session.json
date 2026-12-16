@@ -1,0 +1,77 @@
+{
+  "session": {
+    "id": "tui-demo-real",
+    "userId": "tui-demo-real",
+    "channelType": "tui",
+    "createdAt": "2026-12-16T18:00:00.000Z",
+    "lastActivity": "2026-12-16T18:05:12.000Z",
+    "metadata": {}
+  },
+  "memory": [
+    {
+      "role": "system",
+      "content": "voce e o cavalo, agente do usuario (texto de sistema inteiro omitido)"
+    },
+    {
+      "role": "user",
+      "content": "liste os arquivos desta pasta"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_ab12cd34ef56",
+          "type": "function",
+          "function": {
+            "name": "shell",
+            "arguments": "{\"command\":\"ls -la\",\"description\":\"lista a pasta\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "arquivo-a.txt\narquivo-b.txt",
+      "name": "shell",
+      "tool_call_id": "call_ab12cd34ef56"
+    },
+    {
+      "role": "assistant",
+      "content": "Tem dois arquivos aqui, Comandante."
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_9f8e7d6c5b4a",
+          "type": "function",
+          "function": {
+            "name": "spawn_agent",
+            "arguments": "{\"model\":\"zai/glm-5.3-flash\",\"task\":\"Mandato PDI.\\n\\n## Tarefa\\nverifique o arquivo-a.txt\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "[SubAgent zai/glm-5.3-flash] (1200ms)\n\nverificado: o arquivo existe.",
+      "name": "spawn_agent",
+      "tool_call_id": "call_9f8e7d6c5b4a"
+    }
+  ],
+  "subagent": {
+    "id": "subagent-tui-demo-real-1797293917948",
+    "memory": [
+      {
+        "role": "user",
+        "content": "Mandato PDI.\n\n## Tarefa\nverifique o arquivo-a.txt"
+      },
+      {
+        "role": "assistant",
+        "content": "verificado: o arquivo existe."
+      }
+    ]
+  }
+}
