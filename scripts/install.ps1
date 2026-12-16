@@ -83,11 +83,15 @@ if ($DryRun) {
 Write-Output "downloading to $dest ..."
 Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $dest -Headers $headers
 
-# Sanity check: a Windows executable starts with "MZ". Guards against an HTML
-# error page saved with a .exe name.
+# Sanity check on the magic bytes: the NSIS setup is a PE ("MZ") and an MSI
+# is an OLE compound file ("D0 CF"). Guards against an HTML error page saved
+# with the installer name.
 $magic = [System.IO.File]::ReadAllBytes($dest)[0..1]
-if (-not ($magic[0] -eq 0x4D -and $magic[1] -eq 0x5A)) {
-  Write-Error "$dest is not a Windows executable (bad magic bytes). The download was corrupted, aborted."
+$isExe = $magic[0] -eq 0x4D -and $magic[1] -eq 0x5A
+$isMsi = $magic[0] -eq 0xD0 -and $magic[1] -eq 0xCF
+$valid = if ($Msi) { $isMsi } else { $isExe }
+if (-not $valid) {
+  Write-Error "$dest is not a Windows installer (bad magic bytes). The download was corrupted, aborted."
   exit 1
 }
 
