@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Micah",
-  "version": "0.8.13",
+  "version": "0.8.14",
   "identifier": "app.orvoton.micah",
   "build": {
     "beforeDevCommand": "pnpm build:cli:dev && pnpm dev",
@@ -109,7 +109,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQzMzM0Q0UxREQzRkE3REIKUldUYnB6L2Q0VXd6UTlScU9yTHFhaFBEeTg0THFGaFI2TW5PRWZYU3N2M2EvRTJkKzNWanVLeUUK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNCQUJGRDhBQjYwRTM0NjkKUldScE5BNjJpdjJyT3dIN0dqbUpHaDA4QW1GaDVmTTllRXdZVk96dFNTRUZ3Y2hiVGszYjFqRloK",
       "endpoints": [
         "https://github.com/larteragia/micah/releases/latest/download/latest.json"
       ]
