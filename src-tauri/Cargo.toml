@@ -60,7 +60,7 @@ bytes = "1"
 futures-util = "0.3"
 tokio = { version = "1", default-features = false, features = ["rt"] }
 tempfile = "3"
-notify = "8.2.0"
+notify = "9.0.0"
 which = "8.0.4"
 # Already in the dependency tree (tauri/wry); direct for the byte window of
 # `fs_read_file` (base64 over IPC). Adds nothing to the binary.
