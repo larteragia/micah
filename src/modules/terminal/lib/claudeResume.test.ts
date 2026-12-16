@@ -4,6 +4,7 @@ import {
   clearClaudeResume,
   isClaudeSessionId,
   peekClaudeResume,
+  peekClaudeResumeLauncher,
   queueClaudeResume,
 } from "./claudeResume";
 
@@ -41,6 +42,11 @@ describe("claudeResumeCommand", () => {
     );
   });
 
+  it("reopens a wrapper session through the wrapper", () => {
+    expect(claudeResumeCommand(UUID, "micah")).toBe(`micah --resume ${UUID}`);
+    expect(claudeResumeCommand("nope; whoami", "micah")).toBeNull();
+  });
+
   it("returns null for anything invalid, never touching the shell", () => {
     expect(claudeResumeCommand("nope; whoami")).toBeNull();
     expect(claudeResumeCommand(undefined)).toBeNull();
@@ -48,6 +54,16 @@ describe("claudeResumeCommand", () => {
 });
 
 describe("resume queue", () => {
+  it("remembers the launcher of each leaf, claude by default", () => {
+    queueClaudeResume(901, UUID);
+    queueClaudeResume(902, UUID, "micah");
+    expect(peekClaudeResumeLauncher(901)).toBe("claude");
+    expect(peekClaudeResumeLauncher(902)).toBe("micah");
+    clearClaudeResume(901);
+    clearClaudeResume(902);
+    expect(peekClaudeResumeLauncher(902)).toBe("claude");
+  });
+
   it("queues only valid ids and is a single-shot per leaf", () => {
     queueClaudeResume(900, "garbage");
     expect(peekClaudeResume(900)).toBeNull();

@@ -1,6 +1,7 @@
 import {
   clearClaudeResume,
   peekClaudeResume,
+  peekClaudeResumeLauncher,
 } from "@/modules/terminal/lib/claudeResume";
 import { findLeafResume } from "@/modules/terminal/lib/panes";
 import type { Tab } from "@/modules/tabs";
@@ -82,6 +83,34 @@ describe("prepareClaudeResumes", () => {
     const t2 = out[1];
     if (t2.kind !== "terminal") throw new Error("bad shape");
     expect(findLeafResume(t2.paneTree, 21)).toBeUndefined();
+  });
+
+  it("resumes a micah wrapper session with the micah launcher", async () => {
+    invokeMock.mockImplementation((_cmd, args) => {
+      const { pattern, root } = args as { pattern: string; root: string };
+      const own = root.includes(".claude-micah") ? UUID_B : UUID_A;
+      return Promise.resolve({
+        hits: pattern.includes(own) ? [{ path: "x", rel: "y" }] : [],
+      });
+    });
+    const tabs = [term(1, 11, UUID_A), term(2, 21, UUID_B)];
+    const out = await prepareClaudeResumes(tabs, "C:/Users/x", () => true);
+    expect(out).toBe(tabs);
+    expect(peekClaudeResume(11)).toBe(UUID_A);
+    expect(peekClaudeResumeLauncher(11)).toBe("claude");
+    expect(peekClaudeResume(21)).toBe(UUID_B);
+    expect(peekClaudeResumeLauncher(21)).toBe("micah");
+  });
+
+  it("finds a wrapper session when ~/.claude does not exist", async () => {
+    invokeMock.mockImplementation((_cmd, args) => {
+      const { root } = args as { root: string };
+      return root.includes(".claude-micah")
+        ? Promise.resolve({ hits: [{ path: "x", rel: "y" }] })
+        : Promise.reject(`not a directory: ${root}`);
+    });
+    await prepareClaudeResumes([term(1, 11, UUID_A)], "C:/Users/x", () => true);
+    expect(peekClaudeResumeLauncher(11)).toBe("micah");
   });
 
   it("keeps anchors alive when the glob fails for unknown reasons", async () => {

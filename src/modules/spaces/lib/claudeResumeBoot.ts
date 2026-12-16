@@ -1,4 +1,5 @@
 import {
+  type ClaudeLauncher,
   isClaudeSessionId,
   queueClaudeResume,
 } from "@/modules/terminal/lib/claudeResume";
@@ -52,22 +53,36 @@ export function dropResumeLeaves(
  * whose `<uuid>.jsonl` vanished would replay a guaranteed error into the
  * shell. The check is a local glob, so a missing home directory or a glob
  * failure keeps the anchor (worst case is a harmless exit-1 resume). */
-async function transcriptAlive(
+async function transcriptIn(
+  configDir: string,
   sessionId: string,
-  home: string,
-): Promise<boolean> {
+): Promise<boolean | "unknown"> {
   try {
     const res = await invoke<{ hits: unknown[] }>("fs_glob", {
       pattern: `**/${sessionId.toLowerCase()}.jsonl`,
-      root: `${home}/.claude/projects`,
+      root: `${configDir}/projects`,
       maxResults: 1,
       workspace: null,
     });
     return res.hits.length > 0;
   } catch (e) {
-    // No projects dir means no transcripts at all: everything is stale.
-    return !String(e).includes("not a directory");
+    // No projects dir means no transcripts there at all.
+    return String(e).includes("not a directory") ? false : "unknown";
   }
+}
+
+/** Which launcher owns the transcript, or null when no tree has it. */
+async function findLauncher(
+  sessionId: string,
+  home: string,
+): Promise<ClaudeLauncher | null> {
+  const [claude, micah] = await Promise.all([
+    transcriptIn(`${home}/.claude`, sessionId),
+    transcriptIn(`${home}/.claude-micah`, sessionId),
+  ]);
+  if (claude === true) return "claude";
+  if (micah === true) return "micah";
+  return claude === "unknown" || micah === "unknown" ? "claude" : null;
 }
 
 /**
@@ -85,25 +100,30 @@ export async function prepareClaudeResumes(
   if (leaves.length === 0) return tabs;
 
   const dead = new Set<number>();
+  const launchers = new Map<string, ClaudeLauncher | null>();
   if (home) {
     const localIds = [
       ...new Set(
         leaves.filter((l) => isLocalSpace(l.spaceId)).map((l) => l.sessionId),
       ),
     ];
-    const alive = new Map<string, boolean>();
     await Promise.all(
       localIds.map(async (id) => {
-        alive.set(id, await transcriptAlive(id, home));
+        launchers.set(id, await findLauncher(id, home));
       }),
     );
     for (const l of leaves) {
-      if (alive.get(l.sessionId) === false) dead.add(l.leafId);
+      if (launchers.get(l.sessionId) === null) dead.add(l.leafId);
     }
   }
 
   for (const l of leaves) {
-    if (!dead.has(l.leafId)) queueClaudeResume(l.leafId, l.sessionId);
+    if (dead.has(l.leafId)) continue;
+    queueClaudeResume(
+      l.leafId,
+      l.sessionId,
+      launchers.get(l.sessionId) ?? undefined,
+    );
   }
   return dropResumeLeaves(tabs, dead);
 }
