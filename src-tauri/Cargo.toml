@@ -88,7 +88,7 @@ tauri-plugin-clipboard-manager = "2"
 keyring = { version = "3.6", default-features = false, features = [
 	"windows-native",
 ] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
 	"Win32_Foundation",
 	"Win32_Security",
 	"Win32_Storage_FileSystem",
