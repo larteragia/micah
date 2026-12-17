@@ -1,3 +1,5 @@
+import { isBridgeAddress } from "@/modules/ponte";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import { useTheme } from "@/modules/theme";
 import type { SearchAddon } from "@xterm/addon-search";
 import {
@@ -11,6 +13,7 @@ import { BlockOverlay } from "./block/BlockOverlay";
 import { BlockWatermark } from "./block/BlockWatermark";
 import {
   focusLeafInput,
+  injectGridNotice,
   submitToLeaf,
   useTerminalSession,
 } from "./lib/useTerminalSession";
@@ -126,7 +129,19 @@ export const TerminalPane = memo(
               revealMatch={session.revealMatch}
               clearSearch={session.clearSearch}
               promptReady={promptReady}
-              onRunAgain={(cmd) => submitToLeaf(leafId, cmd)}
+              onRunAgain={(cmd) => {
+                const names = usePreferencesStore
+                  .getState()
+                  .ponteSides.map((s) => s.name);
+                if (names.length > 0 && isBridgeAddress(cmd, names)) {
+                  injectGridNotice(
+                    leafId,
+                    "ponte: linha de ponte nao roda de novo no shell local\r\n",
+                  );
+                  return;
+                }
+                submitToLeaf(leafId, cmd);
+              }}
               onRestoreFocus={() => {
                 if (session.blockMode === "prompt") focusLeafInput(leafId);
               }}

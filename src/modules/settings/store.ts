@@ -1,4 +1,9 @@
 import {
+  type AgentLaunchCommands,
+  DEFAULT_AGENT_LAUNCH_COMMANDS,
+  normalizeAgentLaunchCommands,
+} from "@/modules/agents/lib/launcher";
+import {
   type AutocompleteProviderId,
   type CustomEndpoint,
   DEFAULT_AUTOCOMPLETE_MODEL,
@@ -14,11 +19,6 @@ import {
   type SttProvider,
   WHISPERCPP_DEFAULT_BASE_URL,
 } from "@/modules/ai/config";
-import {
-  type AgentLaunchCommands,
-  DEFAULT_AGENT_LAUNCH_COMMANDS,
-  normalizeAgentLaunchCommands,
-} from "@/modules/agents/lib/launcher";
 import type { KeyBinding, ShortcutId } from "@/modules/shortcuts/shortcuts";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { LazyStore } from "@tauri-apps/plugin-store";
@@ -195,6 +195,29 @@ export type Preferences = {
    * session/memory directories live on the other side.
    */
   aiWorkTuiMirror: TuiMirrorConfig;
+  /** Bridge to another micah machine (`@<name>` prefix in the block input).
+   * Off by default: an empty array intercepts nothing. */
+  ponteSides: PonteSide[];
+};
+
+export type PonteCwdMap = {
+  /** cwd prefix on this machine. */
+  from: string;
+  /** Replacement prefix on the far side (first match wins). */
+  to: string;
+};
+
+export type PonteSide = {
+  /** The `@<name>` address; also the settings key. */
+  name: string;
+  /** ssh destination host (or ssh config alias). */
+  host: string;
+  user: string;
+  port: string;
+  /** Remote headless command, e.g. `micah flash -p --output-format json`. */
+  cmd: string;
+  timeoutMs: number;
+  cwdMap: PonteCwdMap[];
 };
 
 export type TuiMirrorConfig = {
@@ -297,6 +320,7 @@ const KEY_EDITOR_CUSTOM_FORMAT_COMMAND = "editorCustomFormatCommand";
 const KEY_LSP_ACTIVATION = "lspActivation";
 const KEY_LSP_CUSTOM_SERVERS = "lspCustomServers";
 const KEY_AIWORK_TUI_MIRROR = "aiWorkTuiMirror";
+const KEY_PONTE_SIDES = "ponteSides";
 
 export const TERMINAL_FONT_SIZE_DEFAULT = 14;
 export const TERMINAL_FONT_SIZE_MIN = 8;
@@ -415,6 +439,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   lspActivation: {},
   lspCustomServers: [],
   aiWorkTuiMirror: DEFAULT_TUI_MIRROR,
+  ponteSides: [],
 };
 
 /** Anything a hand-edited store or an older build left behind: strings only,
@@ -441,8 +466,74 @@ export function coerceTuiMirror(value: unknown): TuiMirrorConfig {
   };
 }
 
-export async function setAiWorkTuiMirror(value: TuiMirrorConfig): Promise<void> {
+export async function setAiWorkTuiMirror(
+  value: TuiMirrorConfig,
+): Promise<void> {
   await writePref(KEY_AIWORK_TUI_MIRROR, coerceTuiMirror(value));
+}
+
+const PONTE_NAME_RE = /^[A-Za-z0-9_-]{1,24}$/;
+const PONTE_MAX_SIDES = 8;
+const PONTE_MAX_CWD_RULES = 16;
+const PONTE_DEFAULT_TIMEOUT_MS = 120_000;
+
+/** Hand-edited stores and older builds survive coercion: strings are
+ * bounded, the address has to keep its shell-safe shape, and an empty array
+ * means the bridge is off (it never intercepts a line). */
+export function coercePonteSides(value: unknown): PonteSide[] {
+  if (!Array.isArray(value)) return [];
+  const out: PonteSide[] = [];
+  const text = (v: unknown, cap: number): string =>
+    typeof v === "string"
+      ? v
+          .split("")
+          .filter((c) => c.charCodeAt(0) >= 32)
+          .join("")
+          .trim()
+          .slice(0, cap)
+      : "";
+  for (const raw of value.slice(0, PONTE_MAX_SIDES)) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const r = raw as Record<string, unknown>;
+    const name = text(r.name, 24);
+    if (!PONTE_NAME_RE.test(name)) continue;
+    const portRaw = text(r.port, 5);
+    const port =
+      /^\d{1,5}$/.test(portRaw) &&
+      Number(portRaw) >= 1 &&
+      Number(portRaw) <= 65535
+        ? portRaw
+        : "22";
+    const timeoutRaw = typeof r.timeoutMs === "number" ? r.timeoutMs : 0;
+    const timeoutMs =
+      Number.isFinite(timeoutRaw) && timeoutRaw > 0
+        ? Math.min(Math.round(timeoutRaw), 600_000)
+        : PONTE_DEFAULT_TIMEOUT_MS;
+    const cwdMap: PonteCwdMap[] = Array.isArray(r.cwdMap)
+      ? r.cwdMap.slice(0, PONTE_MAX_CWD_RULES).map((rule) => {
+          const rr =
+            typeof rule === "object" && rule !== null
+              ? (rule as Record<string, unknown>)
+              : {};
+          return { from: text(rr.from, 300), to: text(rr.to, 300) };
+        })
+      : [];
+    out.push({
+      name,
+      host: text(r.host, 200),
+      user: text(r.user, 100),
+      port,
+      cmd: text(r.cmd, 300),
+      timeoutMs,
+      cwdMap,
+    });
+    if (out.length >= PONTE_MAX_SIDES) break;
+  }
+  return out;
+}
+
+export async function setPonteSides(value: PonteSide[]): Promise<void> {
+  await writePref(KEY_PONTE_SIDES, coercePonteSides(value));
 }
 
 const store = new LazyStore(STORE_PATH, { defaults: {}, autoSave: 200 });
@@ -651,6 +742,7 @@ export async function loadPreferences(): Promise<Preferences> {
       get<LspCustomServer[]>(KEY_LSP_CUSTOM_SERVERS) ??
       DEFAULT_PREFERENCES.lspCustomServers,
     aiWorkTuiMirror: coerceTuiMirror(get<unknown>(KEY_AIWORK_TUI_MIRROR)),
+    ponteSides: coercePonteSides(get<unknown>(KEY_PONTE_SIDES)),
   };
 }
 
@@ -859,10 +951,15 @@ export async function setExplorerGitDecorations(value: boolean): Promise<void> {
 }
 
 export async function setExplorerStarredPaths(value: string[]): Promise<void> {
-  await writePref(KEY_EXPLORER_STARRED, sanitizePathList(value, EXPLORER_STARRED_CAP));
+  await writePref(
+    KEY_EXPLORER_STARRED,
+    sanitizePathList(value, EXPLORER_STARRED_CAP),
+  );
 }
 
-export async function setExplorerPlacesCollapsed(value: boolean): Promise<void> {
+export async function setExplorerPlacesCollapsed(
+  value: boolean,
+): Promise<void> {
   await writePref(KEY_EXPLORER_PLACES_COLLAPSED, value);
 }
 
@@ -1083,6 +1180,7 @@ export async function onPreferencesChange(
     [KEY_LSP_ACTIVATION]: "lspActivation",
     [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
     [KEY_AIWORK_TUI_MIRROR]: "aiWorkTuiMirror",
+    [KEY_PONTE_SIDES]: "ponteSides",
   };
   // Same-process writes still fire onChange immediately; cross-window writes
   // arrive via the Tauri event emitted by writePref().

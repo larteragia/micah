@@ -3,6 +3,7 @@ import { AiInputBarConnect } from "@/modules/ai";
 import { Chip } from "@/modules/ai/components/Chip";
 import { ChipsRow } from "@/modules/ai/components/ChipsRow";
 import { useComposer } from "@/modules/ai/lib/composer";
+import { usePonteBridge } from "@/modules/ponte";
 import { useBlockController } from "@/modules/terminal/lib/blockController";
 import { focusLeafInput } from "@/modules/terminal/lib/useTerminalSession";
 import {
@@ -54,6 +55,7 @@ export function WorkspaceInputBar({
   const { os, shell } = useSystemInfo();
 
   const controller = useBlockController(isBlockTab ? activeLeafId : null);
+  const ponte = usePonteBridge(isBlockTab ? activeLeafId : null, cwd);
   const blockMode = controller?.blockMode ?? "prompt";
 
   // Re-resolve the branch chip when a command finishes (covers `git checkout`).
@@ -154,7 +156,11 @@ export function WorkspaceInputBar({
                       leafId={activeLeafId}
                       mode={blockMode}
                       focused={effectiveMode === "shell"}
-                      onSubmit={controller.submitCommand}
+                      onSubmit={(text) => {
+                        if (!ponte.intercept(text)) {
+                          controller.submitCommand(text);
+                        }
+                      }}
                       onInterrupt={controller.interrupt}
                       getCwd={controller.getCwd}
                     />

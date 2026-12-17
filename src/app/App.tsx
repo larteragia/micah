@@ -48,6 +48,7 @@ import {
 import { setLspNavigator } from "@/modules/lsp";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
+import { isBridgeAddress } from "@/modules/ponte";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   shouldDisablePaneSwapShortcut,
@@ -108,6 +109,7 @@ import {
   useAgentActivityStore,
   useTerminalFileDrop,
   whenSessionReady,
+  injectGridNotice,
   writeToSession,
 } from "@/modules/terminal";
 import { ThemeProvider, useThemeFileEditing } from "@/modules/theme";
@@ -1467,6 +1469,16 @@ export default function App() {
     () =>
       isTerminalTab && activeLeafId !== null
         ? (cmd: string) => {
+            const names = usePreferencesStore
+              .getState()
+              .ponteSides.map((s) => s.name);
+            if (names.length > 0 && isBridgeAddress(cmd, names)) {
+              injectGridNotice(
+                activeLeafId,
+                "ponte: linha de ponte nao roda no shell local - digite-a na entrada com o endereco\r\n",
+              );
+              return;
+            }
             writeToSession(activeLeafId, cmd);
             terminalRefs.current.get(activeLeafId)?.focus();
           }

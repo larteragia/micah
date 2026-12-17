@@ -10,6 +10,7 @@ export {
   respawnSession,
   whenSessionReady,
   writeToSession,
+  injectGridNotice,
 } from "./lib/useTerminalSession";
 export {
   type AgentTabStatus,

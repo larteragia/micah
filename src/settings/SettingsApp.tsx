@@ -11,11 +11,13 @@ import {
   Settings01Icon,
   SourceCodeIcon,
   UserMultiple02Icon,
+  BridgeIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type JSX, useEffect, useState } from "react";
 import { AboutSection } from "./sections/AboutSection";
+import { BridgeSection } from "./sections/BridgeSection";
 import { AgentsSection } from "./sections/AgentsSection";
 import { EditorSection } from "./sections/EditorSection";
 import { GeneralSection } from "./sections/GeneralSection";
@@ -61,6 +63,12 @@ const TABS: {
     component: AgentsSection,
   },
   {
+    id: "bridge",
+    label: "Bridge",
+    icon: BridgeIcon,
+    component: BridgeSection,
+  },
+  {
     id: "about",
     label: "About",
     icon: InformationCircleIcon,
@@ -70,6 +78,7 @@ const TABS: {
 
 const VALID_TABS: SettingsTab[] = [
   "general",
+  "bridge",
   "editor",
   "themes",
   "shortcuts",

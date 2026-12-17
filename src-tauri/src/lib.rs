@@ -1,7 +1,7 @@
 pub mod modules;
 
 use modules::{
-    agent, control, fs, git, history, lsp, net, pty, secrets, shell, workspace,
+    agent, control, fs, git, history, lsp, net, ponte, pty, secrets, shell, workspace,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -377,6 +377,7 @@ pub fn run() {
             git::commands::git_remote_url,
             git::commands::git_list_branches,
             git::commands::git_checkout_branch,
+            ponte::ponte_send,
             shell::shell_run_command,
             shell::shell_session_open,
             shell::shell_session_run,

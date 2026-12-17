@@ -177,6 +177,21 @@ export function submitToLeaf(leafId: number, text: string): void {
   else queuePendingInput(s, data);
 }
 
+const noticeEncoder = new TextEncoder();
+
+/** Renders text on the leaf's grid WITHOUT going through the PTY: the child
+ * shell/TUI never receives it. Same two paths as deliverPtyBytes so a
+ * stolen or unbound slot keeps the notice for its replay. */
+export function injectGridNotice(leafId: number, text: string): boolean {
+  const s = sessions.get(leafId);
+  if (!s || s.disposed) return false;
+  const bytes = noticeEncoder.encode(text);
+  const slot = getLiveSlotForLeaf(leafId);
+  if (slot) slot.term.write(bytes);
+  else s.dormantRing.push(bytes);
+  return true;
+}
+
 export function interruptLeaf(leafId: number): void {
   sessions.get(leafId)?.pty?.write("\x03");
 }
