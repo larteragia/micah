@@ -3,18 +3,15 @@
  *
  * The Claude CLI at the terminal of the focused pane decides first: the
  * session named on its command line, else the one it has written since it
- * started. A pane's anchor is announced by whoever launched the CLI and
- * outlives it, so it can be a conversation the pane no longer runs; the
- * process at the terminal cannot. Whatever the CLI turns out to drive
- * becomes the pane's anchor.
+ * started. Whatever the CLI turns out to drive becomes the pane's anchor.
  *
- * With no Claude in the pane, a pane that is anchored to a session resolves
- * with no disk access. Without an anchor the binding is "the most recent
- * session of the tab's directory", looked up when the tab, its directory or
- * its anchors change. The lookup reads directories, so it is repeated only
- * while the tab still has no session (every 5 s), and afterwards only now
- * and then (every 20 s), so a session started later in the same tab is
- * still picked up. Never per poll.
+ * Without a Claude in the pane, the binding is the most recent real session
+ * of the tab's directory, across both transcript roots, looked up while the
+ * tab is on screen: first every 5 s until something shows up, then every
+ * 20 s, so a session started later in the same tab is still picked up. The
+ * lookup reads directories and never runs per poll. A pane's anchor outlives
+ * its CLI and only fills the gap when the directory has nothing of its own
+ * to show; only a live session ever rewrites it.
  */
 
 import { ptyIdForLeaf } from "@/modules/terminal";
@@ -400,11 +397,13 @@ export function useSessionScope(
   if (!resolverRef.current) resolverRef.current = new ScopeResolver();
   const resolver = resolverRef.current;
   const cwd = scope.cwd;
-  const needsAuto =
-    active && !anchored.session && cwd !== null && scope.tabId !== null;
+  // The most recent session of the directory decides over an anchor, so the
+  // lookup runs for every on-screen tab, anchored or not: an anchor from
+  // days ago must not keep the panel from learning what the project has now.
+  const needsAuto = active && cwd !== null && scope.tabId !== null;
 
   // The lookup restarts whenever the tab stops or starts needing an automatic
-  // match: an anchored session makes the result moot, so nothing is read.
+  // match.
   useEffect(() => {
     if (needsAuto && cwd !== null) resolver.start(cwd);
     else resolver.stop();

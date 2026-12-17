@@ -70,7 +70,11 @@ import {
   type Zone,
 } from "./lib/layout";
 import { type Palette, type PaletteRole, paletteFor } from "./lib/palette";
-import { ORIGIN_LABEL, type SessionPick } from "./lib/sessionPick";
+import {
+  ORIGIN_LABEL,
+  projectLabel,
+  type SessionPick,
+} from "./lib/sessionPick";
 import { onStageRows } from "./lib/stageCard";
 import { type TabScope, useSessionScope } from "./lib/useSessionScope";
 import { useCavaloMirrorSync } from "./lib/cavaloSync";
@@ -1081,8 +1085,12 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
             <Empty title="Procurando a sessão desta aba…" palette={palette} />
           ) : (
             <Empty
-              title="Ainda não há sessão de IA nesta aba."
-              hint="Abra o micah ou o claude nesta aba: o que ele fizer aparece aqui."
+              title={
+                scope.cwd
+                  ? `Nenhuma sessão neste projeto (${projectLabel(scope.cwd)}).`
+                  : "Nenhuma sessão nesta aba."
+              }
+              hint="Sem conversa nos registros do micah e do Claude. Abra o micah ou o claude nesta aba: o que ele fizer aparece aqui."
               palette={palette}
             />
           )

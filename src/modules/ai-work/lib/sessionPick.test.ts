@@ -9,9 +9,27 @@ import {
   type SessionPick,
   pickAnchoredSession,
   pickWithTuiFallback,
+  projectLabel,
   resolveSession,
   scopeTabId,
 } from "./sessionPick";
+
+describe("projectLabel (o projeto que um diretório nomeia)", () => {
+  it("says the project the empty panel looked at", () => {
+    // Caminhos de abas reais, medidos no levantamento.
+    expect(projectLabel("/mnt/dsm-documents/Ana Maria/Conversa entre Pais")).toBe(
+      "Conversa entre Pais",
+    );
+    expect(projectLabel("/home/zigzag/Documents/UBUNTU")).toBe("UBUNTU");
+    expect(projectLabel("/mnt/dsm-documents/Volur/violeta")).toBe("violeta");
+  });
+
+  it("keeps the last segment through trailing slashes and backslashes", () => {
+    expect(projectLabel("/tmp/repo/")).toBe("repo");
+    expect(projectLabel("C:\\repo\\proj")).toBe("proj");
+    expect(projectLabel("/")).toBe("/");
+  });
+});
 
 describe("absentStatus", () => {
   it("a synced session whose transcript vanished is missing, not absent", () => {
@@ -70,21 +88,31 @@ describe("pickAnchoredSession", () => {
   });
 });
 
-describe("resolveSession (âncora > mais recente do diretório, nunca global)", () => {
+describe("resolveSession (mais recente do diretório > âncora, nunca global)", () => {
   const anchored: SessionPick = { session: "aaa", why: "focused-leaf" };
   const none: SessionPick = { session: null, why: "none" };
   const auto = { session: "ccc", forCwd: "/repo" };
 
-  it("a real anchor beats the automatic match", () => {
-    expect(resolveSession(anchored, auto, "/repo")).toEqual(anchored);
-    expect(resolveSession(anchored, null, null)).toEqual(anchored);
-  });
-
-  it("without an anchor the most recent session of the tab's directory wins", () => {
-    expect(resolveSession(none, auto, "/repo")).toEqual({
+  it("the most recent session of the union beats a stale anchor", () => {
+    // A tab held for days by an old anchor must follow the session the
+    // project has now (card aiwork-abas-mortas: Lobo preso em 118h).
+    expect(resolveSession(anchored, auto, "/repo")).toEqual({
       session: "ccc",
       why: "auto-recent",
     });
+  });
+
+  it("the anchor fills the gap when the directory has nothing of its own", () => {
+    expect(resolveSession(anchored, null, "/repo")).toEqual(anchored);
+    expect(resolveSession(anchored, { session: null, forCwd: "/repo" }, "/repo")).toEqual(
+      anchored,
+    );
+  });
+
+  it("without a match the anchor's own why survives, ambiguous included", () => {
+    const ambiguous: SessionPick = { session: null, why: "ambiguous" };
+    expect(resolveSession(ambiguous, null, "/repo")).toEqual(ambiguous);
+    expect(resolveSession(none, null, "/repo")).toEqual(none);
   });
 
   it("never falls back to the freshest session anywhere", () => {

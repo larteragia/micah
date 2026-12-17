@@ -3,9 +3,9 @@
  *
  * The binding between a tab and a session is, in this order: the session the
  * Claude CLI at the terminal of the focused pane drives (read by the host,
- * see useSessionScope); the focused pane of the tab is anchored to a session;
- * exactly one visible pane is; otherwise the most recent session whose own
- * cwd is inside the tab's directory. There is deliberately no global
+ * see useSessionScope); the most recent real session of the tab's directory
+ * across both transcript roots; a pane's anchor only fills the gap when the
+ * directory has nothing of its own to show. There is deliberately no global
  * fallback ("the freshest session anywhere"): the panel is about the open
  * tab or it is about nothing.
  */
@@ -53,20 +53,23 @@ export function pickAnchoredSession(args: {
 }
 
 /**
- * An anchor beats the automatic match. The automatic match only counts for
- * the directory it was looked up for: a result found for another tab must
- * never be shown in this one. Without a directory there is nothing to match.
+ * The most recent session of the directory (the union of both transcript
+ * roots) decides; an anchor only fills the gap when the directory has
+ * nothing real to show, and the anchor's own why survives that gap (a
+ * two-pane ambiguous tab stays ambiguous). The automatic match only counts
+ * for the directory it was looked up for: a result found for another tab
+ * must never be shown in this one. Without a directory there is nothing to
+ * match, never a global guess.
  */
 export function resolveSession(
   anchored: SessionPick,
   auto: { session: string | null; forCwd: string } | null,
   cwd: string | null,
 ): SessionPick {
-  if (anchored.session) return anchored;
-  if (cwd === null || !auto || auto.forCwd !== cwd || !auto.session) {
-    return { session: null, why: "none" };
+  if (cwd !== null && auto && auto.forCwd === cwd && auto.session) {
+    return { session: auto.session, why: "auto-recent" };
   }
-  return { session: auto.session, why: "auto-recent" };
+  return anchored;
 }
 
 /**
@@ -90,6 +93,20 @@ export function pickWithTuiFallback(
     return { session: tui.session, why: "tui-recente" };
   }
   return claude;
+}
+
+/**
+ * The project a directory names, so an empty panel can say where it looked
+ * ("Conversa entre Pais" of "/mnt/dsm-documents/Ana Maria/Conversa entre
+ * Pais"). The last non-empty segment wins; a bare drive keeps its own name.
+ */
+export function projectLabel(cwd: string): string {
+  const last = cwd
+    .replace(/[\\/]+$/, "")
+    .split(/[\\/]/)
+    .filter(Boolean)
+    .pop();
+  return last ?? cwd;
 }
 
 /**

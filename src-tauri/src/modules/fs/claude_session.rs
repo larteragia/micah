@@ -272,13 +272,32 @@ pub(crate) fn transcript_roots(home: &Path) -> Vec<PathBuf> {
     ]
 }
 
+/// The transcript of a session id across every root. When the id exists in
+/// more than one root (a copied transcript), the most recently written copy
+/// wins: a copy is stale the moment the other root keeps moving. An equal
+/// mtime goes to the primary root, so the pick never depends on `read_dir`
+/// order. A root that cannot be listed is skipped, never fatal: the session
+/// must still be found in the roots that remain.
 fn find_session_in_roots(roots: &[PathBuf], session: &str) -> Option<PathBuf> {
-    for root in roots {
-        if let Some(path) = find_session_file(root, session) {
-            return Some(path);
+    let mut best: Option<(std::time::SystemTime, usize, PathBuf)> = None;
+    for (index, root) in roots.iter().enumerate() {
+        let Some(path) = find_session_file(root, session) else {
+            continue;
+        };
+        let mtime = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let wins = match &best {
+            None => true,
+            Some((best_time, best_index, _)) => {
+                mtime > *best_time || (mtime == *best_time && index < *best_index)
+            }
+        };
+        if wins {
+            best = Some((mtime, index, path));
         }
     }
-    None
+    best.map(|(_, _, path)| path)
 }
 
 /// New bytes of a session transcript. With `agent`, the transcript of that
@@ -513,6 +532,17 @@ fn collect_repo_sessions(roots: &[PathBuf], cwd: &str) -> Vec<RecentSession> {
     collect_repo_sessions_with(roots, cwd, is_repo_root)
 }
 
+/// A cwd under /mnt sits on a remote mount (CIFS/NFS): probing its ancestors
+/// for a repository root would stat the mount itself, and a mount that is
+/// down hangs the worker instead of answering with an error (measured in the
+/// NAS outage of 15/12, os error 112). Under /mnt the walk stops at the cwd:
+/// the directory itself is still matched against the transcript roots, which
+/// live on the local disk, but no ancestor is ever probed.
+fn is_remote_mount_path(cwd: &str) -> bool {
+    let slashed = cwd.replace('\\', "/");
+    slashed == "/mnt" || slashed.starts_with("/mnt/")
+}
+
 /// `is_repo_root` is injected so the walk is tested without a `.git` on disk.
 fn collect_repo_sessions_with(
     roots: &[PathBuf],
@@ -550,6 +580,10 @@ fn collect_repo_sessions_with(
     // walk stops there: any further and an ancestor's sessions would leak in
     // through the back door of a global fallback. One `metadata` per level
     // walked (at most the depth of the path), only once the cwd has nothing.
+    // A remote-mount cwd never walks: see `is_remote_mount_path`.
+    if is_remote_mount_path(cwd) {
+        return Vec::new();
+    }
     for depth in (shallowest..raw_parts.len()).rev() {
         let parent = path_at(depth);
         if is_repo_root(Path::new(&parent)) {
@@ -676,6 +710,49 @@ mod tests {
         // the primary root still wins when both hold the id
         let first = write_session(primary.path(), "C--proj", SESSION, b"{}\n");
         assert_eq!(find_session_in_roots(&roots, SESSION), Some(first));
+    }
+
+    #[test]
+    fn a_fresher_copy_in_the_secondary_root_wins() {
+        let primary = tempfile::tempdir().unwrap();
+        let secondary = tempfile::tempdir().unwrap();
+        let roots = vec![primary.path().to_path_buf(), secondary.path().to_path_buf()];
+        let old = write_session(primary.path(), "C--proj", SESSION, b"{}\n");
+        let newer = write_session(secondary.path(), "C--proj", SESSION, b"{}\n");
+        let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_000);
+        File::options().write(true).open(&old).unwrap().set_modified(written).unwrap();
+        let later = written + std::time::Duration::from_millis(500);
+        File::options().write(true).open(&newer).unwrap().set_modified(later).unwrap();
+        // The copy that kept moving is the transcript: the stale primary copy
+        // must not be what gets tailed.
+        assert_eq!(find_session_in_roots(&roots, SESSION), Some(newer));
+    }
+
+    #[test]
+    fn equal_mtime_takes_the_primary_root() {
+        let primary = tempfile::tempdir().unwrap();
+        let secondary = tempfile::tempdir().unwrap();
+        let roots = vec![primary.path().to_path_buf(), secondary.path().to_path_buf()];
+        let first = write_session(primary.path(), "C--proj", SESSION, b"{}\n");
+        let second = write_session(secondary.path(), "C--proj", SESSION, b"{}\n");
+        let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_000);
+        File::options().write(true).open(&first).unwrap().set_modified(written).unwrap();
+        File::options().write(true).open(&second).unwrap().set_modified(written).unwrap();
+        // Copied transcript, never rewritten: the primary root decides, not
+        // the order read_dir happened to list.
+        assert_eq!(find_session_in_roots(&roots, SESSION), Some(first));
+    }
+
+    #[test]
+    fn an_unlistable_root_is_skipped_not_fatal() {
+        let primary = tempfile::tempdir().unwrap();
+        let secondary = tempfile::tempdir().unwrap();
+        let path = write_session(secondary.path(), "C--proj", SESSION, b"{}\n");
+        // The first root does not exist: the search must still reach the
+        // second one (the old early-return hid every later root behind a
+        // failing first read_dir).
+        let roots = vec![primary.path().join("missing"), secondary.path().to_path_buf()];
+        assert_eq!(find_session_in_roots(&roots, SESSION), Some(path));
     }
 
     #[test]
@@ -1196,6 +1273,81 @@ mod tests {
         });
         assert_eq!(ids_of(&got), [SESSION]);
         assert!(!consultou.get());
+    }
+
+    #[test]
+    fn a_remote_mount_cwd_never_walks_its_ancestors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        // The project dir of a NAS project in the LOCAL transcript root: the
+        // collect itself only ever touches ~/.claude*/projects, never /mnt.
+        write_session(&root, "-mnt-dsm-documents-Volur", SESSION, b"{}\n");
+        let consultou = Cell::new(0);
+        let got = collect_repo_sessions_with(
+            std::slice::from_ref(&root),
+            "/mnt/dsm-documents/Volur",
+            |_: &Path| {
+                consultou.set(consultou.get() + 1);
+                true
+            },
+        );
+        // Zero ancestor probes: a NAS that is down must not hang the lookup
+        // (auditor A1). The cwd itself was still matched against the roots.
+        assert_eq!(consultou.get(), 0, "ancestor probe on a remote mount");
+        assert_eq!(ids_of(&got), [SESSION]);
+        // A repo root that would have been probed stays out of the walk.
+        let got = collect_repo_sessions_with(
+            std::slice::from_ref(&root),
+            "/mnt/dsm-documents/Volur/sub/dir",
+            |_: &Path| {
+                consultou.set(consultou.get() + 1);
+                false
+            },
+        );
+        assert_eq!(consultou.get(), 0);
+        assert!(got.is_empty());
+    }
+
+    #[test]
+    fn a_remote_mount_cwd_still_finds_subdir_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        // A session launched in a subdirectory of the NAS project (extending
+        // dirs still count: only the ANCESTOR walk is barred).
+        write_session(
+            &root,
+            "-mnt-dsm-documents-Volur-violeta",
+            "11111111-2222-3333-4444-555555555555",
+            b"{\"cwd\":\"/mnt/dsm-documents/Volur/violeta\"}\n",
+        );
+        let got = collect_repo_sessions_with(
+            std::slice::from_ref(&root),
+            "/mnt/dsm-documents/Volur",
+            repo_roots(&[]),
+        );
+        assert_eq!(
+            ids_of(&got),
+            ["11111111-2222-3333-4444-555555555555"],
+            "subdir launches of the mount project still surface"
+        );
+    }
+
+    #[test]
+    fn a_local_cwd_still_walks_ancestors_for_the_repo_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        write_session(&root, "C--repo-micah", SESSION, b"{\"cwd\":\"C:\\\\repo\\\\micah\"}\n");
+        let consultou = Cell::new(0);
+        let got = collect_repo_sessions_with(
+            std::slice::from_ref(&root),
+            "C:\\repo\\micah\\src\\lib",
+            |p: &Path| {
+                consultou.set(consultou.get() + 1);
+                p == Path::new("C:/repo/micah")
+            },
+        );
+        assert!(consultou.get() > 0, "local walk must keep probing");
+        assert_eq!(ids_of(&got), [SESSION]);
     }
 
     #[test]
