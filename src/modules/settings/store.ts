@@ -214,7 +214,7 @@ export type PonteSide = {
   host: string;
   user: string;
   port: string;
-  /** Remote headless command, e.g. `micah flash -p --output-format json`. */
+  /** Remote headless command; pin the model explicitly, e.g. `micah flash --model glm-5.3-flash -p --output-format json`. */
   cmd: string;
   timeoutMs: number;
   cwdMap: PonteCwdMap[];

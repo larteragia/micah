@@ -135,8 +135,12 @@ export function BridgeSection() {
               aria-label="Bridge remote command"
               value={side.cmd}
               onChange={(e) => update(side.key, { cmd: e.target.value })}
-              placeholder="micah flash -p --output-format json"
+              placeholder="micah flash --model glm-5.3-flash -p --output-format json"
             />
+            <span>
+              Pin the model with --model (or MICAH_MODEL): without it, Windows
+              sides may run the account's default model instead of flash.
+            </span>
           </Field>
           <div className="grid grid-cols-2 gap-2">
             <Field label="Timeout (ms)">
@@ -148,7 +152,7 @@ export function BridgeSection() {
                 }
               />
             </Field>
-            <Field label="cwd map (one per line: this-path=>far-path)">
+            <Field label="cwd map (one per line: this-path=>far-path, far path must exist)">
               <textarea
                 aria-label="Bridge cwd map"
                 className="min-h-16 rounded-md border border-input bg-transparent px-2 py-1.5 text-[12px]"
