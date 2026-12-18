@@ -1,5 +1,3 @@
-import { injectGridNotice } from "@/modules/terminal/lib/useTerminalSession";
-
 const DIM = "\x1b[2m";
 const REVERSE = "\x1b[7m";
 const RESET = "\x1b[0m";
@@ -10,16 +8,8 @@ export function gridText(lines: string[]): string {
   return `${lines.join("\r\n")}\r\n`;
 }
 
-export function sendNotice(leafId: number, lines: string[]): boolean {
-  return injectGridNotice(leafId, gridText(lines));
-}
-
 export function sentLines(side: string): string[] {
   return [`${DIM}-> @${side}: enviado, aguardando resposta...${RESET}`];
-}
-
-export function sendSentNotice(leafId: number, side: string): boolean {
-  return sendNotice(leafId, sentLines(side));
 }
 
 /** Char cap on the answer body: a single unbroken line must not flood the
@@ -63,16 +53,6 @@ export function answerLines(
   return lines;
 }
 
-export function sendAnswerNotice(
-  leafId: number,
-  side: string,
-  answer: string,
-  maxLines: number,
-  sessionId: string | null,
-): boolean {
-  return sendNotice(leafId, answerLines(side, answer, maxLines, sessionId));
-}
-
 /** Failure with the far-side hint: a timed-out call often still completed
  * over there, and the transcript survives the kill. */
 export function errorLines(side: string, error: string): string[] {
@@ -82,10 +62,3 @@ export function errorLines(side: string, error: string): string[] {
   ];
 }
 
-export function sendErrorNotice(
-  leafId: number,
-  side: string,
-  error: string,
-): boolean {
-  return sendNotice(leafId, errorLines(side, error));
-}

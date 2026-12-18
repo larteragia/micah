@@ -4,7 +4,7 @@
  * The binding between a tab and a session is, in this order: the session the
  * Claude CLI at the terminal of the focused pane drives (read by the host,
  * see useSessionScope); the most recent real session of the tab's directory
- * across both transcript roots; a pane's anchor only fills the gap when the
+ * across every transcript root; a pane's anchor only fills the gap when the
  * directory has nothing of its own to show. There is deliberately no global
  * fallback ("the freshest session anywhere"): the panel is about the open
  * tab or it is about nothing.

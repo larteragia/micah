@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "micah"
-version = "0.8.18"
+version = "0.8.19"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2739,7 +2739,7 @@ dependencies = [
 
 [[package]]
 name = "micah-cli"
-version = "0.8.18"
+version = "0.8.19"
 dependencies = [
  "dirs 6.0.0",
  "libc",
@@ -2751,7 +2751,7 @@ dependencies = [
 
 [[package]]
 name = "micah-control-protocol"
-version = "0.8.18"
+version = "0.8.19"
 dependencies = [
  "serde",
  "serde_json",

@@ -263,12 +263,15 @@ fn list_subagents(dir: &Path) -> Vec<SubagentInfo> {
 
 /// Transcript roots to probe, in order. The default CLI writes to
 /// ~/.claude/projects; wrapper configs (the micah alias sets
-/// CLAUDE_CONFIG_DIR to ~/.claude-micah) write their own tree, and AI at Work
-/// must follow sessions launched either way on the same machine.
+/// CLAUDE_CONFIG_DIR to ~/.claude-micah) write their own tree, and the local
+/// AI (CLAUDE_CONFIG_DIR pinned to ~/.config/claude-micah-local) writes a
+/// third one. AI at Work must follow sessions launched any of these ways on
+/// the same machine; probes skip a root that is not there.
 pub(crate) fn transcript_roots(home: &Path) -> Vec<PathBuf> {
     vec![
         home.join(".claude").join("projects"),
         home.join(".claude-micah").join("projects"),
+        home.join(".config").join("claude-micah-local").join("projects"),
     ]
 }
 
@@ -753,6 +756,65 @@ mod tests {
         // failing first read_dir).
         let roots = vec![primary.path().join("missing"), secondary.path().to_path_buf()];
         assert_eq!(find_session_in_roots(&roots, SESSION), Some(path));
+    }
+
+    #[test]
+    fn the_local_ai_bank_is_the_third_root() {
+        let roots = transcript_roots(Path::new("/home/u"));
+        assert_eq!(
+            roots,
+            vec![
+                Path::new("/home/u/.claude/projects"),
+                Path::new("/home/u/.claude-micah/projects"),
+                Path::new("/home/u/.config/claude-micah-local/projects"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_that_only_exists_in_the_local_bank_is_found() {
+        let primary = tempfile::tempdir().unwrap();
+        let secondary = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let path = write_session(
+            local.path(),
+            "-mnt-dsm-documents-micah-local",
+            SESSION,
+            b"{}\n",
+        );
+        let roots = vec![
+            primary.path().to_path_buf(),
+            secondary.path().to_path_buf(),
+            local.path().to_path_buf(),
+        ];
+        assert_eq!(find_session_in_roots(&roots, SESSION), Some(path));
+    }
+
+    #[test]
+    fn across_three_roots_the_freshest_copy_wins_and_a_tie_keeps_the_primary() {
+        let primary = tempfile::tempdir().unwrap();
+        let secondary = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let roots = vec![
+            primary.path().to_path_buf(),
+            secondary.path().to_path_buf(),
+            local.path().to_path_buf(),
+        ];
+        let first = write_session(primary.path(), "C--proj", SESSION, b"{}\n");
+        let _mid = write_session(secondary.path(), "C--proj", SESSION, b"{}\n");
+        let third = write_session(local.path(), "-mnt-x", SESSION, b"{}\n");
+        let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_000);
+        File::options().write(true).open(&first).unwrap().set_modified(written).unwrap();
+        File::options().write(true).open(&_mid).unwrap().set_modified(written).unwrap();
+        File::options().write(true).open(&third).unwrap().set_modified(written).unwrap();
+        // Equal mtimes on every root: the primary root decides, not read_dir
+        // order (the copied-transcript rule of two roots holds for three).
+        assert_eq!(find_session_in_roots(&roots, SESSION), Some(first));
+        // The local copy that kept moving is the transcript: it wins over the
+        // stale copies in the older roots.
+        let later = written + std::time::Duration::from_millis(500);
+        File::options().write(true).open(&third).unwrap().set_modified(later).unwrap();
+        assert_eq!(find_session_in_roots(&roots, SESSION), Some(third));
     }
 
     #[test]

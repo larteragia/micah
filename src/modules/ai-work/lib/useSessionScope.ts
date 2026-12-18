@@ -6,7 +6,7 @@
  * started. Whatever the CLI turns out to drive becomes the pane's anchor.
  *
  * Without a Claude in the pane, the binding is the most recent real session
- * of the tab's directory, across both transcript roots, looked up while the
+ * of the tab's directory, across every transcript root, looked up while the
  * tab is on screen: first every 5 s until something shows up, then every
  * 20 s, so a session started later in the same tab is still picked up. The
  * lookup reads directories and never runs per poll. A pane's anchor outlives
