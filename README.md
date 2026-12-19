@@ -98,39 +98,6 @@ Micah is a lightweight open-source terminal-first AI-native development environm
 ## Install
 
 Latest installers are on the [Releases](https://github.com/larteragia/micah/releases/latest) page. Micah auto-updates from there.
-Every command below is version-agnostic: it always resolves `/releases/latest`, so re-running the same command updates Micah.
-
-### Micah on Linux
-
-Install or update (x86_64; picks `.deb` / `.rpm` / AppImage automatically):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/larteragia/micah/main/scripts/install.sh | sh -s --
-```
-
-Manual `.deb` (Debian / Ubuntu):
-
-```sh
-curl -fsSL "$(curl -fsSL https://api.github.com/repos/larteragia/micah/releases/latest | grep -oE 'https://[^"]+amd64\.deb"' | head -1 | tr -d '"')" -o /tmp/micah-amd64.deb && sudo dpkg -i /tmp/micah-amd64.deb && sudo apt-get -f install -y
-```
-
-Manual `.rpm` (Fedora / RHEL / openSUSE; swap `dnf install` for `yum localinstall` or `zypper in`):
-
-```sh
-curl -fsSL "$(curl -fsSL https://api.github.com/repos/larteragia/micah/releases/latest | grep -oE 'https://[^"]+x86_64\.rpm"' | head -1 | tr -d '"')" -o /tmp/micah-x86_64.rpm && sudo dnf install -y /tmp/micah-x86_64.rpm
-```
-
-Installer flags (`--version`, `--method`, `--dry-run`): [docs/install.md](docs/install.md).
-
-### Micah on Windows
-
-Install or update (x64, per user, no admin):
-
-```powershell
-curl.exe -fsSL https://raw.githubusercontent.com/larteragia/micah/main/scripts/install.ps1 -o "$env:TEMP\micah-install.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\micah-install.ps1"
-```
-
-Add `-DryRun` to preview, `-Msi` for the MSI bundle (may ask for elevation). Installers are not code-signed: SmartScreen may ask for "More info" > "Run anyway".
 
 ### Windows notes
 
@@ -142,32 +109,6 @@ Add `-DryRun` to preview, `-Msi` for the MSI bundle (may ask for elevation). Ins
 - **Arch / AUR:** `yay -S micah-bin` (or `paru`, etc.). Tracks the latest release.
 - **NixOS / Nix**: use the official flake - `nix profile install github:larteragia/micah` (non-NixOS), or import the flake and add `inputs.micah.packages.${pkgs.system}.micah` to `environment.systemPackages` (NixOS). The `nixosModules.micah` output is also available for a simpler setup.
 - **AppImage:** needs FUSE. Without it: `./Micah_*.AppImage --appimage-extract-and-run`. On Wayland with rendering glitches, try `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Otherwise the `.deb` / `.rpm` packages link against the system GTK stack and tend to be smoother.
-
-### Claude Code (the agent CLI Micah drives)
-
-Linux / macOS / WSL:
-
-```sh
-curl -fsSL https://claude.ai/install.sh | bash
-```
-
-Windows (PowerShell):
-
-```powershell
-irm https://claude.ai/install.ps1 | iex
-```
-
-Pin the model to Opus 5.5 (`"model": "claude-opus-5-5"` in `~/.claude/settings.json`, needs `jq`):
-
-```sh
-mkdir -p ~/.claude && { [ -s ~/.claude/settings.json ] || echo '{}' > ~/.claude/settings.json; } && jq '.model = "claude-opus-5-5"' ~/.claude/settings.json > ~/.claude/settings.json.tmp && mv ~/.claude/settings.json.tmp ~/.claude/settings.json
-```
-
-Windows (PowerShell):
-
-```powershell
-$p = "$env:USERPROFILE\.claude\settings.json"; New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.claude" | Out-Null; $j = if ((Test-Path $p) -and ((Get-Item $p).Length -gt 0)) { Get-Content $p -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }; $j | Add-Member -NotePropertyName model -NotePropertyValue "claude-opus-5-5" -Force; $j | ConvertTo-Json -Depth 10 | Set-Content $p -Encoding utf8
-```
 
 ## Configure AI
 
