@@ -46,6 +46,14 @@ export type WorkItem = {
   agentId?: string;
   /** Prompt of a delegation: what ties a sub-agent transcript to its call. */
   delegation?: string;
+  /**
+   * The harness answered the call with "async_launched": the agent runs in
+   * the background and the transcript carries no result of its work — only
+   * the task notification that ends it. The feed counts such a call as
+   * running until that notification (or the agent's own transcript) says
+   * otherwise, even before the agent's stream is read.
+   */
+  asyncLaunch?: true;
   toolUseId?: string;
 };
 
@@ -264,8 +272,17 @@ function pushToolResult(
   fold.pending = fold.pending.filter((call) => call.item !== item);
   item.output = detailText(resultText(block.content), DETAIL_MAX);
   if (DELEGATE_TOOLS.has(item.tool ?? "")) {
-    const agentId = asRecord(toolUseResult)?.agentId;
+    const result = asRecord(toolUseResult);
+    const agentId = result?.agentId;
     if (typeof agentId === "string" && agentId !== "") item.agentId = agentId;
+    // A background launch answers at once with "async_launched": the call's
+    // result is not the agent's work, so the row reads as the agent runs.
+    if (result?.isAsync === true || result?.status === "async_launched") {
+      item.asyncLaunch = true;
+      item.title = `Agent(${item.title
+        .replace(/^Delegou a um sub-agente$/, "sub-agente")
+        .replace(/^Delegou /, "")})`;
+    }
   }
   if (item.tool === "TaskStop" && block.is_error !== true) {
     const taskId = asRecord(toolUseResult)?.task_id;

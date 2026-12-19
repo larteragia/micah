@@ -179,6 +179,12 @@ export class WorkFeed {
   private sessionId: string | null = null;
   private main: Stream | null = null;
   private readonly agents = new Map<string, Stream>();
+  /**
+   * Launches whose agent transcript was listed and then vanished from disk:
+   * the file going away is the proof the harness gives that the agent is no
+   * longer there, so the launch does not count as running any more.
+   */
+  private readonly vanished = new Set<string>();
   private generation = 0;
   private inFlight = false;
   private lastSubagentsAt = 0;
@@ -230,6 +236,7 @@ export class WorkFeed {
     this.sessionId = null;
     this.main = null;
     this.agents.clear();
+    this.vanished.clear();
     this.inFlight = false;
     this.lastSubagentsAt = 0;
     this.agentTurn = 0;
@@ -301,6 +308,7 @@ export class WorkFeed {
       if (!chunk.found) {
         if (stream.agentId !== null) {
           this.agents.delete(stream.agentId);
+          this.vanished.add(stream.agentId.replace(/^agent-/, ""));
           this.dirty = true;
         } else {
           this.setPhase(this.synced ? "live" : "missing");
@@ -572,6 +580,21 @@ export class WorkFeed {
     const idle = this.idleSeconds(now);
     this.publishedIdle = idle.map(idleMark).join(",");
     const signals = this.agentSignals();
+    // How every background launch ended, by the task id the transcript uses
+    // (the agent id, without the stream's `agent-` prefix): a delegation row
+    // that was never tied to its agent's stream still gets to know.
+    const endedByTask = new Map<string, "completed" | "stopped">();
+    for (const stream of streams) {
+      for (const signal of stream.fold.signals) {
+        if (signal.kind === "notice-completed")
+          endedByTask.set(signal.taskId, "completed");
+        else if (
+          signal.kind === "notice-stopped" ||
+          signal.kind === "task-stop"
+        )
+          endedByTask.set(signal.taskId, "stopped");
+      }
+    }
     // The state of every agent comes first: a delegation row in any stream
     // follows the agent it launched, wherever that stream comes in the order.
     const views = new Map<string, AgentView>();
@@ -591,9 +614,7 @@ export class WorkFeed {
       views.set(stream.agentId, view);
     }
     const items: WorkItem[] = [];
-    let working = 0;
     let lastActionMs: number | null = null;
-    for (const view of views.values()) if (view.status === "running") working++;
     this.views.clear();
     for (const [agent, view] of views) this.views.set(agent, view);
     // A TUI transcript has no per-message timestamps (every row carries the
@@ -606,11 +627,26 @@ export class WorkFeed {
       const staleHours =
         idle[i] > IDLE_SECONDS ? idleHours(idle[i] * 1000) : undefined;
       for (const source of stream.fold.items)
-        items.push(this.derive(source, staleHours));
+        items.push(this.derive(source, staleHours, endedByTask));
       const last = byWrite ? stream.fileMtimeMs : stream.fold.lastLineMs;
       if (last !== null && last !== undefined && (lastActionMs === null || last > lastActionMs))
         lastActionMs = last;
     }
+    // Who is working: the agents with a stream (tied by id) plus the launches
+    // the transcript alone proves, both named by the task id, so one agent
+    // known by two names counts once.
+    const workingIds = new Set<string>();
+    for (const [agent, view] of views)
+      if (view.status === "running")
+        workingIds.add(agent.replace(/^agent-/, ""));
+    for (const item of items)
+      if (
+        item.asyncLaunch === true &&
+        item.status === "running" &&
+        item.agentId
+      )
+        workingIds.add(item.agentId.replace(/^agent-/, ""));
+    const working = workingIds.size;
     // ISO timestamps with the same zone sort as plain strings.
     items.sort((a, b) =>
       (a.ts ?? "") < (b.ts ?? "") ? -1 : (a.ts ?? "") > (b.ts ?? "") ? 1 : 0,
@@ -645,7 +681,11 @@ export class WorkFeed {
    * activity is stale: a sub-agent's rows know their agent and their
    * delegation from the moment they are read.
    */
-  private derive(item: WorkItem, staleHours: number | undefined): WorkItem {
+  private derive(
+    item: WorkItem,
+    staleHours: number | undefined,
+    endedByTask: ReadonlyMap<string, "completed" | "stopped">,
+  ): WorkItem {
     const stale = (row: WorkItem, hours: number | undefined): WorkItem =>
       hours === undefined
         ? row
@@ -666,6 +706,29 @@ export class WorkFeed {
         return { ...item, status: "interrupted" };
       if (view.status === "stale")
         return stale({ ...item, status: "running" }, view.staleHours);
+    }
+    // An async launch the transcript proves but no agent stream backs yet
+    // still counts: the placeholder result is not the agent's work, and
+    // waiting for the listing and the read would hide it. It stays running
+    // until a task notification says it ended (stopped reads as interrupted);
+    // only the idleness of its own stream marks it stale.
+    if (
+      delegation &&
+      item.asyncLaunch === true &&
+      item.status === "done" &&
+      view === undefined &&
+      !(
+        agent !== undefined &&
+        this.vanished.has(agent.replace(/^agent-/, ""))
+      )
+    ) {
+      const end =
+        agent === undefined
+          ? undefined
+          : endedByTask.get(agent.replace(/^agent-/, ""));
+      if (end === undefined)
+        return stale({ ...item, status: "running" }, staleHours);
+      if (end === "stopped") return { ...item, status: "interrupted" };
     }
     return item.status === "running" ? stale(item, staleHours) : item;
   }
