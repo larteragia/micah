@@ -132,6 +132,17 @@ curl.exe -fsSL https://raw.githubusercontent.com/larteragia/micah/main/scripts/i
 
 Add `-DryRun` to preview, `-Msi` for the MSI bundle (may ask for elevation). Installers are not code-signed: SmartScreen may ask for "More info" > "Run anyway".
 
+### Windows notes
+
+- Default shell detection: `pwsh.exe` (PowerShell 7+) -> `powershell.exe` (Windows PowerShell 5.1) -> `cmd.exe`.
+- WSL is a first-class workspace environment, not a wrapped subprocess.
+
+### Linux notes
+
+- **Arch / AUR:** `yay -S micah-bin` (or `paru`, etc.). Tracks the latest release.
+- **NixOS / Nix**: use the official flake - `nix profile install github:larteragia/micah` (non-NixOS), or import the flake and add `inputs.micah.packages.${pkgs.system}.micah` to `environment.systemPackages` (NixOS). The `nixosModules.micah` output is also available for a simpler setup.
+- **AppImage:** needs FUSE. Without it: `./Micah_*.AppImage --appimage-extract-and-run`. On Wayland with rendering glitches, try `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Otherwise the `.deb` / `.rpm` packages link against the system GTK stack and tend to be smoother.
+
 ### Claude Code (the agent CLI Micah drives)
 
 Linux / macOS / WSL:
