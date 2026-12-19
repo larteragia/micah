@@ -413,7 +413,7 @@ describe("WorkFeed with sub-agents", () => {
     // The sub-agent finished its turn: nothing is running in the background.
     expect(snap.backgroundAgents).toBe(0);
     const rows = snap.items.map((i) => [i.title, i.status, i.parent ?? null]);
-    expect(rows[0]).toEqual(["Delegou Revisa o plano", "done", null]);
+    expect(rows[0]).toEqual(["Agent(Revisa o plano)", "done", null]);
     expect(rows[1]).toEqual(["Pedido: revise o plano", "done", "main:0"]);
     expect(rows[2]).toEqual(["Leu p.ts", "done", "main:0"]);
     expect(snap.items[1].id).toBe(`${AGENT}:0`);
@@ -469,7 +469,7 @@ describe("WorkFeed with sub-agents", () => {
     h.feed.start(SESSION);
     await h.feed.tick();
     expect(h.feed.getSnapshot().items[0]).toMatchObject({
-      title: "Delegou Revisa o plano",
+      title: "Agent(Revisa o plano)",
       status: "running",
     });
     expect(h.feed.getSnapshot().backgroundAgents).toBe(1);
@@ -511,7 +511,7 @@ describe("WorkFeed with sub-agents", () => {
       expect.objectContaining({
         agent: AGENT,
         delegation: "main:0",
-        title: "Revisa o plano",
+        title: "Agent(Revisa o plano)",
         status: "running",
       }),
     ]);
@@ -542,8 +542,8 @@ describe("WorkFeed with sub-agents", () => {
     ]);
     // Both are settled (their turns ended), so the oldest comes first.
     expect(stages).toEqual([
-      [AGENT, "main:0", "Revisa o plano", "done"],
-      [OTHER, "main:1", "Escreve testes", "done"],
+      [AGENT, "main:0", "Agent(Revisa o plano)", "done"],
+      [OTHER, "main:1", "Agent(Escreve testes)", "done"],
     ]);
     expect(snap.stages.map((s) => s.items.map((i) => i.id))).toEqual([
       [`${AGENT}:0`, `${AGENT}:1`, `${AGENT}:2`],
@@ -706,7 +706,7 @@ describe("WorkFeed with sub-agents", () => {
       lastActivityAt: 1_005_000,
     });
     expect(h.feed.getSnapshot().items.map((i) => [i.title, i.status])).toEqual([
-      ["Delegou Revisa o plano", "done"],
+      ["Agent(Revisa o plano)", "done"],
       ["Pedido: revise o plano", "done"],
       ["Leu p.ts", "done"],
     ]);
@@ -742,7 +742,7 @@ describe("WorkFeed with sub-agents", () => {
       ).toEqual([`${AGENT}:1`, `${AGENT}:1`, `${AGENT}:1`]);
       expect(snap.stages.find((s) => s.agent === INNER)).toMatchObject({
         delegation: `${AGENT}:1`,
-        title: "Confere os testes",
+        title: "Agent(Confere os testes)",
         status: "done",
       });
       expect(snap.backgroundAgents).toBe(0);
@@ -765,7 +765,7 @@ describe("WorkFeed with sub-agents", () => {
     expect(h.feed.getSnapshot().backgroundAgents).toBe(1);
     expect(
       h.feed.getSnapshot().items.find((i) => i.id === `${AGENT}:1`),
-    ).toMatchObject({ title: "Delegou Confere os testes", status: "running" });
+    ).toMatchObject({ title: "Agent(Confere os testes)", status: "running" });
     expect(h.feed.getSnapshot().stages.map((s) => [s.agent, s.status])).toEqual(
       [
         [INNER, "running"],
@@ -1070,13 +1070,13 @@ describe("WorkFeed with sub-agents", () => {
       expect.objectContaining({
         agent: AGENT,
         delegation: "main:0",
-        title: "Revisa o plano",
+        title: "Agent(Revisa o plano)",
         status: "interrupted",
       }),
     ]);
     expect(snap.stages[0]).not.toHaveProperty("staleHours");
     expect(row(snap, "main:0")).toMatchObject({
-      title: "Delegou Revisa o plano",
+      title: "Agent(Revisa o plano)",
       status: "interrupted",
     });
     expect(row(snap, `${AGENT}:1`)).toMatchObject({
@@ -1317,7 +1317,7 @@ describe("WorkFeed with sub-agents", () => {
       staleHours: 1,
     });
     expect(row(snap, "main:0")).toMatchObject({
-      title: "Delegou Revisa o plano",
+      title: "Agent(Revisa o plano)",
       status: "stale",
       staleHours: 1,
     });
@@ -1481,5 +1481,103 @@ describe("WorkFeed with sub-agents", () => {
     ]);
     // The new line is 2 s before the stop (ts 5 against ts 7): still stopped.
     expect(snap.stages[0]?.status).toBe("interrupted");
+  });
+
+  // -----------------------------------------------------------------------
+  // Background launches the transcript alone proves
+  // -----------------------------------------------------------------------
+
+  it("an async launch counts before any sub-agent transcript is read", async () => {
+    // Cold attach: no listing, no agent file — the transcript is the proof.
+    const h = harness(new Map([[`${SESSION}/main`, { data: parent }]]));
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(row(snap, "main:0")).toMatchObject({
+      title: "Agent(Revisa o plano)",
+      status: "running",
+    });
+    expect(snap.backgroundAgents).toBe(1);
+  });
+
+  it("two launches the transcript proves count twice", async () => {
+    const second = `${toolUse(
+      "a2",
+      "Agent",
+      {
+        description: "Escreve testes",
+        prompt: "escreva testes",
+        run_in_background: true,
+      },
+      5,
+    )}${toolResult(
+      "a2",
+      "lançado",
+      { toolUseResult: { agentId: "be0f48925f8d67260", status: "async_launched" } },
+      6,
+    )}`;
+    const h = harness(
+      new Map([[`${SESSION}/main`, { data: `${parent}${second}` }]]),
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(snap.backgroundAgents).toBe(2);
+    expect(
+      snap.items.filter((i) => i.status === "running").map((i) => i.title),
+    ).toEqual(["Agent(Revisa o plano)", "Agent(Escreve testes)"]);
+  });
+
+  it("a completed notification the transcript alone proves ends the launch", async () => {
+    const h = harness(
+      new Map([
+        [`${SESSION}/main`, { data: `${parent}${notice("completed", 7)}` }],
+      ]),
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(row(snap, "main:0")).toMatchObject({ status: "done" });
+    expect(snap.backgroundAgents).toBe(0);
+  });
+
+  it("a stopped notification ends the launch as interrupted", async () => {
+    const h = harness(
+      new Map([[`${SESSION}/main`, { data: `${parent}${notice("stopped", 7)}` }]]),
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(row(snap, "main:0")).toMatchObject({ status: "interrupted" });
+    expect(snap.backgroundAgents).toBe(0);
+  });
+
+  it("a launch whose agent is known by stream and row counts once", async () => {
+    const h = harness(
+      new Map([
+        [`${SESSION}/main`, { data: parent }],
+        [`${SESSION}/${AGENT}`, { data: working }],
+      ]),
+      [info(AGENT, 1)],
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    expect(h.feed.getSnapshot().backgroundAgents).toBe(1);
+  });
+
+  it("an unproved launch goes stale with the session's silence and leaves the count", async () => {
+    const h = harness(
+      new Map([[`${SESSION}/main`, { data: parent, mtime_ms: at(2) }]]),
+      [],
+      at(2) + 61 * MIN,
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(row(snap, "main:0")).toMatchObject({
+      status: "stale",
+      staleHours: 1,
+    });
+    expect(snap.backgroundAgents).toBe(0);
   });
 });
