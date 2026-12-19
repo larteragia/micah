@@ -55,9 +55,7 @@ export class CavaloReader {
   /** `createdAt` of each session, learned from its own tail call. */
   private readonly createdAt = new Map<string, string>();
 
-  constructor(
-    private readonly call: typeof invoke = invoke,
-  ) {}
+  constructor(private readonly call: typeof invoke = invoke) {}
 
   forget(sessionId: string): void {
     for (const key of [...this.caches.keys()]) {
@@ -105,7 +103,11 @@ export class CavaloReader {
       createdAt: res.created_at ?? cached?.createdAt ?? null,
     };
     this.caches.set(key, fresh);
-    const moved = offset !== null && offset > 0 && cached !== null && cached.head !== fresh.head;
+    const moved =
+      offset !== null &&
+      offset > 0 &&
+      cached !== null &&
+      cached.head !== fresh.head;
     const shrunk = offset !== null && offset > res.total;
     if (moved || shrunk) {
       // total 0 (or the new, smaller total) sits below the offset the feed
@@ -166,7 +168,11 @@ function adapt(data: string, ts: string | undefined): string {
     if (line === "") continue;
     try {
       const parsed: unknown = JSON.parse(line);
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        !Array.isArray(parsed)
+      ) {
         messages.push(parsed as CavaloMessage);
       }
     } catch {

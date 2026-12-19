@@ -195,6 +195,9 @@ export type Preferences = {
    * session/memory directories live on the other side.
    */
   aiWorkTuiMirror: TuiMirrorConfig;
+  /** AI at Work: the name the user gave a session (the header description).
+   * sessionId -> label; a session without an entry shows its first prompt. */
+  aiWorkSessionTitles: Record<string, string>;
   /** Bridge to another micah machine (`@<name>` prefix in the block input).
    * Off by default: an empty array intercepts nothing. */
   ponteSides: PonteSide[];
@@ -320,6 +323,7 @@ const KEY_EDITOR_CUSTOM_FORMAT_COMMAND = "editorCustomFormatCommand";
 const KEY_LSP_ACTIVATION = "lspActivation";
 const KEY_LSP_CUSTOM_SERVERS = "lspCustomServers";
 const KEY_AIWORK_TUI_MIRROR = "aiWorkTuiMirror";
+const KEY_AIWORK_SESSION_TITLES = "aiWorkSessionTitles";
 const KEY_PONTE_SIDES = "ponteSides";
 
 export const TERMINAL_FONT_SIZE_DEFAULT = 14;
@@ -439,6 +443,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   lspActivation: {},
   lspCustomServers: [],
   aiWorkTuiMirror: DEFAULT_TUI_MIRROR,
+  aiWorkSessionTitles: {},
   ponteSides: [],
 };
 
@@ -742,8 +747,44 @@ export async function loadPreferences(): Promise<Preferences> {
       get<LspCustomServer[]>(KEY_LSP_CUSTOM_SERVERS) ??
       DEFAULT_PREFERENCES.lspCustomServers,
     aiWorkTuiMirror: coerceTuiMirror(get<unknown>(KEY_AIWORK_TUI_MIRROR)),
+    aiWorkSessionTitles: coerceSessionTitles(
+      get<unknown>(KEY_AIWORK_SESSION_TITLES),
+    ),
     ponteSides: coercePonteSides(get<unknown>(KEY_PONTE_SIDES)),
   };
+}
+
+/** sessionId -> label, strings only, bounded in size: anything a hand-edited
+ * store or an older build left behind is dropped, not repaired. */
+function coerceSessionTitles(value: unknown): Record<string, string> {
+  if (typeof value !== "object" || value === null) return {};
+  const raw = value as Record<string, unknown>;
+  const out: Record<string, string> = {};
+  const entries = Object.entries(raw)
+    .filter(
+      ([k, v]) =>
+        typeof k === "string" &&
+        k.length >= 8 &&
+        k.length <= 64 &&
+        typeof v === "string",
+    )
+    .slice(0, 500);
+  for (const [k, v] of entries) out[k] = (v as string).slice(0, 200);
+  return out;
+}
+
+export async function setAiWorkSessionTitle(
+  sessionId: string,
+  title: string | null,
+): Promise<void> {
+  const current =
+    ((await store.get(KEY_AIWORK_SESSION_TITLES)) as Record<string, string>) ??
+    {};
+  const next = { ...current };
+  const key = sessionId.slice(0, 64);
+  if (title === null || title.trim() === "") delete next[key];
+  else next[key] = title.slice(0, 200);
+  await writePref(KEY_AIWORK_SESSION_TITLES, next);
 }
 
 export async function setLspActivation(
@@ -1180,6 +1221,7 @@ export async function onPreferencesChange(
     [KEY_LSP_ACTIVATION]: "lspActivation",
     [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
     [KEY_AIWORK_TUI_MIRROR]: "aiWorkTuiMirror",
+    [KEY_AIWORK_SESSION_TITLES]: "aiWorkSessionTitles",
     [KEY_PONTE_SIDES]: "ponteSides",
   };
   // Same-process writes still fire onChange immediately; cross-window writes

@@ -106,6 +106,8 @@ export type FeedSnapshot = {
   phase: Phase;
   sessionId: string | null;
   model?: string;
+  /** First request of the session: what the header describes, when unnamed. */
+  firstPrompt: string | null;
   /** Every action, oldest first; sub-agent rows carry `parent` and `agent`. */
   items: WorkItem[];
   /** Sub-agent rows, one stage per sub-agent. */
@@ -149,6 +151,7 @@ const idleMark = (seconds: number): number =>
 const IDLE: FeedSnapshot = {
   phase: "idle",
   sessionId: null,
+  firstPrompt: null,
   items: [],
   stages: [],
   changes: [],
@@ -629,7 +632,11 @@ export class WorkFeed {
       for (const source of stream.fold.items)
         items.push(this.derive(source, staleHours, endedByTask));
       const last = byWrite ? stream.fileMtimeMs : stream.fold.lastLineMs;
-      if (last !== null && last !== undefined && (lastActionMs === null || last > lastActionMs))
+      if (
+        last !== null &&
+        last !== undefined &&
+        (lastActionMs === null || last > lastActionMs)
+      )
         lastActionMs = last;
     }
     // Who is working: the agents with a stream (tied by id) plus the launches
@@ -656,6 +663,7 @@ export class WorkFeed {
       phase: this.phase,
       sessionId: this.sessionId,
       model: this.main?.fold.model,
+      firstPrompt: this.main?.fold.firstPrompt ?? null,
       items,
       stages: buildStages(
         items,
@@ -717,10 +725,7 @@ export class WorkFeed {
       item.asyncLaunch === true &&
       item.status === "done" &&
       view === undefined &&
-      !(
-        agent !== undefined &&
-        this.vanished.has(agent.replace(/^agent-/, ""))
-      )
+      !(agent !== undefined && this.vanished.has(agent.replace(/^agent-/, "")))
     ) {
       const end =
         agent === undefined

@@ -65,6 +65,27 @@ export function isKnownMaintenance(sessionId: string): boolean {
 }
 
 /**
+ * The sessions of the list that are not maintenance, in the list's own order
+ * (newest first): the "trocar sessão" chooser of the AI at Work panel offers
+ * them when the bound transcript is gone.
+ */
+export async function realSessions(
+  candidates: ReadonlyArray<{ session_id: string }>,
+  read: HeaderReader = readFirstPrompt,
+): Promise<string[]> {
+  const out: string[] = [];
+  for (const { session_id } of candidates) {
+    const knownMaintenance = known.get(session_id);
+    if (knownMaintenance === undefined) {
+      const first = await read(session_id).catch(() => null);
+      known.set(session_id, first !== null && isMaintenancePrompt(first));
+    }
+    if (known.get(session_id) !== true) out.push(session_id);
+  }
+  return out;
+}
+
+/**
  * The first session of the list (newest first) that is not maintenance. The
  * header of an unknown id is read once and memoized; a header that cannot be
  * read or carries no prompt counts as real work, and when the whole list is
@@ -75,13 +96,12 @@ export async function pickRealSession(
   read: HeaderReader = readFirstPrompt,
 ): Promise<string | null> {
   for (const { session_id } of candidates) {
-    let maintenance = known.get(session_id);
-    if (maintenance === undefined) {
+    const knownMaintenance = known.get(session_id);
+    if (knownMaintenance === undefined) {
       const first = await read(session_id).catch(() => null);
-      maintenance = first !== null && isMaintenancePrompt(first);
-      known.set(session_id, maintenance);
+      known.set(session_id, first !== null && isMaintenancePrompt(first));
     }
-    if (!maintenance) return session_id;
+    if (known.get(session_id) !== true) return session_id;
   }
   return candidates[0]?.session_id ?? null;
 }

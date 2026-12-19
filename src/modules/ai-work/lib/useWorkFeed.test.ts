@@ -1513,7 +1513,12 @@ describe("WorkFeed with sub-agents", () => {
     )}${toolResult(
       "a2",
       "lançado",
-      { toolUseResult: { agentId: "be0f48925f8d67260", status: "async_launched" } },
+      {
+        toolUseResult: {
+          agentId: "be0f48925f8d67260",
+          status: "async_launched",
+        },
+      },
       6,
     )}`;
     const h = harness(
@@ -1543,7 +1548,9 @@ describe("WorkFeed with sub-agents", () => {
 
   it("a stopped notification ends the launch as interrupted", async () => {
     const h = harness(
-      new Map([[`${SESSION}/main`, { data: `${parent}${notice("stopped", 7)}` }]]),
+      new Map([
+        [`${SESSION}/main`, { data: `${parent}${notice("stopped", 7)}` }],
+      ]),
     );
     h.feed.start(SESSION);
     await h.feed.tick();

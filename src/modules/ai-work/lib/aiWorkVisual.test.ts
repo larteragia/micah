@@ -874,18 +874,21 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain("formatClock(");
     expect(area).toContain("data-ai-work-tz={SAO_PAULO_TZ}");
     expect(area).toContain("data-ai-work-clock");
-    expect(area).toContain("Horário de Brasília");
+    // The owner removed the live pill, the loose timezone label and the
+    // running-Claude origin: none of the three texts may come back.
+    expect(area).not.toContain("Horário de Brasília");
+    expect(area).not.toContain("ao vivo");
+    expect(area).not.toContain("do Claude rodando no painel");
+    expect(area).toContain("Precisa de você");
+    expect(area).toContain("data-ai-work-last-action");
+    expect(area).toContain("Sessão trocada para");
     expect(area).toContain("data-ai-work-status={item.status}");
     expect(area).toContain("data-ai-work-stage-status={stage.status}");
     expect(area).toContain("data-ai-work-stale=");
     expect(area).toContain("interrompido");
     expect(area).toContain("sem atividade há");
     expect(area).toContain("Nada em andamento");
-    expect(area).toContain("data-ai-work-live={live}");
-    expect(area).toContain('live={live ? "1" : "0"}');
     expect(area).toContain('zone="now"');
     expect(area).toContain('zone="done"');
-    // The pill of the last action still begins with its words, clock inside.
-    expect(area).toMatch(/última ação <span data-ai-work-clock>/);
   });
 });

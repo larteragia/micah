@@ -672,12 +672,7 @@ describe("invariante descendente: topo e o mais novo, base o mais antigo", () =>
     // rows stay on their card instead of the zone.
     expect(zones.now).toEqual([]);
     const tops = zones.done;
-    expect(ids(tops)).toEqual([
-      `[${AGENT}]`,
-      "main:2",
-      "main:1",
-      "main:0",
-    ]);
+    expect(ids(tops)).toEqual([`[${AGENT}]`, "main:2", "main:1", "main:0"]);
     // Top to bottom is newest to oldest, by the stamp each line carries.
     const stamps = tops.map(tsOf);
     expect(stamps).toEqual([T(5), T(3), T(2), T(1)]);
@@ -689,9 +684,9 @@ describe("invariante descendente: topo e o mais novo, base o mais antigo", () =>
     // The card's own rows stay in arrival order under their card: grouped,
     // as the owner asked, whatever the zones read like.
     const card = tops.find((t) => t.kind === "stage");
-    expect(card?.kind === "stage" ? card.stage.items.map((i) => i.ts) : []).toEqual(
-      [T(5), T(6)],
-    );
+    expect(
+      card?.kind === "stage" ? card.stage.items.map((i) => i.ts) : [],
+    ).toEqual([T(5), T(6)]);
   });
 
   it("a new happening lands on top and none of the old ones moves", async () => {

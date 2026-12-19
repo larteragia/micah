@@ -531,7 +531,11 @@ describe("a session another pane's live claude drives never feeds this panel", (
     await flush();
     // The claude died in this pane: it drives nothing, so its panel has no
     // live pick at all - the sibling pane's session is not it.
-    expect(liveB.getSnapshot()).toEqual({ leafId: 9, session: null, why: null });
+    expect(liveB.getSnapshot()).toEqual({
+      leafId: 9,
+      session: null,
+      why: null,
+    });
     expect(pickLive(liveA.getSnapshot(), 9)).toBeNull();
     // The pane whose claude is alive keeps following it over anything.
     expect(pickLive(liveA.getSnapshot(), 7)).toEqual({
@@ -555,7 +559,9 @@ describe("a session another pane's live claude drives never feeds this panel", (
     expect(
       resolveSession(
         anchored,
-        auto.forCwd === null ? null : { session: auto.session, forCwd: auto.forCwd },
+        auto.forCwd === null
+          ? null
+          : { session: auto.session, forCwd: auto.forCwd },
         "/repo",
       ),
     ).toEqual(anchored);
