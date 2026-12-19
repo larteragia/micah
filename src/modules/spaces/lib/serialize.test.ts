@@ -333,3 +333,48 @@ describe("pickRestoredActiveTab", () => {
     expect(pickRestoredActiveTab(tabs, "other", 0)).toBeUndefined();
   });
 });
+
+describe("aba identity (tmux da aba sobrevive ao app)", () => {
+  const KEY = "3f8a1c2e-9b4d-4f6a-8e2c-1a5d7b9c0e42";
+
+  it("round-trips a valid key through save and hydrate", () => {
+    const tabs = hydrateTabs(
+      [{ kind: "terminal", tree: { kind: "leaf", aba: KEY, cwd: "/a" } }],
+      "s1",
+      counter(),
+    );
+    const node = (tabs[0] as { paneTree: { aba?: string } }).paneTree;
+    expect(node.aba).toBe(KEY);
+    const written = JSON.parse(
+      JSON.stringify(serializeTabs(tabs as never)),
+    ) as Array<{ tree: { aba?: string } }>;
+    expect(written[0].tree.aba).toBe(KEY);
+  });
+
+  it("poisoned keys never reach the tree: they are replaced by fresh uuids", () => {
+    const tabs = hydrateTabs(
+      [
+        {
+          kind: "terminal",
+          tree: { kind: "leaf", aba: "../../etc; tmux send-keys", cwd: "/a" },
+        },
+      ],
+      "s1",
+      counter(),
+    );
+    const node = (tabs[0] as { paneTree: { aba?: string } }).paneTree;
+    expect(node.aba).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(node.aba).not.toContain(";");
+  });
+
+  it("leaves from older builds get a key on hydrate (tmux from then on)", () => {
+    const tabs = hydrateTabs(
+      [{ kind: "terminal", tree: { kind: "leaf", cwd: "/a" } }],
+      "s1",
+      counter(),
+    );
+    const node = (tabs[0] as { paneTree: { aba?: string } }).paneTree;
+    expect(typeof node.aba).toBe("string");
+    expect(node.aba).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});

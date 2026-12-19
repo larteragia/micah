@@ -23,6 +23,7 @@ export async function openPty(
   blocks?: boolean,
   shell?: string,
   paneId?: number,
+  aba?: string | null,
 ): Promise<PtySession> {
   // Raw bytes — no base64/JSON round-trip; messages arrive as ArrayBuffer.
   const onData = new Channel<ArrayBuffer>();
@@ -51,6 +52,7 @@ export async function openPty(
     blocks: blocks ?? false,
     shell: shell ?? null,
     paneId: paneId ?? null,
+    aba: aba ?? null,
     onData,
     onExit,
   });

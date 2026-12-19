@@ -56,15 +56,19 @@ pub fn build_command(
     blocks: bool,
     shell: Option<String>,
     control: Option<ShellControlEnv>,
+    aba_key: Option<String>,
 ) -> Result<CommandBuilder, String> {
     let shell = sanitize_shell_override(shell);
     #[cfg(unix)]
     {
         let _ = workspace;
-        unix::build(cwd, blocks, shell, control)
+        unix::build(cwd, blocks, shell, control, aba_key)
     }
     #[cfg(windows)]
     {
+        // Windows has no tmux; the aba key is dropped and the pane keeps the
+        // plain ConPTY shell (the pre-tmux behaviour, unchanged).
+        let _ = (aba_key, &shell);
         windows::build(cwd, workspace, blocks, shell, control)
     }
 }
@@ -257,6 +261,8 @@ mod unix {
         Other,
     }
 
+    use crate::modules::pty::aba;
+
     impl Shell {
         pub fn classify(path: &str) -> Shell {
             match path.rsplit('/').next().unwrap_or("") {
@@ -342,15 +348,70 @@ mod unix {
         blocks: bool,
         shell_override: Option<String>,
         control: Option<super::ShellControlEnv>,
+        aba_key: Option<String>,
     ) -> Result<CommandBuilder, String> {
         let (shell, shell_path) = Shell::resolve(shell_override);
         let mut cmd = CommandBuilder::new(&shell_path);
-        super::apply_common(&mut cmd, cwd, blocks, control.as_ref());
-        apply_shell_init(&mut cmd, &shell, &shell_path);
+        super::apply_common(&mut cmd, cwd.clone(), blocks, control.as_ref());
+        let args = apply_shell_init(&mut cmd, &shell, &shell_path);
+        for a in &args {
+            cmd.arg(a);
+        }
+        // The aba layer: the same shell (program, args and env) becomes the
+        // tmux session's command and the pane's PTY runs only the tmux
+        // client, so closing the app detaches instead of killing the work.
+        // Any failure here falls back to the plain shell, never breaks spawn.
+        if let Some(key) = aba_key {
+            if !aba::valid_key(&key) {
+                log::warn!("aba key rejected, spawning plain shell");
+                return Ok(cmd);
+            }
+            if !aba::enabled() {
+                log::info!("aba layer unavailable (MICAH_NO_TMUX or no tmux), spawning plain shell");
+                return Ok(cmd);
+            }
+            match aba::client_command(&key, cwd.as_deref(), &shell_path, &args) {
+                Ok((program, client_args)) => {
+                    let mut tmux_cmd = CommandBuilder::new(&program);
+                    // Identity/session markers of whoever launched the app
+                    // must not reach the pane's shell through the tmux
+                    // server either; the extras below re-add what the pane
+                    // really needs (TERM, integration, control env).
+                    super::scrub_inherited_agent_session(&mut tmux_cmd);
+                    // The app is often launched FROM INSIDE a tmux pane (AI
+                    // sessions restart it to install/fix). A client that
+                    // sees $TMUX goes nested-mode and never starts the aba
+                    // server ("error connecting"), so the aba client always
+                    // believes it is at the top level.
+                    for marker in ["TMUX", "TMUX_PANE", "TMUX_SOCKET"] {
+                        tmux_cmd.env_remove(marker);
+                    }
+                    for (k, v) in cmd.iter_extra_env_as_str() {
+                        tmux_cmd.env(k, v);
+                    }
+                    for a in &client_args {
+                        tmux_cmd.arg(a);
+                    }
+                    log::info!("pty spawning tmux aba session {}", aba::session_name(&key));
+                    return Ok(tmux_cmd);
+                }
+                Err(e) => {
+                    log::warn!("aba layer setup failed ({e}), spawning plain shell");
+                }
+            }
+        }
         Ok(cmd)
     }
 
-    fn apply_shell_init(cmd: &mut CommandBuilder, shell: &Shell, shell_path: &str) {
+    /// Shell args AND the env the shell integration needs, applied to `cmd`
+    /// and returned so the aba layer can rebuild the same spawn as a tmux
+    /// session command.
+    fn apply_shell_init(
+        cmd: &mut CommandBuilder,
+        shell: &Shell,
+        shell_path: &str,
+    ) -> Vec<String> {
+        let mut args: Vec<String> = Vec::new();
         match shell {
             Shell::Zsh => {
                 match prepare_zdotdir() {
@@ -369,13 +430,13 @@ mod unix {
                 }
                 // Login shell so /etc/zprofile runs path_helper on macOS — without
                 // this, GUI-launched apps get a minimal PATH missing Homebrew.
-                cmd.arg("-l");
+                args.push("-l".into());
             }
             Shell::Bash => {
                 match prepare_bash_rcfile() {
                     Ok(rc) => {
-                        cmd.arg("--rcfile");
-                        cmd.arg(rc);
+                        args.push("--rcfile".into());
+                        args.push(rc.to_string_lossy().into_owned());
                     }
                     Err(e) => {
                         log::warn!("bash shell integration disabled: {e}");
@@ -383,7 +444,7 @@ mod unix {
                 }
                 // bash ignores --rcfile under -l, so we use -i and source
                 // /etc/profile from inside our rcfile to emulate login init.
-                cmd.arg("-i");
+                args.push("-i".into());
             }
             Shell::Fish => {
                 if let Err(e) = prepare_fish_conf_d() {
@@ -391,12 +452,12 @@ mod unix {
                 }
                 // fish 4.0+ writes its own OSC 133 A/B; ours would double it.
                 cmd.env("fish_features", "no-mark-prompt");
-                cmd.arg("-i");
+                args.push("-i".into());
                 // Re-assert our prompt after config.fish (-C runs last), so a
                 // framework prompt (starship etc.) loaded there can't override
                 // the markers and break cwd tracking.
-                cmd.arg("-C");
-                cmd.arg(super::FISH_REINSTALL_PROMPT);
+                args.push("-C".into());
+                args.push(super::FISH_REINSTALL_PROMPT.into());
             }
             Shell::Other => {
                 log::info!(
@@ -405,6 +466,7 @@ mod unix {
                 );
             }
         }
+        args
     }
 
     fn integration_root() -> Result<PathBuf, String> {
@@ -498,20 +560,28 @@ mod unix {
         #[test]
         fn builds_unix_fish_launch_with_post_config_rewrap() {
             let mut cmd = CommandBuilder::new("/usr/bin/fish");
-            apply_shell_init(&mut cmd, &Shell::Fish, "/usr/bin/fish");
+            let args = apply_shell_init(&mut cmd, &Shell::Fish, "/usr/bin/fish");
+            // The args come back as strings (the aba layer rebuilds them as a
+            // tmux session command) and land on the command in build().
+            assert_eq!(
+                args,
+                vec![
+                    "-i".to_string(),
+                    "-C".to_string(),
+                    super::super::FISH_REINSTALL_PROMPT.to_string(),
+                ]
+            );
             let argv: Vec<_> = cmd
                 .get_argv()
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
+            // get_argv()[0] is the program itself; apply_shell_init no longer
+            // pushes anything beyond it.
             assert_eq!(
                 argv,
-                vec![
-                    "/usr/bin/fish".to_string(),
-                    "-i".to_string(),
-                    "-C".to_string(),
-                    super::super::FISH_REINSTALL_PROMPT.to_string(),
-                ]
+                vec!["/usr/bin/fish".to_string()],
+                "apply_shell_init no longer pushes argv"
             );
         }
     }

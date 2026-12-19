@@ -24,5 +24,6 @@ export {
   type TabPatch,
 } from "./lib/useTabs";
 export { useClaudeResumeInjection } from "./lib/useClaudeResumeInjection";
+export { useAbaSync } from "./lib/useAbaSync";
 export { useWorkspaceCwd } from "./lib/useWorkspaceCwd";
 export { useWindowTitle } from "./lib/useWindowTitle";

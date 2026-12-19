@@ -14,6 +14,9 @@ import {
   removeLeaf,
   type SplitDir,
   setLeafCwd as setLeafCwdInTree,
+  ensureAllLeafAbas,
+  newLeafKey,
+  setLeafAba as setLeafAbaInTree,
   setLeafResume as setLeafResumeInTree,
   siblingLeafOf,
   splitLeaf,
@@ -462,7 +465,7 @@ function coldTerminalTab(
     cold: true,
     title: cwd ? basename(cwd) : "shell",
     cwd,
-    paneTree: { kind: "leaf", id: leafId, cwd },
+    paneTree: { kind: "leaf", id: leafId, aba: newLeafKey(), cwd },
     activeLeafId: leafId,
   };
 }
@@ -510,7 +513,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         cold: true,
         title: initial?.title ?? "shell",
         cwd: initial?.cwd,
-        paneTree: { kind: "leaf", id: leafId, cwd: initial?.cwd },
+        paneTree: { kind: "leaf", id: leafId, aba: newLeafKey(), cwd: initial?.cwd },
         activeLeafId: leafId,
       },
     ];
@@ -579,7 +582,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         cold: true,
         title: cwd ? basename(cwd) : "shell",
         cwd,
-        paneTree: { kind: "leaf", id: leafId, cwd },
+        paneTree: { kind: "leaf", id: leafId, aba: newLeafKey(), cwd },
         activeLeafId: leafId,
       },
     ]);
@@ -675,7 +678,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         spaceId: activeSpaceIdRef.current,
         title: "shell",
         cwd,
-        paneTree: { kind: "leaf", id: leafId, cwd },
+        paneTree: { kind: "leaf", id: leafId, aba: newLeafKey(), cwd },
         activeLeafId: leafId,
       },
     ]);
@@ -694,7 +697,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         spaceId: activeSpaceIdRef.current,
         title: "blocks",
         cwd,
-        paneTree: { kind: "leaf", id: leafId, cwd },
+        paneTree: { kind: "leaf", id: leafId, aba: newLeafKey(), cwd },
         activeLeafId: leafId,
         blocks: true,
       },
@@ -713,11 +716,13 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   const newAgentGroupTab = useCallback(
     (cwd: string | undefined, title: string, instances: AgentInstanceCount) => {
       const tabId = nextIdRef.current++;
-      const { paneTree, leafIds: agentLeafIds } = createAgentPanePlan(
+      const plan = createAgentPanePlan(
         instances,
         () => nextIdRef.current++,
         cwd,
       );
+      const paneTree = ensureAllLeafAbas(plan.paneTree);
+      const agentLeafIds = plan.leafIds;
       setTabs((t) => [
         ...t,
         {
@@ -1222,6 +1227,22 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [],
   );
 
+  /** Give a keyless leaf its tmux identity, persisted with the tree (lazy
+   * path for leaves that reached the session layer without one). */
+  const setLeafAba = useCallback((leafId: number, aba: string) => {
+    setTabs((curr) => {
+      let changed = false;
+      const next = curr.map((t) => {
+        if (t.kind !== "terminal" || !hasLeaf(t.paneTree, leafId)) return t;
+        const paneTree = setLeafAbaInTree(t.paneTree, leafId, aba);
+        if (paneTree === t.paneTree) return t;
+        changed = true;
+        return { ...t, paneTree };
+      });
+      return changed ? next : curr;
+    });
+  }, []);
+
   const focusPane = useCallback((tabId: number, leafId: number) => {
     setTabs((curr) =>
       curr.map((t) => {
@@ -1279,13 +1300,15 @@ export function useTabs(initial?: Partial<TerminalTab>) {
           const splitId = nextIdRef.current++;
           const leafId = nextIdRef.current++;
           newLeafId = leafId;
-          const paneTree = splitLeaf(
-            t.paneTree,
-            t.activeLeafId,
-            splitId,
-            leafId,
-            dir,
-            t.cwd,
+          const paneTree = ensureAllLeafAbas(
+            splitLeaf(
+              t.paneTree,
+              t.activeLeafId,
+              splitId,
+              leafId,
+              dir,
+              t.cwd,
+            ),
           );
           return { ...t, paneTree, activeLeafId: leafId };
         }),
@@ -1373,7 +1396,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
           spaceId: activeSpaceIdRef.current,
           title: "shell",
           cwd,
-          paneTree: { kind: "leaf", id: leafId, cwd },
+          paneTree: { kind: "leaf", id: leafId, aba: newLeafKey(), cwd },
           activeLeafId: leafId,
         },
       ];
@@ -1422,6 +1445,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     selectByIndex,
     setLeafCwd,
     setLeafResume,
+    setLeafAba,
     focusPane,
     focusNextPaneInTab,
     swapActivePaneInDirection,
