@@ -56,7 +56,7 @@ describe("splitZones: which zone", () => {
     const c = row({ status: "error" });
     const z = splitZones([a, b, c]);
     expect(ids(z.now)).toEqual([b.id]);
-    expect(ids(z.done)).toEqual([a.id, c.id]);
+    expect(ids(z.done)).toEqual([c.id, a.id]);
   });
 
   it("prompt and say always go below, whatever their status", () => {
@@ -65,7 +65,7 @@ describe("splitZones: which zone", () => {
     const said = row({ kind: "say", status: "running" });
     const z = splitZones([ask, said]);
     expect(z.now).toEqual([]);
-    expect(ids(z.done)).toEqual([ask.id, said.id]);
+    expect(ids(z.done)).toEqual([said.id, ask.id]);
   });
 
   it("sub-agent rows are not top-level: they stay on their card", () => {
@@ -85,7 +85,7 @@ describe("splitZones: which zone", () => {
     const failed = row({ status: "error" });
     const z = splitZones([stopped, quiet, waiting, failed]);
     expect(ids(z.now)).toEqual([waiting.id]);
-    expect(ids(z.done)).toEqual([stopped.id, quiet.id, failed.id]);
+    expect(ids(z.done)).toEqual([failed.id, quiet.id, stopped.id]);
     expect(ids(splitZones([stopped, quiet]).now)).toEqual([]);
   });
 
@@ -100,15 +100,15 @@ describe("splitZones: which zone", () => {
 });
 
 describe("splitZones: order", () => {
-  it("oldest on top in both zones, newest at the bottom", () => {
+  it("newest on top in both zones, oldest at the bottom", () => {
     reset();
     const a = row({ ts: T(1), status: "done" });
     const b = row({ ts: T(2), status: "running" });
     const c = row({ ts: T(3), status: "running" });
     const d = row({ ts: T(4), status: "done" });
     const z = splitZones([a, b, c, d]);
-    expect(ids(z.now)).toEqual([b.id, c.id]);
-    expect(ids(z.done)).toEqual([a.id, d.id]);
+    expect(ids(z.now)).toEqual([c.id, b.id]);
+    expect(ids(z.done)).toEqual([d.id, a.id]);
   });
 
   it("sorts by time whatever order the feed hands the rows in", () => {
@@ -118,7 +118,7 @@ describe("splitZones: order", () => {
     const c = row({ ts: T(3) });
     const z = splitZones([c, a, b]);
     expect(ids(z.now)).toEqual([b.id]);
-    expect(ids(z.done)).toEqual([a.id, c.id]);
+    expect(ids(z.done)).toEqual([c.id, a.id]);
   });
 
   it("two rows with the same timestamp do not swap places", () => {
@@ -137,9 +137,9 @@ describe("splitZones: order", () => {
     const later = row({ ts: "2026-12-08T12:00:00+02:00", status: "running" });
     const sooner = row({ ts: "2026-12-08T11:00:00Z", status: "running" });
     // As text "12:00..." sorts after "11:00...", but it is 10:00Z: earlier,
-    // and so it reads first, on top.
+    // and so it reads last, at the bottom.
     const z = splitZones([later, sooner]);
-    expect(ids(z.now)).toEqual([later.id, sooner.id]);
+    expect(ids(z.now)).toEqual([sooner.id, later.id]);
     expect(epochOf(later.ts)).toBeLessThan(epochOf(sooner.ts) ?? 0);
   });
 
@@ -150,18 +150,18 @@ describe("splitZones: order", () => {
     const bad = row({ ts: "ontem", status: "running" });
     const b = row({ ts: T(9) });
     const z = splitZones([a, noTs, bad, b]);
-    // noTs and bad take the epoch of a: in "now" they come after nothing
-    // older and before nothing newer, in arrival order among themselves.
+    // noTs and bad take the epoch of a: in "now" they come in arrival order
+    // among themselves, and the timed row of the zone sorts above them.
     expect(ids(z.now)).toEqual([noTs.id, bad.id]);
-    expect(ids(z.done)).toEqual([a.id, b.id]);
+    expect(ids(z.done)).toEqual([b.id, a.id]);
 
     reset();
     const first = row({ ts: undefined });
     const second = row({ ts: T(2) });
-    // With nothing before it to lend a time, it counts as the oldest: top.
+    // With nothing before it to lend a time, it counts as the oldest: bottom.
     expect(ids(splitZones([first, second]).done)).toEqual([
-      first.id,
       second.id,
+      first.id,
     ]);
     expect(ids(splitZones([first, second]).now)).toEqual([]);
   });
@@ -173,10 +173,10 @@ describe("splitZones: order", () => {
     const c = row({ ts: T(3) });
     const before = splitZones([a, b, c]);
     expect(ids(before.now)).toEqual([b.id]);
-    expect(ids(before.done)).toEqual([a.id, c.id]);
+    expect(ids(before.done)).toEqual([c.id, a.id]);
     const after = splitZones([a, { ...b, status: "done" }, c]);
     expect(after.now).toEqual([]);
-    expect(ids(after.done)).toEqual([a.id, b.id, c.id]);
+    expect(ids(after.done)).toEqual([c.id, b.id, a.id]);
   });
 
   it("is stable: the same input gives the same zones and is left alone", () => {
@@ -221,7 +221,7 @@ describe("splitZones: agent cards", () => {
     });
     const z = splitZones([a], [finished, running]);
     expect(ids(z.now)).toEqual([`[${running.agent}]`]);
-    expect(ids(z.done)).toEqual([a.id, `[${finished.agent}]`]);
+    expect(ids(z.done)).toEqual([`[${finished.agent}]`, a.id]);
   });
 
   it("an interrupted card and a stale card go below, with the row of their delegation", () => {
@@ -265,8 +265,8 @@ describe("splitZones: agent cards", () => {
     // The cards stand for their rows in the zone below: none of it is "now".
     expect(z.now).toEqual([]);
     expect(ids(z.done)).toEqual([
-      "[agent-1111111111111111]",
       "[agent-2222222222222222]",
+      "[agent-1111111111111111]",
     ]);
   });
 
@@ -279,7 +279,7 @@ describe("splitZones: agent cards", () => {
       items: [row({ ts: T(3), agent: "agent-0000000000000001" })],
     });
     const z = splitZones([a, b], [card]);
-    expect(ids(z.done)).toEqual([a.id, `[${card.agent}]`, b.id]);
+    expect(ids(z.done)).toEqual([b.id, `[${card.agent}]`, a.id]);
   });
 
   it("an asynchronous delegation: the card on top stands for its row", () => {
@@ -336,8 +336,8 @@ describe("splitZones: agent cards", () => {
       items: [row({ ts: T(3), agent: "agent-0c0c0c0c0c0c0c0c" })],
     });
     expect(ids(splitZones([running], [untied]).now)).toEqual([
-      running.id,
       `[${untied.agent}]`,
+      running.id,
     ]);
     // A card tied to another call.
     const other = row({ ts: T(1), tool: "Agent", status: "running" });
@@ -348,7 +348,7 @@ describe("splitZones: agent cards", () => {
       items: [row({ ts: T(3), agent: "agent-0d0d0d0d0d0d0d0d" })],
     });
     const z = splitZones([other, running], [tiedElsewhere]);
-    expect(ids(z.now)).toEqual([running.id, `[${tiedElsewhere.agent}]`]);
+    expect(ids(z.now)).toEqual([`[${tiedElsewhere.agent}]`, running.id]);
   });
 
   it("a tied card and its row can only be in the same zone: the card has the row's status", () => {
@@ -383,8 +383,8 @@ describe("splitZones: agent cards", () => {
     const z = splitZones([running, done, failed], cards);
     expect(ids(z.now)).toEqual(["[agent-a1b2c3d4e5f60718]"]);
     expect(ids(z.done)).toEqual([
-      "[agent-9f8e7d6c5b4a3210]",
       "[agent-000000000000000a]",
+      "[agent-9f8e7d6c5b4a3210]",
     ]);
     // So a row is never hidden by a card of another zone; were the feed ever
     // to hand that in, the row would stay rather than vanish.
@@ -502,36 +502,36 @@ describe("clipDone", () => {
 
   it("keeps the newest lines and counts the ones left out", () => {
     reset();
-    // Oldest first, as the zone hands it over: r0 on top, r599 at the bottom.
+    // Newest first, as the zone hands it over: r0 on top, r599 at the bottom.
     const done = rows(600);
     const clip = clipDone(done, 500);
     expect(clip.visible.length).toBe(500);
-    expect(ids(clip.visible)[0]).toBe("r100");
-    expect(ids(clip.visible)[499]).toBe("r599");
+    expect(ids(clip.visible)[0]).toBe("r0");
+    expect(ids(clip.visible)[499]).toBe("r499");
     expect(clip.hidden).toBe(100);
   });
 
-  it("a card counts by its rows: the newest card stays, the oldest rows go", () => {
+  it("a card counts by its rows: the oldest card over the line goes whole", () => {
     reset();
     const done = [...rows(490), card("agent-big", 40)];
     const clip = clipDone(done, 500);
-    expect(clip.visible.length).toBe(461);
-    expect(ids(clip.visible)[0]).toBe("r30");
-    expect(ids(clip.visible)[clip.visible.length - 1]).toBe("[agent-big]");
-    expect(clip.hidden).toBe(30);
+    expect(clip.visible.length).toBe(490);
+    expect(ids(clip.visible)[0]).toBe("r0");
+    expect(ids(clip.visible)[clip.visible.length - 1]).toBe("r489");
+    expect(clip.hidden).toBe(40);
   });
 
-  it("an old card is cut whole, counting its rows", () => {
+  it("an old card below the line is left out whole, counting its rows", () => {
     reset();
     const done = [...rows(600), card("agent-old", 40)];
     const clip = clipDone(done, 500);
-    expect(clip.visible.length).toBe(461);
-    expect(ids(clip.visible)[0]).toBe("r140");
-    expect(ids(clip.visible)[clip.visible.length - 1]).toBe("[agent-old]");
+    expect(clip.visible.length).toBe(500);
+    expect(ids(clip.visible)[0]).toBe("r0");
+    expect(ids(clip.visible)[clip.visible.length - 1]).toBe("r499");
     expect(clip.hidden).toBe(140);
   });
 
-  it("the last thing stays even when it alone is over the limit", () => {
+  it("the first thing stays even when it alone is over the limit", () => {
     reset();
     const done = [card("agent-huge", 900)];
     const clip = clipDone(done, 500);
@@ -660,8 +660,8 @@ async function feedZones(files: Map<string, string>, listed: SubagentInfo[]) {
   return { feed, snap, zones };
 }
 
-describe("invariante cronologico: topo e o mais antigo, base o mais novo", () => {
-  it("reads the done zone from the oldest happening on top to the newest at the bottom", async () => {
+describe("invariante descendente: topo e o mais novo, base o mais antigo", () => {
+  it("reads the done zone from the newest happening on top to the oldest at the bottom", async () => {
     const agent = agentLines();
     const files = new Map<string, string>([
       [`${SESSION}/main`, sessionLines()],
@@ -673,27 +673,28 @@ describe("invariante cronologico: topo e o mais antigo, base o mais novo", () =>
     expect(zones.now).toEqual([]);
     const tops = zones.done;
     expect(ids(tops)).toEqual([
-      "main:0",
-      "main:1",
-      "main:2",
       `[${AGENT}]`,
+      "main:2",
+      "main:1",
+      "main:0",
     ]);
-    // Top to bottom is oldest to newest, by the stamp each line carries.
+    // Top to bottom is newest to oldest, by the stamp each line carries.
     const stamps = tops.map(tsOf);
-    expect(stamps).toEqual([T(1), T(2), T(3), T(5)]);
+    expect(stamps).toEqual([T(5), T(3), T(2), T(1)]);
     for (let i = 1; i < stamps.length; i++)
       expect(
-        (epochOf(stamps[i]) ?? 0) >= (epochOf(stamps[i - 1]) ?? 0),
-        `${stamps[i]} must not sit above ${stamps[i - 1]}`,
+        (epochOf(stamps[i]) ?? 0) <= (epochOf(stamps[i - 1]) ?? 0),
+        `${stamps[i]} must not sit below ${stamps[i - 1]}`,
       ).toBe(true);
-    // The card's own rows read the same way, and run to the newest of all.
+    // The card's own rows stay in arrival order under their card: grouped,
+    // as the owner asked, whatever the zones read like.
     const card = tops.find((t) => t.kind === "stage");
     expect(card?.kind === "stage" ? card.stage.items.map((i) => i.ts) : []).toEqual(
       [T(5), T(6)],
     );
   });
 
-  it("a new happening lands at the bottom and none of the old ones moves", async () => {
+  it("a new happening lands on top and none of the old ones moves", async () => {
     const agent = agentLines();
     const files = new Map<string, string>([
       [`${SESSION}/main`, sessionLines()],
@@ -702,8 +703,8 @@ describe("invariante cronologico: topo e o mais antigo, base o mais novo", () =>
     const { feed, zones } = await feedZones(files, [agentInfo(agent.length)]);
     const before = zones.done.map(topKey);
     expect(before.length).toBe(4);
-    // A fourth happening arrives: the snapshot t+1 keeps every old top in its
-    // place and puts the new one last.
+    // A fourth happening arrives: the snapshot t+1 puts the new one first and
+    // keeps every old top in its place, below it.
     files.set(`${SESSION}/main`, sessionLines() + sayLine("fechado", 9));
     await feed.tick();
     const snap = feed.getSnapshot();
@@ -712,31 +713,29 @@ describe("invariante cronologico: topo e o mais antigo, base o mais novo", () =>
       snap.stages,
     );
     const after = zonesAfter.done.map(topKey);
-    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after.slice(1)).toEqual(before);
     expect(after.length).toBe(before.length + 1);
-    expect(tsOf(zonesAfter.done[zonesAfter.done.length - 1])).toBe(T(9));
+    expect(tsOf(zonesAfter.done[0])).toBe(T(9));
     // The zones' identity is preserved across the two snapshots.
     expect(zonesAfter.now).toEqual(zones.now);
   });
 
-  it("clipDone keeps the newest lines at the bottom and hides the oldest from the top", async () => {
+  it("clipDone keeps the newest lines at the top and hides the oldest at the bottom", async () => {
     const agent = agentLines();
     const files = new Map<string, string>([
       [`${SESSION}/main`, sessionLines()],
       [`${SESSION}/${AGENT}`, agent],
     ]);
     const { zones } = await feedZones(files, [agentInfo(agent.length)]);
-    // 5 lines in the zone: three rows and the card's 2. A limit of 3 keeps
-    // the last 3 lines, so the newest happenings stay and the oldest go.
+    // 5 lines in the zone: the card's 2 and three rows. A limit of 3 keeps
+    // the first 3 lines, so the newest happenings stay and the oldest go.
     const clip = clipDone(zones.done, 3);
     expect(clip.visible.map(topKey)).toEqual(
-      [zones.done[2], zones.done[3]].map(topKey),
+      [zones.done[0], zones.done[1]].map(topKey),
     );
     expect(clip.hidden).toBe(2);
-    // The newest thing of the zone is still on screen, at the bottom.
-    expect(topKey(clip.visible[clip.visible.length - 1])).toBe(
-      topKey(zones.done[zones.done.length - 1]),
-    );
+    // The newest thing of the zone is still on screen, at the top.
+    expect(topKey(clip.visible[0])).toBe(topKey(zones.done[0]));
     expect(clipDone(zones.done, 500)).toEqual({
       visible: zones.done,
       hidden: 0,

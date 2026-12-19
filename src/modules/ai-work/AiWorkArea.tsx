@@ -2,12 +2,13 @@
  * AI at Work: the mirror of what the model of the OPEN TAB is doing, as a
  * list of clickable titles, in two zones: what is being done right now on
  * top, and below everything that already happened, both reading top to
- * bottom in the order it happened, each new thing landing at the bottom
- * with the scroll following it. Every prompt, every tool call and every
- * file change of the tab's session, in real time, including what its
- * sub-agents do in the background. Data is the session transcript on this
- * machine, read by offset while the panel is open (lib/useWorkFeed.ts);
- * nothing crosses the network and nothing is read when the panel is closed.
+ * bottom from the newest to the oldest (the order the owner fixed), each
+ * new thing landing on top with the scroll following it. Every prompt,
+ * every tool call and every file change of the tab's session, in real
+ * time, including what its sub-agents do in the background. Data is the
+ * session transcript on this machine, read by offset while the panel is
+ * open (lib/useWorkFeed.ts); nothing crosses the network and nothing is
+ * read when the panel is closed.
  *
  * Surfaces are opaque and every color is a theme token or a role of
  * lib/palette.ts: section cards on a recessed panel, so each zone tells from
@@ -712,57 +713,52 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
         : clipDone(zones.done, RENDER_LIMIT),
     [zones.done, showAll],
   );
-  // The last thing done is the one at the bottom: it is what a new happening
+  // The newest thing done is the one on top: it is what a new happening
   // replaces there, and what re-arms the follow of the zone.
-  const lastDoneKey = zones.done.length
-    ? topKey(zones.done[zones.done.length - 1])
-    : "";
+  const lastDoneKey = zones.done.length ? topKey(zones.done[0]) : "";
 
-  // "Feito" follows its end while the person has not scrolled up to read.
-  // The newest thing lands at the bottom; whatever makes the list grow (rows
-  // arriving, a card growing, a detail opening) keeps that end in view until
-  // the person scrolls away.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new last thing done, or a new session, re-arms the observer and goes to the end at once
+  // "Feito" follows its start while the person has not scrolled down to read.
+  // The newest thing lands on top; whatever makes the list grow (rows
+  // arriving, a card growing, a detail opening) keeps that start in view
+  // until the person scrolls away.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new last thing done, or a new session, re-arms the observer and goes to the start at once
   useEffect(() => {
     const node = listRef.current;
     const content = listContentRef.current;
     if (!node || !content) return;
-    const toEnd = () => {
-      if (followRef.current) node.scrollTop = node.scrollHeight;
+    const toStart = () => {
+      if (followRef.current) node.scrollTop = 0;
     };
-    toEnd();
-    const observer = new ResizeObserver(toEnd);
+    toStart();
+    const observer = new ResizeObserver(toStart);
     observer.observe(content);
     observer.observe(node);
     return () => observer.disconnect();
   }, [lastDoneKey]);
 
-  // Only the person's scrolling leaves the end: the list's own jump lands there.
+  // Only the person's scrolling leaves the start: the list's own jump lands there.
   const onScroll = useCallback(() => {
     const node = listRef.current;
     if (!node) return;
-    followRef.current =
-      node.scrollHeight - node.scrollTop - node.clientHeight < 24;
+    followRef.current = node.scrollTop < 24;
   }, []);
 
-  const lastNowKey = zones.now.length
-    ? topKey(zones.now[zones.now.length - 1])
-    : "";
+  const lastNowKey = zones.now.length ? topKey(zones.now[0]) : "";
 
   // "Sendo feito agora" reads like the rest of the panel and scrolls like
   // the rest of it (the zone is capped and can overflow): each new happening
-  // or new card lands at the bottom of it, and the follow keeps that end in
-  // view until the person scrolls up.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new last thing running, or a new session, re-arms the observer and goes to the end at once
+  // or new card lands on top of it, and the follow keeps that start in
+  // view until the person scrolls down.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new last thing running, or a new session, re-arms the observer and goes to the start at once
   useEffect(() => {
     const node = nowListRef.current;
     const content = nowContentRef.current;
     if (!node || !content) return;
-    const toEnd = () => {
-      if (nowFollowRef.current) node.scrollTop = node.scrollHeight;
+    const toStart = () => {
+      if (nowFollowRef.current) node.scrollTop = 0;
     };
-    toEnd();
-    const observer = new ResizeObserver(toEnd);
+    toStart();
+    const observer = new ResizeObserver(toStart);
     observer.observe(content);
     observer.observe(node);
     return () => observer.disconnect();
@@ -771,8 +767,7 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   const onNowScroll = useCallback(() => {
     const node = nowListRef.current;
     if (!node) return;
-    nowFollowRef.current =
-      node.scrollHeight - node.scrollTop - node.clientHeight < 24;
+    nowFollowRef.current = node.scrollTop < 24;
   }, []);
 
   const activate = useCallback(
@@ -1110,19 +1105,19 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
                 Nada feito ainda nesta sessão.
               </p>
             ) : null}
+            {done.visible.map(renderTop)}
             {hidden > 0 ? (
               <button
                 type="button"
                 onClick={() => setShowAll(true)}
                 className={cn(
-                  "mb-1 w-full cursor-pointer rounded-md px-2 py-1.5 text-left text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40",
+                  "mt-1 w-full cursor-pointer rounded-md px-2 py-1.5 text-left text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40",
                   palette.meta,
                 )}
               >
                 Mostrar as {hidden} ações anteriores
               </button>
             ) : null}
-            {done.visible.map(renderTop)}
           </div>
         )}
       </Section>
