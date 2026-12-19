@@ -277,10 +277,47 @@ mod linux {
         let (boot_ms, tick_ms) = clock();
         claude_in_tree(&proc_table(), leader, boot_ms, tick_ms, facts)
     }
+
+    /// The interactive Claude of every job in `leaders`, from ONE /proc walk:
+    /// a poll that asks every pane must not re-read the whole table per pane.
+    pub(crate) fn live_claudes(leaders: &[u32]) -> Vec<super::LiveClaude> {
+        let table = proc_table();
+        let (boot_ms, tick_ms) = clock();
+        leaders
+            .iter()
+            .filter_map(|leader| claude_in_tree(&table, *leader, boot_ms, tick_ms, facts))
+            .map(|process| super::LiveClaude {
+                cwd: cwd_of(process.pid),
+                process,
+            })
+            .collect()
+    }
+
+    fn cwd_of(pid: u32) -> Option<String> {
+        std::fs::read_link(Path::new("/proc").join(pid.to_string()).join("cwd"))
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+}
+
+/// A live pane's Claude and where it runs: what the cross-pane exclusion
+/// needs to know which session each pane is driving right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LiveClaude {
+    pub process: ClaudeProcess,
+    /// cwd from `/proc/<pid>/cwd`; None when the read fails.
+    pub cwd: Option<String>,
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::claude_under;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::live_claudes;
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn live_claudes(_leaders: &[u32]) -> Vec<LiveClaude> {
+    Vec::new()
+}
 
 #[cfg(test)]
 mod tests {

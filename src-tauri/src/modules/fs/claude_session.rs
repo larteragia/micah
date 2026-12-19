@@ -9,7 +9,9 @@ use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
+use crate::modules::pty::PtyState;
 use crate::modules::pty::agent_detect::is_uuid;
+use crate::modules::pty::claude_proc::{LiveClaude, live_claudes};
 
 /// Per-poll ceiling; a session mid-burst catches up over a few polls.
 const MAX_CHUNK: u64 = 256 * 1024;
@@ -364,7 +366,7 @@ pub async fn claude_session_subagents(
 // Recent sessions of a repository (auto-connect + manual picker).
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
 pub struct RecentSession {
     pub session_id: String,
     pub mtime_ms: i64,
@@ -626,6 +628,63 @@ fn roots_of(home: &Path, config_dir: Option<&str>) -> Vec<PathBuf> {
     }
 }
 
+/// Newest first. Deterministic tie-break: mtime desc, size desc, id asc.
+fn sort_newest_first(out: &mut [RecentSession]) {
+    out.sort_by(|a, b| {
+        b.mtime_ms
+            .cmp(&a.mtime_ms)
+            .then(b.size_bytes.cmp(&a.size_bytes))
+            .then(a.session_id.cmp(&b.session_id))
+    });
+}
+
+/// How much older than a process' start its first write may still be timed:
+/// the start is known to the second, file times to the millisecond (the same
+/// slack the frontend's live-recent lookup uses).
+const START_SLACK_MS: u64 = 5000;
+
+/// Session ids the live claudes of the app's panes drive right now: the one
+/// named on the command line, else the newest session of their own cwd
+/// written since they started, under their own config dir only. A claude
+/// without a readable cwd claims nothing.
+fn claimed_sessions(home: &Path, live: &[LiveClaude]) -> Vec<String> {
+    let mut out = Vec::new();
+    for claude in live {
+        if let Some(session) = &claude.process.session {
+            out.push(session.clone());
+            continue;
+        }
+        let Some(cwd) = claude.cwd.as_deref() else {
+            continue;
+        };
+        let roots = roots_of(home, claude.process.config_dir.as_deref());
+        let mut recent = collect_repo_sessions(&roots, cwd);
+        sort_newest_first(&mut recent);
+        let since = claude.process.started_ms.saturating_sub(START_SLACK_MS) as i64;
+        if let Some(claim) = recent.iter().find(|s| s.mtime_ms >= since) {
+            out.push(claim.session_id.clone());
+        }
+    }
+    out
+}
+
+/// Candidates a live Claude of another pane is driving stay out: that
+/// conversation belongs to its own pane, not to the asking one. The pane's
+/// own live session never reaches this list (the live pick outranks the
+/// automatic one), so nothing the pane follows itself is dropped here.
+fn without_live_claimed(out: Vec<RecentSession>, claimed: &[String]) -> Vec<RecentSession> {
+    if claimed.is_empty() {
+        return out;
+    }
+    let claimed: std::collections::HashSet<String> = claimed
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let mut out = out;
+    out.retain(|s| !claimed.contains(&s.session_id.to_ascii_lowercase()));
+    out
+}
+
 /// Sessions of one repository (when `cwd` is Some) or the freshest across
 /// every project (when None), newest first. Deterministic tie-break:
 /// mtime desc, size desc, id asc.
@@ -633,12 +692,19 @@ fn roots_of(home: &Path, config_dir: Option<&str>) -> Vec<PathBuf> {
 /// `config_dir` narrows the search to that Claude config dir and
 /// `written_since_ms` keeps only the sessions written at or after that
 /// instant: the Claude of a pane has written none of the others.
+///
+/// `exclude_live` drops the sessions a live Claude of any pane is driving:
+/// the automatic match must never hand a pane the conversation another
+/// pane's Claude is writing (the incident of 19/12: the newest session of
+/// the directory was the live session of a sibling pane).
 #[tauri::command]
 pub async fn claude_sessions_recent(
+    state: tauri::State<'_, PtyState>,
     cwd: Option<String>,
     limit: Option<u32>,
     config_dir: Option<String>,
     written_since_ms: Option<i64>,
+    exclude_live: Option<bool>,
 ) -> Result<Vec<RecentSession>, String> {
     let limit = limit
         .map(|l| (l as usize).clamp(1, HARD_LIMIT))
@@ -661,16 +727,15 @@ pub async fn claude_sessions_recent(
         cwd,
         out.len()
     );
-    out.sort_by(|a, b| {
-        b.mtime_ms
-            .cmp(&a.mtime_ms)
-            .then(b.size_bytes.cmp(&a.size_bytes))
-            .then(a.session_id.cmp(&b.session_id))
-    });
+    sort_newest_first(&mut out);
     // The same id can surface from both roots (copied transcript): keep the
     // first (newest) occurrence of each id, not just adjacent duplicates.
     let mut seen = std::collections::HashSet::new();
     out.retain(|s| seen.insert(s.session_id.clone()));
+    if exclude_live.unwrap_or(false) {
+        let claimed = claimed_sessions(&home, &live_claudes(&state.foreground_job_leaders()));
+        out = without_live_claimed(out, &claimed);
+    }
     if let Some(since) = written_since_ms {
         out.retain(|s| s.mtime_ms >= since);
     }
@@ -681,6 +746,7 @@ pub async fn claude_sessions_recent(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::pty::claude_proc::ClaudeProcess;
     use std::cell::Cell;
     use std::io::Write;
 
@@ -1507,5 +1573,186 @@ mod tests {
         // mtime and size equal: id ascending breaks the tie.
         assert_eq!(out[0].session_id, "11111111-2222-3333-4444-555555555555");
         assert_eq!(out[1].session_id, SESSION);
+    }
+
+    // ------------------------------------------------------------------
+    // The live claude of another pane never feeds this pane's panel
+    // ------------------------------------------------------------------
+
+    fn recent(id: &str, mtime_ms: i64) -> RecentSession {
+        RecentSession {
+            session_id: id.to_string(),
+            mtime_ms,
+            size_bytes: 10,
+        }
+    }
+
+    fn live_pane(pid: u32, session: Option<String>, config: &Path, started_ms: u64, cwd: Option<&Path>) -> LiveClaude {
+        LiveClaude {
+            process: ClaudeProcess {
+                pid,
+                session,
+                config_dir: Some(config.to_string_lossy().into_owned()),
+                started_ms,
+            },
+            cwd: cwd.map(|p| p.to_string_lossy().into_owned()),
+        }
+    }
+
+    #[test]
+    fn a_session_another_panes_live_claude_drives_stays_out_of_the_list() {
+        let alive = recent("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", 2_000);
+        let own = recent(SESSION, 1_000);
+        // The newest candidate is the session a live claude of another pane
+        // is writing: it stays out and the next one stands for the panel.
+        let got = without_live_claimed(
+            vec![alive.clone(), own.clone()],
+            std::slice::from_ref(&alive.session_id),
+        );
+        assert_eq!(got, vec![own.clone()]);
+        // The claim is matched case-insensitively: the harness may hand the
+        // id in any case and the transcript stems keep theirs.
+        let got = without_live_claimed(
+            vec![alive.clone(), own.clone()],
+            &[alive.session_id.to_ascii_uppercase()],
+        );
+        assert_eq!(got, vec![own.clone()]);
+        // No live claude anywhere: the list is untouched.
+        let both = vec![alive, own];
+        assert_eq!(
+            without_live_claimed(both.clone(), &[]),
+            both
+        );
+    }
+
+    #[test]
+    fn claimed_sessions_take_the_named_session_and_the_fresh_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".claude-micah");
+        let started = 1_700_000_000_000u64;
+        // The write of the unnamed claude, fresh enough to be its claim.
+        let fresh = "11111111-2222-3333-4444-555555555555";
+        let fresh_path = write_session(
+            &config.join("projects"),
+            "-tmp-proj",
+            fresh,
+            b"{}\n",
+        );
+        let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(started + 100);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&fresh_path)
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+        let named = "22222222-3333-4444-5555-666666666666";
+        let got = claimed_sessions(
+            tmp.path(),
+            &[
+                live_pane(1, Some(named.to_string()), &config, started, None),
+                // The cwd's munge must match the project dir above: the same
+                // convention the harness uses ("/tmp/proj" -> "-tmp-proj").
+                live_pane(2, None, &config, started, Some(Path::new("/tmp/proj"))),
+            ],
+        );
+        // Named on the command line, else the newest write of its own cwd
+        // since it started, under its own config dir.
+        assert_eq!(
+            got,
+            vec![named.to_string(), fresh.to_string()]
+        );
+    }
+
+    #[test]
+    fn an_older_write_claims_nothing_and_a_claude_without_cwd_neither() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".claude-micah");
+        let started = 1_700_000_000_000u64;
+        let old = "11111111-2222-3333-4444-555555555555";
+        let old_path = write_session(
+            &config.join("projects"),
+            "-tmp-proj",
+            old,
+            b"{}\n",
+        );
+        // Written long before the claude started: not a session of its own.
+        let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(started - 10_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&old_path)
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+        let writer = live_pane(2, None, &config, started, Some(Path::new("/tmp/proj")));
+        assert!(claimed_sessions(tmp.path(), &[writer]).is_empty());
+        // No readable cwd: the claude claims only what its command line
+        // names, and it names nothing.
+        let cwdless = live_pane(3, None, &config, started, None);
+        assert!(claimed_sessions(tmp.path(), &[cwdless]).is_empty());
+    }
+
+    /// Two claudes ALIVE in the real /proc, one per pane: each is found in
+    /// its job tree and claims the session its command line names, and the
+    /// candidate list keeps only what no live claude drives (the incident of
+    /// 19/12: the sibling pane's live session was the directory's newest).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn two_live_claude_processes_claim_their_own_sessions_and_the_list_keeps_the_rest() {
+        use std::os::unix::process::CommandExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".claude-micah");
+        // argv[0] is what the detection reads ("claude"); /bin/sh keeps it
+        // (no exec: replacing itself would hide the command line) and stays
+        // alive waiting on a child sleep, forwarding the test's kill.
+        let fake = tmp.path().join("claude");
+        let s_a = "11111111-2222-3333-4444-555555555555";
+        let s_b = "22222222-3333-4444-5555-666666666666";
+        let spawn_fake = |session: &str| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg0(&fake)
+                .args([
+                    "-c",
+                    "sleep 30 & p=$!; trap 'kill $p' TERM INT; wait $p",
+                    "--resume",
+                    session,
+                ])
+                .env("CLAUDE_CONFIG_DIR", &config);
+            cmd.spawn().unwrap()
+        };
+        let mut child_a = spawn_fake(s_a);
+        let mut child_b = spawn_fake(s_b);
+        // One leader per pane, as in production: each job tree yields the
+        // claude nearest its root. The scan is retried within a deadline,
+        // never spun forever.
+        let mut found = Vec::new();
+        for _ in 0..40 {
+            found = crate::modules::pty::claude_proc::live_claudes(&[child_a.id(), child_b.id()]);
+            if found.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(
+            found.len(),
+            2,
+            "os dois claudes vivos tem de ser achados na arvore: {found:?}"
+        );
+        let claimed = claimed_sessions(tmp.path(), &found);
+        assert!(
+            claimed.contains(&s_a.to_string()) && claimed.contains(&s_b.to_string()),
+            "cada claude vivo reclama a propria sessao: {claimed:?}"
+        );
+        // The directory's newest candidates ARE those live sessions; the
+        // automatic match keeps only what none of them drives.
+        let own = recent(SESSION, 1);
+        let got = without_live_claimed(
+            vec![recent(s_a, 3), recent(s_b, 2), own.clone()],
+            &claimed,
+        );
+        assert_eq!(got, vec![own]);
+        for child in [&mut child_a, &mut child_b] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }

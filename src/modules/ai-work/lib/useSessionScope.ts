@@ -100,6 +100,10 @@ export async function recentSessionOf(cwd: string): Promise<string | null> {
   const res = await invoke<RecentSession[]>("claude_sessions_recent", {
     cwd,
     limit: LOOKUP_LIMIT,
+    // A session another pane's live Claude is writing never feeds the
+    // automatic match: the directory's newest file can be another tab's
+    // conversation (incident of 19/12), and the host drops it.
+    excludeLive: true,
   });
   return pickRealSession(res);
 }
