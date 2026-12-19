@@ -1,6 +1,6 @@
 [package]
 name = "micah"
-version = "0.8.25"
+version = "0.8.26"
 description = "Micah — an open-source AI-native terminal emulator"
 authors = ["Rodrigo Campos"]
 license = "Apache-2.0"
