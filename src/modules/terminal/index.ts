@@ -24,6 +24,7 @@ export {
 } from "./lib/useTerminalFileDrop";
 export {
   collectLeafResumes,
+  findLeafAba,
   findLeafCwd,
   findLeafResume,
   hasLeaf,

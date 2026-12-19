@@ -2,6 +2,7 @@ pub(crate) mod aba;
 pub(crate) mod agent_detect;
 pub(crate) mod claude_proc;
 mod da_filter;
+pub(crate) mod retomar;
 mod session;
 #[cfg(target_os = "linux")]
 mod termios;
@@ -10,7 +11,7 @@ pub(crate) mod shell_init;
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use portable_pty::PtySize;
@@ -256,14 +257,20 @@ pub async fn pty_aba_status(keys: Vec<String>) -> Vec<AbaStatus> {
         return Vec::new();
     }
     tauri::async_runtime::spawn_blocking(move || {
-        keys.into_iter()
+        // One `/proc` walk for every tab, warm or cold: this is asked for
+        // them all, and it is where each bank's launcher is learned.
+        let claudes: HashMap<String, claude_proc::ClaudeProcess> =
+            claude_proc::claudes_in_abas(&keys).into_iter().collect();
+        retomar::remember_launchers(
+            &claudes
+                .iter()
+                .map(|(k, c)| (k.clone(), c.clone()))
+                .collect::<Vec<_>>(),
+        );
+        keys.iter()
             .map(|key| {
-                let session = aba::session_exists(&key) && aba::enabled();
-                let claude = if session {
-                    claude_proc::claude_in_aba(&key)
-                } else {
-                    None
-                };
+                let session = aba::session_exists(key) && aba::enabled();
+                let claude = if session { claudes.get(key).cloned() } else { None };
                 let claude_session = claude
                     .as_ref()
                     .and_then(|c| c.session.clone())
@@ -272,7 +279,7 @@ pub async fn pty_aba_status(keys: Vec<String>) -> Vec<AbaStatus> {
                     session,
                     claude_session,
                     claude: claude.is_some(),
-                    cwd: if session { aba::pane_path(&key) } else { None },
+                    cwd: if session { aba::pane_path(key) } else { None },
                 }
             })
             .collect()
@@ -295,8 +302,105 @@ fn claimed_for(claude: &Option<claude_proc::ClaudeProcess>) -> Option<String> {
     claimed.into_iter().next()
 }
 
+/// Scroll geometry of one aba pane for the renderer's scrollbar. `None` is
+/// the benign "no answer this frame" (session closed, server gone, pane
+/// dead): state, not a fault — the renderer keeps the last thumb (O1).
+#[tauri::command]
+pub async fn aba_scroll_state(
+    state: tauri::State<'_, PtyState>,
+    key: String,
+) -> Result<Option<aba::AbaPaneState>, ()> {
+    if !aba::enabled() {
+        return Ok(None);
+    }
+    let st = tauri::async_runtime::spawn_blocking({
+        let key = key.clone();
+        move || aba::aba_pane_state(&key)
+    })
+    .await
+    .unwrap_or(None);
+    if let Some(ref st) = st {
+        sync_scrolled_flag(&state, &key, st);
+    }
+    Ok(st)
+}
+
+/// Set/clear the copy-mode gate of every PTY bound to `key`, from a fresh
+/// pane state. Scrolled means the keystroke gate must cancel copy-mode
+/// before the next write reaches the pane (O7).
+fn sync_scrolled_flag(state: &tauri::State<'_, PtyState>, key: &str, st: &aba::AbaPaneState) {
+    let scrolled = st.pane_in_mode && st.scroll_position > 0;
+    let sessions = state.sessions.read().unwrap();
+    for session in sessions.values() {
+        if session.aba.as_deref() == Some(key) {
+            session
+                .scrolled
+                .store(scrolled, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+/// Wheel/drag scroll of one aba pane: `direcao` is "up" (into the history;
+/// the first call enters tmux copy-mode) or "down" (toward the live view; at
+/// position 0 it leaves copy-mode so view and keyboard are back). Returns
+/// the fresh state, or `None` when tmux cannot answer (benign, O1).
+#[tauri::command]
+pub async fn aba_scroll(
+    state: tauri::State<'_, PtyState>,
+    key: String,
+    linhas: u32,
+    direcao: String,
+) -> Result<Option<aba::AbaPaneState>, ()> {
+    let down = match direcao.as_str() {
+        "up" => false,
+        "down" => true,
+        _ => return Ok(None), // dirty direction is state too, never a fault
+    };
+    if !aba::enabled() {
+        return Ok(None);
+    }
+    let st = tauri::async_runtime::spawn_blocking({
+        let key = key.clone();
+        move || aba::aba_scroll(&key, linhas, down).ok()
+    })
+    .await
+    .unwrap_or(None);
+    if let Some(ref st) = st {
+        sync_scrolled_flag(&state, &key, st);
+    }
+    Ok(st)
+}
+
 // Input is the latency-critical path: raw body + id header skips JSON
 // serialization of every keystroke on both sides of the IPC boundary.
+//
+// The aba gate (O7): when the pane's tmux view is scrolled (copy-mode), a
+// keystroke typed into the client would be EATEN by copy-mode — the cancel
+// is a tmux CLI call while the keystroke travels the client's stdin, so the
+// two arrive in whatever order the threads give them. The gate closes that
+// race: under the flag, THIS thread cancels first and only then writes.
+// Everything the user delivers — typing, paste, IME commit, injected text —
+// funnels through `pty_write`, so the gate covers all of them, per session.
+fn gated_write(
+    scrolled: &std::sync::atomic::AtomicBool,
+    session_key: Option<&str>,
+    writer: &Mutex<Box<dyn Write + Send>>,
+    bytes: &[u8],
+    cancel: &dyn Fn(&str) -> bool,
+) -> std::io::Result<()> {
+    if scrolled.load(std::sync::atomic::Ordering::Acquire) {
+        // Best effort: if the cancel cannot run (no tmux, dead server), there
+        // is no live copy-mode left to eat the bytes — clear the gate and
+        // write; the state poll re-syncs the flag at 250 ms. A flag without
+        // a session key is stale by the same token: nothing to cancel.
+        if let Some(key) = session_key {
+            let _ = cancel(key);
+        }
+        scrolled.store(false, std::sync::atomic::Ordering::Release);
+    }
+    writer.lock().unwrap().write_all(bytes)
+}
+
 #[tauri::command]
 pub fn pty_write(
     state: tauri::State<PtyState>,
@@ -323,11 +427,10 @@ pub fn pty_write(
         })?;
     // Bind to a local so the MutexGuard temporary drops before `session` —
     // see rustc note on tail-expression temporary drop order.
-    let result = session
-        .writer
-        .lock()
-        .unwrap()
-        .write_all(bytes)
+    let result =
+        gated_write(&session.scrolled, session.aba.as_deref(), &session.writer, bytes, &|key| {
+            aba::cancel_copy_mode(key)
+        })
         .map_err(|e| {
             // EPIPE is expected if the child already exited.
             log::debug!("pty_write id={id} failed: {e}");
@@ -547,4 +650,96 @@ pub fn pty_shell_name() -> String {
 #[tauri::command]
 pub fn pty_list_shells() -> Vec<shell_init::ShellInfo> {
     shell_init::list_shells()
+}
+
+#[cfg(all(test, unix))]
+mod gate_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    /// Writer de prova: cada write vira "write:<texto>" no log compartilhado,
+    /// na MESMA ordem em que os bytes chegariam ao pty.
+    struct OrderVec {
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl Write for OrderVec {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("write:{}", String::from_utf8_lossy(buf)));
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// O que o gate recebe (o writer do pty) e o que ele deixou passar.
+    type ProofWriter = Arc<Mutex<Box<dyn Write + Send>>>;
+    type ProofLog = Arc<Mutex<Vec<String>>>;
+
+    fn gate_setup(scrolled: bool) -> (AtomicBool, ProofWriter, ProofLog) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(
+            Box::new(OrderVec { log: log.clone() }) as Box<dyn Write + Send>,
+        ));
+        (AtomicBool::new(scrolled), writer, log)
+    }
+
+    #[test]
+    fn gate_cancels_before_the_first_byte_when_scrolled() {
+        let (flag, writer, log) = gate_setup(true);
+        let cancels = Arc::new(Mutex::new(0));
+        let c2 = cancels.clone();
+        let log_c = log.clone();
+        let cancel = move |key: &str| -> bool {
+            assert_eq!(key, "aba-k");
+            log_c.lock().unwrap().push(format!("cancel:{key}"));
+            *c2.lock().unwrap() += 1;
+            true
+        };
+        gated_write(&flag, Some("aba-k"), &writer, b"o", &cancel).unwrap();
+        gated_write(&flag, Some("aba-k"), &writer, b"i", &cancel).unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["cancel:aba-k", "write:o", "write:i"],
+            "o cancel tem que vir antes do 1º byte e não se repete sem flag"
+        );
+        assert_eq!(*cancels.lock().unwrap(), 1, "uma tecla com flag = um cancel");
+        assert!(!flag.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn gate_is_a_passthrough_when_not_scrolled() {
+        let (flag, writer, log) = gate_setup(false);
+        let cancel = |_: &str| -> bool { panic!("nenhum cancel sem flag de vista rolada") };
+        gated_write(&flag, Some("aba-k"), &writer, b"normal", &cancel).unwrap();
+        assert_eq!(*log.lock().unwrap(), vec!["write:normal"]);
+        assert!(!flag.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn gate_clears_a_stale_flag_without_a_session_key() {
+        let (flag, writer, log) = gate_setup(true);
+        let cancel = |_: &str| -> bool { panic!("sem chave nao ha cancel") };
+        gated_write(&flag, None, &writer, b"x", &cancel).unwrap();
+        assert_eq!(*log.lock().unwrap(), vec!["write:x"]);
+        assert!(!flag.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn gate_writes_even_when_the_cancel_reports_failure() {
+        // Servidor tmux morto no meio: o cancel não rodou, mas não há mais
+        // copy-mode vivo para comer a tecla — escrever é o correto.
+        let (flag, writer, log) = gate_setup(true);
+        let cancel = |key: &str| -> bool {
+            log.lock().unwrap().push(format!("cancel-falhou:{key}"));
+            false
+        };
+        gated_write(&flag, Some("aba-k"), &writer, b"tecla", &cancel).unwrap();
+        assert_eq!(*log.lock().unwrap(), vec!["cancel-falhou:aba-k", "write:tecla"]);
+        assert!(!flag.load(std::sync::atomic::Ordering::Acquire));
+    }
 }

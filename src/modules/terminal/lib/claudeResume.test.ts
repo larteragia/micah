@@ -52,7 +52,17 @@ describe("resume queue", () => {
     queueClaudeResume(900, "garbage");
     expect(peekClaudeResume(900)).toBeNull();
     queueClaudeResume(900, UUID);
-    expect(peekClaudeResume(900)).toBe(UUID);
+    expect(peekClaudeResume(900)).toEqual({
+      sessionId: UUID,
+      inTask: false,
+      plainDefault: false,
+    });
+    queueClaudeResume(900, UUID, { inTask: true });
+    expect(peekClaudeResume(900)?.inTask).toBe(true);
+    expect(peekClaudeResume(900)?.plainDefault).toBe(false);
+    // Flags are only ever true when said so.
+    queueClaudeResume(900, UUID, { plainDefault: "yes" as unknown as boolean });
+    expect(peekClaudeResume(900)?.plainDefault).toBe(false);
     clearClaudeResume(900);
     expect(peekClaudeResume(900)).toBeNull();
   });

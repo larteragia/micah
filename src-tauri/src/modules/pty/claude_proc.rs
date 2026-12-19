@@ -318,6 +318,39 @@ mod linux {
         out
     }
 
+    /// Every aba session's Claude in one `/proc` walk: the status of all
+    /// the tabs is asked ten times a minute, cold tabs included.
+    pub(crate) fn claudes_in_abas(keys: &[String]) -> Vec<(String, ClaudeProcess)> {
+        let table = proc_table();
+        let (boot_ms, tick_ms) = clock();
+        keys.iter()
+            .filter_map(|key| {
+                let process = claude_in_tree(&table, aba::pane_pid(key)?, boot_ms, tick_ms, facts)?;
+                Some((key.clone(), process))
+            })
+            .collect()
+    }
+
+    /// The words and the parent of every process of this user, for code that
+    /// reads how something was launched.
+    pub(crate) fn proc_args() -> Vec<(u32, u32, Vec<String>)> {
+        proc_table()
+            .iter()
+            .filter_map(|row| {
+                let args = words(&Path::new("/proc").join(row.pid.to_string()).join("cmdline"));
+                (!args.is_empty()).then(|| {
+                    (
+                        row.pid,
+                        row.ppid,
+                        args.iter()
+                            .map(|w| String::from_utf8_lossy(w).into_owned())
+                            .collect(),
+                    )
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn cwd_of(pid: u32) -> Option<String> {
         std::fs::read_link(Path::new("/proc").join(pid.to_string()).join("cwd"))
             .ok()
@@ -348,6 +381,10 @@ pub(crate) fn process_cwd(_pid: u32) -> Option<String> {
 #[cfg(target_os = "linux")]
 pub(crate) use linux::claude_under;
 #[cfg(target_os = "linux")]
+pub(crate) use linux::claudes_in_abas;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::proc_args;
+#[cfg(target_os = "linux")]
 pub(crate) use linux::claude_in_aba;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::live_claudes_jobs;
@@ -360,6 +397,16 @@ pub(crate) fn live_claudes_jobs(_jobs: &[(u32, Option<String>)]) -> Vec<LiveClau
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn claude_in_aba(_key: &str) -> Option<ClaudeProcess> {
     None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn claudes_in_abas(_keys: &[String]) -> Vec<(String, ClaudeProcess)> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn proc_args() -> Vec<(u32, u32, Vec<String>)> {
+    Vec::new()
 }
 
 #[cfg(test)]

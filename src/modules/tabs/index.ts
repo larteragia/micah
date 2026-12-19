@@ -23,7 +23,7 @@ export {
   type AiDiffStatus,
   type TabPatch,
 } from "./lib/useTabs";
-export { useClaudeResumeInjection } from "./lib/useClaudeResumeInjection";
+export { abaAfterExit, useAbaAutoresume } from "./lib/useAbaAutoresume";
 export { useAbaSync } from "./lib/useAbaSync";
 export { useWorkspaceCwd } from "./lib/useWorkspaceCwd";
 export { useWindowTitle } from "./lib/useWindowTitle";

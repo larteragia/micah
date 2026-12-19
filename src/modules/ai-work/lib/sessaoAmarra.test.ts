@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { boundPick, firstBindDecision, reanchorDecision } from "./sessionPick";
+import {
+  boundPick,
+  firstBindDecision,
+  isCavaloTuiTab,
+  reanchorDecision,
+} from "./sessionPick";
 import { pickLive } from "./useSessionScope";
 
 const A = "aaaaaaaa-1111-4222-8333-444444444444";
@@ -54,5 +59,13 @@ describe("amarra aba-sessão (card aiwork-redesign A1)", () => {
     expect(
       reanchorDecision(A, { session: null, why: "live-recent" as const }),
     ).toBeNull();
+  });
+});
+describe("a aba do Cavalo tem cabecalho honesto", () => {
+  it("titulo com cavalo+tui e o por que do espelho apontam a aba do Cavalo", () => {
+    expect(isCavaloTuiTab("TUI CAVALO MAGICO 66c2a486", "none")).toBe(true);
+    expect(isCavaloTuiTab(null, "tui-recente")).toBe(true);
+    expect(isCavaloTuiTab("terminal", "none")).toBe(false);
+    expect(isCavaloTuiTab("projeto denizefit", "auto-recent")).toBe(false);
   });
 });

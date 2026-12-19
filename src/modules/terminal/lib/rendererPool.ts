@@ -37,7 +37,16 @@ import { pasteIntoTerminal } from "./terminalPaste";
 import { attachScrollbarDrag, cancelScrollbarDrag } from "./scrollbarDrag";
 import { attachScrollbarVisibility } from "./scrollbarVisibility";
 import { colsToTrim } from "./fitGuardCore";
-import { attachAltScrollbar, cancelAltScrollbarDrag } from "./altScrollbar";
+import {
+  attachAltScrollbar,
+  cancelAltScrollbarDrag,
+} from "./altScrollbar";
+import {
+  attachTmuxScrollbar,
+  discardTmuxLeaf,
+  noteLeafAnchor,
+  type TmuxScrollbar,
+} from "./tmuxScrollbar";
 
 export const POOL_MAX_SIZE = 5;
 const FIT_DEBOUNCE_MS = 8;
@@ -92,6 +101,7 @@ export type Slot = {
   lastUsedAt: number;
   imeState: ImeBridgeState;
   linuxComposition: LinuxCompositionState;
+  tmuxScrollbar: TmuxScrollbar | null;
 };
 
 const slots: Slot[] = [];
@@ -259,12 +269,13 @@ function createSlot(): Slot {
   // desenha o slider do tamanho do trilho, e uma barra cheia e imovel se le como
   // barra quebrada.
   attachScrollbarVisibility(term, host);
-  // E o TUI de tela cheia ganha a sua: la o historico e do programa, e a barra
-  // manda PageUp/PageDown em vez de rolar o buffer.
-  attachAltScrollbar(term, host);
+  // E o TUI de tela cheia ganha a barra de páginas (PageUp/PageDown). O
+  // attach com os hooks do modo b acontece DEPOIS, no fim desta função, quando
+  // o slot já existe (o poller tmux lê o leaf corrente do slot).
 
   const slot: Slot = {
     id: slots.length,
+    tmuxScrollbar: null,
     term,
     fitAddon,
     searchAddon,
@@ -378,6 +389,16 @@ function createSlot(): Slot {
 
     const leafId = slot.currentLeafId;
     if (leafId === null) return false;
+    // C-Home/C-End no modo b (tmux fullscreen com mouse) são âncoras
+    // determinísticas da posição virtual (plano E4, A4). A tecla NÃO é
+    // comida: o programa recebe e rola de verdade, o app só reancora.
+    if (event.type === "keydown" && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+      if (event.key === "Home") {
+        noteLeafAnchor(leafId, "home");
+      } else if (event.key === "End") {
+        noteLeafAnchor(leafId, "end");
+      }
+    }
     const bridge = adapter?.resolveLeaf(leafId);
     if (!bridge) return true;
     const readlineSequence = terminalReadlineSequence(event, {
@@ -421,6 +442,13 @@ function createSlot(): Slot {
     if (leafId === null) return;
     adapter?.resolveLeaf(leafId)?.writeToPty(data);
   });
+
+  // Barra tmux (E4): poller de 250 ms + roda em capture + virtual do modo b.
+  // Depois do slot criado porque a closure lê o leaf corrente dele; a barra
+  // alt recebe os hooks (o modo b passa a posição virtual a ela).
+  const tmuxBar = attachTmuxScrollbar(() => slot.currentLeafId, host);
+  slot.tmuxScrollbar = tmuxBar;
+  attachAltScrollbar(term, host, tmuxBar.altHooks);
 
   slots.push(slot);
   return slot;
@@ -916,6 +944,10 @@ function disposeSlot(slot: Slot): void {
   // Antes de `term.dispose()`: um arrasto em voo segura o term nesta closure.
   cancelScrollbarDrag();
   cancelAltScrollbarDrag();
+  slot.tmuxScrollbar?.dispose();
+  slot.tmuxScrollbar = null;
+  const disposedLeaf = slot.currentLeafId;
+  if (disposedLeaf !== null) discardTmuxLeaf(disposedLeaf);
   cancelSlotReap(slot);
   cancelWebglReap(slot);
   cancelPendingUnhide(slot);
@@ -1208,6 +1240,7 @@ export function refreshLeafSlot(leafId: number): void {
 }
 
 export function disposeLeafSlot(leafId: number): void {
+  discardTmuxLeaf(leafId);
   const slot = slots.find(
     (s) => s.currentLeafId === leafId || s.retainedLeafId === leafId,
   );

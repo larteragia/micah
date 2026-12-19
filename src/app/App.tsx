@@ -87,7 +87,8 @@ import {
 import { StatusBar } from "@/modules/statusbar";
 import {
   TabSwitcherHud,
-  useClaudeResumeInjection,
+  abaAfterExit,
+  useAbaAutoresume,
   useAbaSync,
   useTabSwitcher,
   useTabs,
@@ -99,6 +100,7 @@ import {
   clearFocusedTerminal,
   collectLeafResumes,
   disposeSession,
+  findLeafAba,
   findLeafCwd,
   findLeafResume,
   hasLeaf,
@@ -292,11 +294,11 @@ export default function App() {
     enabled: spacesHydrated,
   });
 
-  useClaudeResumeInjection(tabs);
+  useAbaAutoresume(tabs);
 
   // tmux-backed panes get their cwd and Claude anchor from the backend (the
   // shell's OSC signals never cross the tmux boundary); the restore gate in
-  // useClaudeResumeInjection keeps the replay off live sessions.
+  // useAbaAutoresume keeps the replay off live sessions.
   const abaSyncApply = useMemo(
     () => ({
       setLeafResume: (leafId: number, session: string) =>
@@ -305,7 +307,7 @@ export default function App() {
     }),
     [setLeafResume, setLeafCwd],
   );
-  useAbaSync(tabs, activeId, abaSyncApply);
+  useAbaSync(tabs, abaSyncApply);
 
   const prevSpaceRef = useRef(activeSpaceId);
   useEffect(() => {
@@ -1237,19 +1239,36 @@ export default function App() {
   }, [openPanel, focusInput]);
 
   const handleLeafExit = useCallback(
-    (leafId: number, _code: number) => {
+    (leafId: number, code: number) => {
       const all = tabsRef.current;
       const tab = all.find(
         (t) => t.kind === "terminal" && hasLeaf(t.paneTree, leafId),
       );
       if (!tab || tab.kind !== "terminal") return;
       // Last pane of the last tab: quit instead of respawning a shell.
-      const tabCount = all.length;
-      if (leafIds(tab.paneTree).length === 1 && tabCount === 1) {
-        void getCurrentWindow().close();
-      } else {
-        closePaneByLeaf(leafId);
+      const close = () => {
+        const tabCount = all.length;
+        if (leafIds(tab.paneTree).length === 1 && tabCount === 1) {
+          void getCurrentWindow().close();
+        } else {
+          closePaneByLeaf(leafId);
+        }
+      };
+      // A tab on the aba server that ended because the SERVER went down is
+      // opened again on the new one, with its conversation resumed: closing
+      // it would take the tab and its anchor away for good.
+      const key = findLeafAba(tab.paneTree, leafId);
+      if (key !== undefined) {
+        void abaAfterExit(
+          leafId,
+          key,
+          findLeafResume(tab.paneTree, leafId) ?? null,
+          code,
+          close,
+        );
+        return;
       }
+      close();
     },
     [closePaneByLeaf],
   );

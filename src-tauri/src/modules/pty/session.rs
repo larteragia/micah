@@ -47,6 +47,12 @@ pub struct Session {
     /// The aba tmux session this pane runs inside, when any. The claude
     /// search walks the tmux pane's tree, not this PTY's.
     pub aba: Option<String>,
+    /// The pane's tmux view is SCROLLED (copy-mode) right now — set by the
+    /// scroll IPC path, cleared by the state poll and by the `pty_write`
+    /// gate after its cancel. The gate is what keeps a typed keystroke from
+    /// being eaten by copy-mode (O7: cancel and keystroke travel independent
+    /// paths, so the app serializes them here, per session).
+    pub scrolled: Arc<AtomicBool>,
     /// PID of the shell process. 0 means unknown; callers must skip checks when 0.
     pub shell_pid: u32,
     pub killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -172,6 +178,7 @@ pub fn spawn(
         #[cfg(windows)]
         _job: job,
         aba,
+        scrolled: Arc::new(AtomicBool::new(false)),
         shell_pid,
         killer: Mutex::new(killer),
         writer: writer.clone(),
@@ -283,6 +290,7 @@ pub fn spawn(
     let done_e = done;
     let app_waiter = app;
     let exited_w = exited;
+    let aba_at_spawn = session.aba.clone();
     thread::Builder::new()
         .name("micah-pty-waiter".into())
         .spawn(move || {
@@ -316,6 +324,19 @@ pub fn spawn(
             }
             done_e.store(true, Ordering::Release);
             cv.notify_all();
+            // A tab's client that ended while the app still had it open did
+            // not end because the app closed it: say whether the server of
+            // the tabs went down with it, so the tab can be opened again.
+            let code = match aba_at_spawn {
+                Some(key) if still_registered(&app_waiter, id) => {
+                    let told = super::aba::exit_code(&key, code);
+                    if told != code {
+                        log::info!("aba: cliente da aba {} saiu com {code}, server: {told}", &key[..8.min(key.len())]);
+                    }
+                    told
+                }
+                _ => code,
+            };
             if let Err(e) = on_exit.send(code) {
                 log::debug!("pty exit send failed (channel closed): {e}");
             }
@@ -328,6 +349,15 @@ pub fn spawn(
         .expect("spawn pty waiter thread");
 
     Ok((session, size))
+}
+
+/// Whether the session is still in the state: `pty_close` takes it out
+/// before killing the child, so an exit that finds it there was not asked
+/// for by the app.
+fn still_registered(app: &AppHandle, id: u32) -> bool {
+    app.try_state::<super::PtyState>()
+        .map(|state| state.sessions.read().unwrap().contains_key(&id))
+        .unwrap_or(false)
 }
 
 #[cfg(all(test, unix))]
@@ -358,6 +388,7 @@ mod tests {
 
         let session = Arc::new(Session {
             aba: None,
+            scrolled: Arc::new(AtomicBool::new(false)),
             shell_pid: child.process_id().unwrap_or(0),
             killer: Mutex::new(killer),
             writer,
@@ -408,6 +439,7 @@ mod tests {
 
         let session = Arc::new(Session {
             aba: None,
+            scrolled: Arc::new(AtomicBool::new(false)),
             shell_pid: 0,
             killer: Mutex::new(killer),
             writer,

@@ -94,6 +94,10 @@ export type Fold = {
   afterModel: "none" | "request" | "interrupted";
   /** Notes that the turn was interrupted, wherever they sit in the transcript. */
   interruptions: number;
+  /** The request the turn is working on, until the next one arrives. */
+  openPrompt: string | null;
+  /** An API error line was read since the open request: the turn failed. */
+  promptFailed: boolean;
   /** What this stream says: its own interruption, and the ends of the sub-agents launched from it. */
   signals: StreamSignal[];
 };
@@ -115,6 +119,8 @@ export function createFold(stream = "main"): Fold {
     newestSpokenMs: null,
     afterModel: "none",
     interruptions: 0,
+    openPrompt: null,
+    promptFailed: false,
     signals: [],
   };
 }
@@ -307,6 +313,34 @@ function pushToolResult(
   }
 }
 
+/** The request the turn is working on, when the fold has one. */
+function promptItem(fold: Fold): WorkItem | null {
+  // The honest per-request states belong to the session the person drives
+  // (the main stream): a sub-agent's own prompt is the delegation text
+  // replayed, and its row keeps the plain shape it always had.
+  if (fold.stream !== "main" || fold.openPrompt === null) return null;
+  return fold.items.find((item) => item.id === fold.openPrompt) ?? null;
+}
+
+/**
+ * The open request takes its honest ending: an API error beats an
+ * interruption, both beat a reply that came.  calls it here; a
+ * next request calls it on arrival.
+ */
+function settleOpenPrompt(fold: Fold): void {
+  const open = promptItem(fold);
+  fold.openPrompt = null;
+  if (open === null || open.status === "done") return;
+  if (fold.promptFailed) {
+    open.status = "error";
+    return;
+  }
+  if (open.status === "running") {
+    open.status = "done";
+    return;
+  }
+}
+
 /** Calls still waiting whose message is not `own` never get their result: the stream went on past them. */
 function interruptOtherMessages(fold: Fold, own?: string | symbol): void {
   const kept: PendingCall[] = [];
@@ -351,17 +385,28 @@ export function pushLine(fold: Fold, line: string): void {
   );
   if (parsed.kind === "prompt") {
     if (fold.firstPrompt === null) fold.firstPrompt = parsed.text;
+    // The previous request is over the moment a new one arrives: its honest
+    // ending, by what happened in its segment. Only the main stream's
+    // requests get outcomes; sub-agent prompts keep the plain shape.
+    if (fold.stream === "main") settleOpenPrompt(fold);
     interruptOtherMessages(fold);
     movePastInterrupt(fold, "request");
-    fold.items.push({
+    const item = {
       id: `${fold.stream}:${fold.items.length}`,
       ts: parsed.ts,
       kind: "prompt",
       title: `Pedido: ${titleText(parsed.text)}`,
-      status: "done",
+      // Only the person's own requests (the main stream) live with an open
+      // state; a sub-agent's replayed prompt keeps the plain shape.
+      status: fold.stream === "main" ? "running" : "done",
       input: detailText(parsed.text, DETAIL_MAX),
       output: "",
-    });
+    } satisfies WorkItem;
+    fold.items.push(item);
+    if (fold.stream === "main") {
+      fold.openPrompt = item.id;
+      fold.promptFailed = false;
+    }
     return;
   }
   if (parsed.kind === "notice") {
@@ -369,6 +414,9 @@ export function pushLine(fold: Fold, line: string): void {
       interruptOtherMessages(fold);
       fold.afterModel = "interrupted";
       fold.interruptions++;
+      const open = promptItem(fold);
+      if (open !== null && open.status === "running")
+        open.status = "interrupted";
       if (atMs !== null)
         fold.signals.push({ kind: "interrupted-notice", atMs });
     } else if (
@@ -392,8 +440,22 @@ export function pushLine(fold: Fold, line: string): void {
       interruptOtherMessages(fold, messageId);
       movePastInterrupt(fold, "none");
     }
+    // An API error (quota, outage) is not speech: the request it belongs to
+    // failed, whatever the line looks like.
+    if (parsed.apiError === true) {
+      const open = promptItem(fold);
+      if (open !== null) {
+        fold.promptFailed = true;
+        open.status = "error";
+      }
+    }
     if (parsed.model) fold.model = parsed.model;
-    if (parsed.stopReason) fold.lastStopReason = parsed.stopReason;
+    if (parsed.stopReason) {
+      fold.lastStopReason = parsed.stopReason;
+      // The turn ended of itself: the request that opened it was answered.
+      if (fold.stream === "main" && TURN_OVER.has(parsed.stopReason))
+        settleOpenPrompt(fold);
+    }
     for (const block of parsed.blocks) {
       if (
         block.type === "text" &&
