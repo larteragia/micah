@@ -32,6 +32,8 @@ export type SerializedTab = (
       tree: SerializedNode;
       blocks?: boolean;
       customTitle?: string;
+      /** Session the whole tab binds to (AI at Work). Written as a strict UUID or not at all. */
+      sessao?: string;
     }
   | { kind: "editor"; path: string }
   | { kind: "preview"; url: string }
@@ -90,6 +92,7 @@ function serializeTab(tab: Tab): SerializedTab | null {
         tree: serializeNode(tab.paneTree, tab.activeLeafId),
         ...(tab.blocks && { blocks: true }),
         ...(tab.customTitle !== undefined && { customTitle: tab.customTitle }),
+        ...(isClaudeSessionId(tab.sessao) && { sessao: tab.sessao }),
       };
     case "editor":
       return { kind: "editor", path: tab.path };
@@ -213,6 +216,9 @@ function hydrateTab(
         activeLeafId,
         ...(s.blocks && { blocks: true }),
         ...(s.customTitle !== undefined && { customTitle: s.customTitle }),
+        // The tab's session binding survives the same poison rule as a pane's
+        // anchor: only a strict UUID reaches the app.
+        ...(isClaudeSessionId(s.sessao) && { sessao: s.sessao.toLowerCase() }),
       } satisfies TerminalTab;
     }
     case "editor":

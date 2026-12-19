@@ -17,9 +17,9 @@ import {
 describe("projectLabel (o projeto que um diretório nomeia)", () => {
   it("says the project the empty panel looked at", () => {
     // Caminhos de abas reais, medidos no levantamento.
-    expect(projectLabel("/mnt/dsm-documents/Ana Maria/Conversa entre Pais")).toBe(
-      "Conversa entre Pais",
-    );
+    expect(
+      projectLabel("/mnt/dsm-documents/Ana Maria/Conversa entre Pais"),
+    ).toBe("Conversa entre Pais");
     expect(projectLabel("/home/zigzag/Documents/UBUNTU")).toBe("UBUNTU");
     expect(projectLabel("/mnt/dsm-documents/Volur/violeta")).toBe("violeta");
   });
@@ -104,9 +104,9 @@ describe("resolveSession (mais recente do diretório > âncora, nunca global)", 
 
   it("the anchor fills the gap when the directory has nothing of its own", () => {
     expect(resolveSession(anchored, null, "/repo")).toEqual(anchored);
-    expect(resolveSession(anchored, { session: null, forCwd: "/repo" }, "/repo")).toEqual(
-      anchored,
-    );
+    expect(
+      resolveSession(anchored, { session: null, forCwd: "/repo" }, "/repo"),
+    ).toEqual(anchored);
   });
 
   it("without a match the anchor's own why survives, ambiguous included", () => {
@@ -149,20 +149,30 @@ describe("pickWithTuiFallback", () => {
 
   it("a sessao TUI do espelho so preenche a ausencia de sessao Claude", () => {
     const tui = { session: "tui-demo-real", forCwd: "/tmp/aba" };
-    expect(
-      pickWithTuiFallback(SEM_SESSAO, true, tui, "/tmp/aba"),
-    ).toEqual({ session: "tui-demo-real", why: "tui-recente" });
+    expect(pickWithTuiFallback(SEM_SESSAO, true, tui, "/tmp/aba")).toEqual({
+      session: "tui-demo-real",
+      why: "tui-recente",
+    });
     // Uma sessao Claude decide, mesmo com a TUI disponivel.
     expect(
-      pickWithTuiFallback({ session: "11111111-2222-3333-4444-555555555555", why: "auto-recent" }, true, tui, "/tmp/aba").session,
+      pickWithTuiFallback(
+        { session: "11111111-2222-3333-4444-555555555555", why: "auto-recent" },
+        true,
+        tui,
+        "/tmp/aba",
+      ).session,
     ).toBe("11111111-2222-3333-4444-555555555555");
   });
 
   it("sem pedido (aba inativa, sem diretorio) o espelho nunca decide", () => {
     const tui = { session: "tui-demo-real", forCwd: "/tmp/aba" };
-    expect(pickWithTuiFallback(SEM_SESSAO, false, tui, "/tmp/aba").why).toBe("none");
+    expect(pickWithTuiFallback(SEM_SESSAO, false, tui, "/tmp/aba").why).toBe(
+      "none",
+    );
     expect(pickWithTuiFallback(SEM_SESSAO, true, tui, null).why).toBe("none");
     // Resultado de outra diretorio nao vaza para esta aba.
-    expect(pickWithTuiFallback(SEM_SESSAO, true, tui, "/tmp/outro").why).toBe("none");
+    expect(pickWithTuiFallback(SEM_SESSAO, true, tui, "/tmp/outro").why).toBe(
+      "none",
+    );
   });
 });

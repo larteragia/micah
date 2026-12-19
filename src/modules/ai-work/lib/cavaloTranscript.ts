@@ -30,7 +30,9 @@ export type CavaloMessage = {
  * keeps the two readers from crossing.
  */
 export function looksLikeClaudeUuid(id: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    id,
+  );
 }
 
 /**
@@ -69,7 +71,9 @@ function toolInput(call: CavaloToolCall): Record<string, unknown> {
   if (typeof args !== "string" || args === "") return {};
   try {
     const parsed: unknown = JSON.parse(args);
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+    return typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : {};
   } catch {
@@ -101,7 +105,9 @@ function textBlocks(content: unknown): { type: "text"; text: string }[] {
 }
 
 export function asCavaloMessage(value: unknown): CavaloMessage | null {
-  return typeof value === "object" && value !== null ? (value as CavaloMessage) : null;
+  return typeof value === "object" && value !== null
+    ? (value as CavaloMessage)
+    : null;
 }
 
 function lineOf(message: CavaloMessage, ts: string | undefined): string | null {
@@ -128,7 +134,9 @@ function lineOf(message: CavaloMessage, ts: string | undefined): string | null {
             type: "tool_result",
             tool_use_id: id,
             content: message.content ?? "",
-            is_error: typeof message.content === "string" && message.content.startsWith("Error: "),
+            is_error:
+              typeof message.content === "string" &&
+              message.content.startsWith("Error: "),
           },
         ],
       },

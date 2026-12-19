@@ -363,7 +363,9 @@ describe("aba identity (tmux da aba sobrevive ao app)", () => {
       counter(),
     );
     const node = (tabs[0] as { paneTree: { aba?: string } }).paneTree;
-    expect(node.aba).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(node.aba).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
     expect(node.aba).not.toContain(";");
   });
 
@@ -376,5 +378,32 @@ describe("aba identity (tmux da aba sobrevive ao app)", () => {
     const node = (tabs[0] as { paneTree: { aba?: string } }).paneTree;
     expect(typeof node.aba).toBe("string");
     expect(node.aba).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
+
+describe("a amarra da aba (sessao no micah-spaces.json)", () => {
+  const UUID = "aaaaaaaa-1111-4222-8333-444444444444";
+
+  it("a sessão da aba é gravada e volta na hidratação", () => {
+    const tabs: Tab[] = [term({ id: 1, sessao: UUID })];
+    const out = serializeTabs(tabs);
+    expect((out[0] as { sessao?: string }).sessao).toBe(UUID);
+    const restored = hydrateTabs(out as SerializedTab[], "s1", counter());
+    const back = restored[0] as Extract<Tab, { kind: "terminal" }>;
+    expect(back.sessao).toBe(UUID);
+  });
+
+  it("lixo no arquivo não chega ao app: sessão sem formato de UUID é descartada", () => {
+    const written = serializeTabs([term({ id: 1, sessao: UUID })]);
+    const poisoned = written[0] as { sessao?: string };
+    poisoned.sessao = "; rm -rf /";
+    const restored = hydrateTabs(written as SerializedTab[], "s1", counter());
+    const back = restored[0] as Extract<Tab, { kind: "terminal" }>;
+    expect(back.sessao).toBeUndefined();
+  });
+
+  it("aba sem amarra não escreve a chave", () => {
+    const out = serializeTabs([term({ id: 1 })]);
+    expect("sessao" in (out[0] as Record<string, unknown>)).toBe(false);
   });
 });

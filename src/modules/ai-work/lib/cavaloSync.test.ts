@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  CavaloSyncLoop,
-  SYNC_MS,
-  type MirrorConfig,
-} from "./cavaloSync";
+import { CavaloSyncLoop, SYNC_MS, type MirrorConfig } from "./cavaloSync";
 
 /** Manual clock: the loop's timeouts fire when the test says so. */
 function fakeTimers() {
@@ -29,8 +25,18 @@ function fakeTimers() {
   };
 }
 
-const ON: MirrorConfig = { enabled: true, host: "um-host", remoteRoot: "~/.cavalo-magico", sshConfig: "" };
-const OFF: MirrorConfig = { enabled: false, host: "", remoteRoot: "", sshConfig: "" };
+const ON: MirrorConfig = {
+  enabled: true,
+  host: "um-host",
+  remoteRoot: "~/.cavalo-magico",
+  sshConfig: "",
+};
+const OFF: MirrorConfig = {
+  enabled: false,
+  host: "",
+  remoteRoot: "",
+  sshConfig: "",
+};
 
 async function tick(): Promise<void> {
   await new Promise((r) => setImmediate(r));
@@ -38,7 +44,9 @@ async function tick(): Promise<void> {
 
 describe("cavaloSync", () => {
   it("never calls the sync while disabled or without a remote root", async () => {
-    const call = vi.fn(() => Promise.resolve({ ok: true, detail: "", duration_ms: 5 }));
+    const call = vi.fn(() =>
+      Promise.resolve({ ok: true, detail: "", duration_ms: 5 }),
+    );
     const { timers } = fakeTimers();
     const loop = new CavaloSyncLoop(call as never, timers);
     loop.start(OFF);
@@ -49,7 +57,9 @@ describe("cavaloSync", () => {
   });
 
   it("syncs at once when started, with the trimmed endpoints", async () => {
-    const call = vi.fn(() => Promise.resolve({ ok: true, detail: "", duration_ms: 5 }));
+    const call = vi.fn(() =>
+      Promise.resolve({ ok: true, detail: "", duration_ms: 5 }),
+    );
     const { timers } = fakeTimers();
     const loop = new CavaloSyncLoop(call as never, timers);
     loop.start(ON);
@@ -63,7 +73,13 @@ describe("cavaloSync", () => {
   });
 
   it("keeps counting failures while the mirror is unreachable", async () => {
-    const call = vi.fn(() => Promise.resolve({ ok: false, detail: "rsync estourou o prazo", duration_ms: 15000 }));
+    const call = vi.fn(() =>
+      Promise.resolve({
+        ok: false,
+        detail: "rsync estourou o prazo",
+        duration_ms: 15000,
+      }),
+    );
     const { timers, flush, pendingCount } = fakeTimers();
     const loop = new CavaloSyncLoop(call as never, timers);
     loop.start(ON);
@@ -79,7 +95,9 @@ describe("cavaloSync", () => {
   });
 
   it("stops cleanly and resets the outcome", async () => {
-    const call = vi.fn(() => Promise.resolve({ ok: true, detail: "", duration_ms: 5 }));
+    const call = vi.fn(() =>
+      Promise.resolve({ ok: true, detail: "", duration_ms: 5 }),
+    );
     const { timers, flush } = fakeTimers();
     const loop = new CavaloSyncLoop(call as never, timers);
     loop.start(ON);
@@ -95,7 +113,9 @@ describe("cavaloSync", () => {
   });
 
   it("restarts when the config changes", async () => {
-    const call = vi.fn(() => Promise.resolve({ ok: true, detail: "", duration_ms: 5 }));
+    const call = vi.fn(() =>
+      Promise.resolve({ ok: true, detail: "", duration_ms: 5 }),
+    );
     const { timers } = fakeTimers();
     const loop = new CavaloSyncLoop(call as never, timers);
     loop.start(ON);

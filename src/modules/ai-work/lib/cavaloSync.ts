@@ -150,10 +150,20 @@ export function useCavaloMirrorSync(
   if (!ref.current) ref.current = new CavaloSyncLoop();
   const loop = ref.current;
   useEffect(() => {
-    const enabled =
-      active && config.enabled && config.remoteRoot.trim() !== "";
+    const enabled = active && config.enabled && config.remoteRoot.trim() !== "";
     loop.start(enabled ? config : null);
     return () => loop.stop();
-  }, [loop, active, config.enabled, config.host, config.remoteRoot, config.sshConfig]);
-  return useSyncExternalStore(loop.subscribe, loop.getSnapshot, loop.getSnapshot);
+  }, [
+    loop,
+    active,
+    config.enabled,
+    config.host,
+    config.remoteRoot,
+    config.sshConfig,
+  ]);
+  return useSyncExternalStore(
+    loop.subscribe,
+    loop.getSnapshot,
+    loop.getSnapshot,
+  );
 }

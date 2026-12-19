@@ -21,6 +21,8 @@ type Ctx = {
   focused: boolean;
   onActivate: Activate;
   setLeafResume: (leafId: number, sessionId: string | null) => void;
+  /** Binds a terminal tab to a session (AI at Work amarra). */
+  bindSessao: (tabId: number, session: string) => void;
 };
 
 function tabInfo(
@@ -89,15 +91,31 @@ function handleSignal(sig: AgentSignal, ctx: Ctx): void {
       maybeTriggerManagedReview(leafId);
       return;
     }
-    case "session":
+    case "session": {
       // The shell wrapper announced the Claude session living in this pane.
       // Anchoring rides the paneTree so every persistence flush carries it;
       // a queued boot injection for this leaf is now moot.
       if (isClaudeSessionId(sig.session)) {
         clearClaudeResume(leafId);
-        ctx.setLeafResume(leafId, sig.session.toLowerCase());
+        const session = sig.session.toLowerCase();
+        ctx.setLeafResume(leafId, session);
+        // The tab binding follows the pane's own announcement: AI at Work
+        // re-anchors on this same-pane event (never on anything from
+        // outside the tab).
+        const info = tabInfo(ctx.tabs, leafId);
+        const tab =
+          info === null ? undefined : ctx.tabs.find((t) => t.id === info.tabId);
+        if (
+          ctx.bindSessao &&
+          info !== null &&
+          tab?.kind === "terminal" &&
+          tab.sessao !== session
+        ) {
+          ctx.bindSessao(info.tabId, session);
+        }
       }
       return;
+    }
     case "exited": {
       // The anchor outlives the exit on purpose: quitting Claude ends the
       // process, not the conversation, so the pane still resumes it on the
@@ -114,11 +132,13 @@ export function AgentNotificationsBridge({
   activeId,
   onActivate,
   setLeafResume,
+  bindSessao,
 }: {
   tabs: Tab[];
   activeId: number;
   onActivate: Activate;
   setLeafResume: (leafId: number, sessionId: string | null) => void;
+  bindSessao: (tabId: number, session: string) => void;
 }) {
   const focused = useWindowFocus();
   const ctxRef = useRef<Ctx>({
@@ -127,8 +147,16 @@ export function AgentNotificationsBridge({
     focused,
     onActivate,
     setLeafResume,
+    bindSessao,
   });
-  ctxRef.current = { tabs, activeId, focused, onActivate, setLeafResume };
+  ctxRef.current = {
+    tabs,
+    activeId,
+    focused,
+    onActivate,
+    setLeafResume,
+    bindSessao,
+  };
 
   useEffect(() => {
     let alive = true;

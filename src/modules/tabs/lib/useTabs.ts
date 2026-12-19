@@ -23,12 +23,7 @@ import {
   swapLeafInDirection,
 } from "@/modules/terminal/lib/panes";
 import { disposeSession } from "@/modules/terminal/lib/useTerminalSession";
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 // Matches the renderer slot pool size — over this we'd evict an active leaf.
 export const MAX_PANES_PER_TAB = 4;
@@ -51,6 +46,11 @@ export type TerminalTab = TabBase & {
   private?: boolean;
   /** User-set label that overrides the cwd-derived name. Survives cd. */
   customTitle?: string;
+  /**
+   * The session this tab is bound to: AI at Work follows it and only the
+   * pane's own events (a Claude in it, a new session of it) rewrite it.
+   */
+  sessao?: string;
 };
 
 export type EditorTab = TabBase & {
@@ -146,6 +146,8 @@ export type TabPatch = Partial<{
   url: string;
   /** Empty string resets a terminal tab to its cwd-derived name. */
   customTitle: string;
+  /** Session the terminal tab binds to (AI at Work). Terminal tabs only. */
+  sessao: string;
   overrideLanguage: string | null;
 }>;
 
@@ -363,8 +365,7 @@ export function planGitDiffOpen(
     tab.path === input.path &&
     tab.mode === input.mode;
   const matchingTabs = tabs.filter(matches);
-  const existing =
-    matchingTabs.find((tab) => !tab.preview) ?? matchingTabs[0];
+  const existing = matchingTabs.find((tab) => !tab.preview) ?? matchingTabs[0];
 
   if (existing) {
     const preview = pin ? false : existing.preview;
@@ -492,7 +493,10 @@ export function planSpaceRemoval(
   // empty with a dangling active id.
   if (!next.some((t) => t.spaceId === fallbackSpaceId)) {
     const tabId = allocId();
-    next = [...next, coldTerminalTab(tabId, allocId(), fallbackSpaceId, fallbackCwd)];
+    next = [
+      ...next,
+      coldTerminalTab(tabId, allocId(), fallbackSpaceId, fallbackCwd),
+    ];
     activeId = tabId;
   } else if (!next.some((t) => t.id === currentActiveId)) {
     const inFallback = next.filter((t) => t.spaceId === fallbackSpaceId);
@@ -513,7 +517,12 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         cold: true,
         title: initial?.title ?? "shell",
         cwd: initial?.cwd,
-        paneTree: { kind: "leaf", id: leafId, aba: newLeafKey(), cwd: initial?.cwd },
+        paneTree: {
+          kind: "leaf",
+          id: leafId,
+          aba: newLeafKey(),
+          cwd: initial?.cwd,
+        },
         activeLeafId: leafId,
       },
     ];
@@ -557,16 +566,13 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     activeSpaceIdRef.current = spaceId;
   }, []);
 
-  const replaceTabs = useCallback(
-    (next: Tab[], nextActiveId: number) => {
-      if (next.length === 0) return;
-      tabsRef.current = next;
-      activeIdRef.current = nextActiveId;
-      setTabs(next);
-      setActiveId(nextActiveId);
-    },
-    [],
-  );
+  const replaceTabs = useCallback((next: Tab[], nextActiveId: number) => {
+    if (next.length === 0) return;
+    tabsRef.current = next;
+    activeIdRef.current = nextActiveId;
+    setTabs(next);
+    setActiveId(nextActiveId);
+  }, []);
 
   // Appends a cold terminal tab to a space without stealing focus, so the
   // overview can populate a space in place; it spawns when first opened.
@@ -930,30 +936,27 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   // batch that opens a markdown file before a regular one (multi-file "Open
   // With") would otherwise have the queued markdown update clobbered by
   // openFileTab's setTabs(plan.tabs), which is built from the stale ref.
-  const newMarkdownTab = useCallback(
-    (path: string) => {
-      const curr = tabsRef.current;
-      // Already open raw: show that tab rather than a rendered twin.
-      const raw = findFileTab(curr, path, activeSpaceIdRef.current);
-      if (raw?.kind === "editor") {
-        setActiveId(raw.id);
-        return raw.id;
-      }
-      const plan = planMarkdownTabOpen(
-        curr,
-        path,
-        activeSpaceIdRef.current,
-        () => nextIdRef.current++,
-      );
-      if (plan.tabs !== curr) {
-        tabsRef.current = plan.tabs;
-        setTabs(plan.tabs);
-      }
-      setActiveId(plan.tabId);
-      return plan.tabId;
-    },
-    [],
-  );
+  const newMarkdownTab = useCallback((path: string) => {
+    const curr = tabsRef.current;
+    // Already open raw: show that tab rather than a rendered twin.
+    const raw = findFileTab(curr, path, activeSpaceIdRef.current);
+    if (raw?.kind === "editor") {
+      setActiveId(raw.id);
+      return raw.id;
+    }
+    const plan = planMarkdownTabOpen(
+      curr,
+      path,
+      activeSpaceIdRef.current,
+      () => nextIdRef.current++,
+    );
+    if (plan.tabs !== curr) {
+      tabsRef.current = plan.tabs;
+      setTabs(plan.tabs);
+    }
+    setActiveId(plan.tabId);
+    return plan.tabId;
+  }, []);
 
   const setOverrideLanguage = useCallback((id: number, lang: string | null) => {
     setTabs((curr) =>
@@ -1006,25 +1009,22 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [],
   );
 
-  const openGitDiffTab = useCallback(
-    (input: GitDiffOpenInput, pin = false) => {
-      const curr = tabsRef.current;
-      const plan = planGitDiffOpen(
-        curr,
-        input,
-        activeSpaceIdRef.current,
-        pin,
-        () => nextIdRef.current++,
-      );
-      if (plan.tabs !== curr) {
-        tabsRef.current = plan.tabs;
-        setTabs(plan.tabs);
-      }
-      setActiveId(plan.targetId);
-      return plan.targetId;
-    },
-    [],
-  );
+  const openGitDiffTab = useCallback((input: GitDiffOpenInput, pin = false) => {
+    const curr = tabsRef.current;
+    const plan = planGitDiffOpen(
+      curr,
+      input,
+      activeSpaceIdRef.current,
+      pin,
+      () => nextIdRef.current++,
+    );
+    if (plan.tabs !== curr) {
+      tabsRef.current = plan.tabs;
+      setTabs(plan.tabs);
+    }
+    setActiveId(plan.targetId);
+    return plan.targetId;
+  }, []);
 
   const openCommitHistoryTab = useCallback(
     (input: { repoRoot: string; branch?: string | null }) => {
@@ -1103,29 +1103,24 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [],
   );
 
-  const closeTab = useCallback(
-    (id: number) => {
-      let toDispose: number[] = [];
-      setTabs((curr) => {
-        const target = curr.find((t) => t.id === id);
-        if (!target) return curr;
-        const fallback = nextActiveInSpace(curr, id);
-        // No fallback means last of its space: refused (the window must keep a
-        // center tab).
-        if (fallback === null) return curr;
-        if (target.kind === "terminal") {
-          toDispose = leafIds(target.paneTree);
-        }
-        const next = curr.filter((t) => t.id !== id);
-        setActiveId((active) =>
-          id === active ? (fallback as number) : active,
-        );
-        return next;
-      });
-      for (const lid of toDispose) disposeSession(lid);
-    },
-    [],
-  );
+  const closeTab = useCallback((id: number) => {
+    let toDispose: number[] = [];
+    setTabs((curr) => {
+      const target = curr.find((t) => t.id === id);
+      if (!target) return curr;
+      const fallback = nextActiveInSpace(curr, id);
+      // No fallback means last of its space: refused (the window must keep a
+      // center tab).
+      if (fallback === null) return curr;
+      if (target.kind === "terminal") {
+        toDispose = leafIds(target.paneTree);
+      }
+      const next = curr.filter((t) => t.id !== id);
+      setActiveId((active) => (id === active ? (fallback as number) : active));
+      return next;
+    });
+    for (const lid of toDispose) disposeSession(lid);
+  }, []);
 
   const updateTab = useCallback((id: number, patch: TabPatch) => {
     setTabs((t) =>
@@ -1140,6 +1135,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
               customTitle:
                 patch.customTitle === "" ? undefined : patch.customTitle,
             }),
+            ...(patch.sessao !== undefined && { sessao: patch.sessao }),
           };
         }
         if (x.kind === "preview") {
@@ -1179,9 +1175,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
 
   const selectByIndex = useCallback(
     (idx: number, spaceId?: string) => {
-      const t = spaceId
-        ? pickTabBySpaceIndex(tabs, idx, spaceId)
-        : tabs[idx];
+      const t = spaceId ? pickTabBySpaceIndex(tabs, idx, spaceId) : tabs[idx];
       if (t) setActiveId(t.id);
     },
     [tabs],
@@ -1210,22 +1204,19 @@ export function useTabs(initial?: Partial<TerminalTab>) {
 
   /** Anchor (or clear) the Claude session id living in a leaf. Lives in the
    * paneTree, not in a side store, so every persistence flush carries it. */
-  const setLeafResume = useCallback(
-    (leafId: number, resume: string | null) => {
-      setTabs((curr) => {
-        let changed = false;
-        const next = curr.map((t) => {
-          if (t.kind !== "terminal" || !hasLeaf(t.paneTree, leafId)) return t;
-          const paneTree = setLeafResumeInTree(t.paneTree, leafId, resume);
-          if (paneTree === t.paneTree) return t;
-          changed = true;
-          return { ...t, paneTree };
-        });
-        return changed ? next : curr;
+  const setLeafResume = useCallback((leafId: number, resume: string | null) => {
+    setTabs((curr) => {
+      let changed = false;
+      const next = curr.map((t) => {
+        if (t.kind !== "terminal" || !hasLeaf(t.paneTree, leafId)) return t;
+        const paneTree = setLeafResumeInTree(t.paneTree, leafId, resume);
+        if (paneTree === t.paneTree) return t;
+        changed = true;
+        return { ...t, paneTree };
       });
-    },
-    [],
-  );
+      return changed ? next : curr;
+    });
+  }, []);
 
   /** Give a keyless leaf its tmux identity, persisted with the tree (lazy
    * path for leaves that reached the session layer without one). */
@@ -1301,14 +1292,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
           const leafId = nextIdRef.current++;
           newLeafId = leafId;
           const paneTree = ensureAllLeafAbas(
-            splitLeaf(
-              t.paneTree,
-              t.activeLeafId,
-              splitId,
-              leafId,
-              dir,
-              t.cwd,
-            ),
+            splitLeaf(t.paneTree, t.activeLeafId, splitId, leafId, dir, t.cwd),
           );
           return { ...t, paneTree, activeLeafId: leafId };
         }),

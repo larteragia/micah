@@ -1,17 +1,19 @@
 /**
  * Binds the open tab to the Claude session AI at Work follows.
  *
- * The Claude CLI at the terminal of the focused pane decides first: the
- * session named on its command line, else the one it has written since it
- * started. Whatever the CLI turns out to drive becomes the pane's anchor.
+ * A tab that already has its session bound never re-resolves: the panel
+ * follows the bound id and the only thing that can move it is the tab's own
+ * focused pane (its Claude CLI named another session, or started writing a
+ * new one after a /clear or a resume). A newer session of the same directory
+ * can never cross in, because the directory lookup only runs while the tab
+ * has no session yet.
  *
- * Without a Claude in the pane, the binding is the most recent real session
- * of the tab's directory, across every transcript root, looked up while the
- * tab is on screen: first every 5 s until something shows up, then every
- * 20 s, so a session started later in the same tab is still picked up. The
- * lookup reads directories and never runs per poll. A pane's anchor outlives
- * its CLI and only fills the gap when the directory has nothing of its own
- * to show; only a live session ever rewrites it.
+ * For an unbound tab, the first resolution binds it: the Claude CLI at the
+ * terminal of the focused pane decides first (the session named on its
+ * command line, else the one it has written since it started), then the most
+ * recent real session of the tab's directory across every transcript root,
+ * then the newest TUI session of the mirror. Whatever the chain first
+ * resolves becomes the tab's session and the lookups stop.
  */
 
 import { ptyIdForLeaf } from "@/modules/terminal";
@@ -19,7 +21,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { isKnownMaintenance, pickRealSession } from "./maintenanceSession";
 import {
+  boundPick,
+  firstBindDecision,
   pickAnchoredSession,
+  reanchorDecision,
   pickWithTuiFallback,
   resolveSession,
   type SessionPick,
@@ -61,6 +66,10 @@ export type TabScope = {
   resolveLeafResume: (leafId: number) => string | null;
   /** Rewrites the anchor of a pane with the session its own Claude drives. */
   anchorLeaf?: (leafId: number, session: string) => void;
+  /** The session this tab is bound to, or null while the tab has none. */
+  tabSessao: string | null;
+  /** Binds the tab to a session: the first resolution, or a re-anchor that the tab's own pane caused. */
+  bindSessao?: (tabId: number, session: string) => void;
 };
 
 export type RecentSession = {
@@ -366,7 +375,8 @@ export function pickWithMaintenance(pick: SessionPick): SessionPick {
 }
 
 /** The session whose arrival rewrites the focused pane's anchor: only a live one. */
-export function anchorTarget(pick: SessionPick): string | null {
+export function anchorTarget(pick: SessionPick | null): string | null {
+  if (pick === null) return null;
   return pick.why === "live-process" || pick.why === "live-recent"
     ? pick.session
     : null;
@@ -378,6 +388,7 @@ export function useSessionScope(
 ): { pick: SessionPick; resolving: boolean } {
   const { activeLeafId, anchoredLeaves, visibleLeafIds, resolveLeafResume } =
     scope;
+  const bound = scope.tabSessao;
   const anchored = useMemo(
     () =>
       scope.tabId === null
@@ -401,10 +412,11 @@ export function useSessionScope(
   if (!resolverRef.current) resolverRef.current = new ScopeResolver();
   const resolver = resolverRef.current;
   const cwd = scope.cwd;
-  // The most recent session of the directory decides over an anchor, so the
-  // lookup runs for every on-screen tab, anchored or not: an anchor from
-  // days ago must not keep the panel from learning what the project has now.
-  const needsAuto = active && cwd !== null && scope.tabId !== null;
+  // The directory lookup exists to give an UNBOUND tab its first session
+  // (and nothing else): a bound tab never re-resolves by directory, so no
+  // newer session of the same project can ever cross into it.
+  const needsAuto =
+    active && cwd !== null && scope.tabId !== null && bound === null;
 
   // The lookup restarts whenever the tab stops or starts needing an automatic
   // match.
@@ -415,7 +427,9 @@ export function useSessionScope(
   }, [resolver, needsAuto, cwd]);
 
   // The Claude of the focused pane is asked for while the tab is on screen,
-  // anchored or not: its answer outranks the anchor.
+  // bound or not: for an unbound tab its answer is the first binding; for a
+  // bound one it only tells that THIS pane's own Claude moved to another
+  // session (re-anchor), never a session from outside the tab.
   const liveRef = useRef<LiveResolver | null>(null);
   if (!liveRef.current) liveRef.current = new LiveResolver();
   const liveResolver = liveRef.current;
@@ -459,8 +473,9 @@ export function useSessionScope(
     tuiResolver.getSnapshot,
   );
 
-  const claudePick = pickWithMaintenance(
-    pickLive(liveResolution, activeLeafId) ??
+  const livePick = pickLive(liveResolution, activeLeafId);
+  const chainPick = pickWithMaintenance(
+    livePick ??
       resolveSession(
         anchored,
         resolution.forCwd === null
@@ -471,17 +486,50 @@ export function useSessionScope(
   );
   // A session is only ever the fallback: a Claude pick (including none,
   // which stays none with its own reasons) always wins over the mirror.
-  const pick = pickWithTuiFallback(claudePick, needsTui, tuiResolution, cwd);
+  const chainWithTui = pickWithTuiFallback(
+    chainPick,
+    needsTui,
+    tuiResolution,
+    cwd,
+  );
+  // The binding IS the pick: once the tab has a session, the panel follows
+  // it and nothing from the outside moves it.
+  const pick =
+    bound !== null ? pickWithMaintenance(boundPick(bound)) : chainWithTui;
 
   // The anchor of a pane is "the Claude session living in it": once its own
   // Claude says which, the anchor says so too, and the pane keeps following
-  // that conversation after the CLI is gone.
+  // that conversation after the CLI is gone. A bound tab still writes its
+  // own pane's anchor (the resume on restore reads it), it just never lets
+  // the pick follow it silently.
   const anchorLeaf = scope.anchorLeaf;
-  const liveSession = anchorTarget(pick);
+  const liveSession = anchorTarget(bound !== null ? livePick : pick);
   useEffect(() => {
     if (!anchorLeaf || liveSession === null || activeLeafId === null) return;
     if (resolveLeafResume(activeLeafId) === liveSession) return;
     anchorLeaf(activeLeafId, liveSession);
   }, [anchorLeaf, liveSession, activeLeafId, resolveLeafResume]);
+
+  // First binding: whatever the chain first resolved for the tab becomes its
+  // permanent session, and the resolvers above stop on the next render.
+  const bindSessao = scope.bindSessao;
+  const firstFound = firstBindDecision(bound, chainWithTui);
+  useEffect(() => {
+    if (bindSessao === undefined || scope.tabId === null || firstFound === null)
+      return;
+    bindSessao(scope.tabId, firstFound);
+  }, [bindSessao, scope.tabId, firstFound]);
+
+  // Re-anchor: only a session this tab's own focused pane moved to. A newer
+  // session anywhere else on the machine can never reach this branch, because
+  // the live resolution reads the pane's own PTY tree and the directory
+  // lookup is off for a bound tab.
+  const reanchor = reanchorDecision(bound, livePick);
+  useEffect(() => {
+    if (bindSessao === undefined || scope.tabId === null || reanchor === null)
+      return;
+    bindSessao(scope.tabId, reanchor);
+  }, [bindSessao, scope.tabId, reanchor]);
+
   return { pick, resolving: needsAuto && resolution.resolving };
 }

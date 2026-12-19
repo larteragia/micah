@@ -15,6 +15,7 @@
  * the next by its surface, and color only says what state a thing is in.
  */
 
+import { invoke } from "@tauri-apps/api/core";
 import { cn } from "@/lib/utils";
 import { useTheme } from "@/modules/theme";
 import {
@@ -43,6 +44,7 @@ import {
   SentIcon,
   StopCircleIcon,
   Task01Icon,
+  Message02Icon,
   TaskAdd01Icon,
   TerminalIcon,
   Tick02Icon,
@@ -71,28 +73,38 @@ import {
   type Zone,
 } from "./lib/layout";
 import { type Palette, type PaletteRole, paletteFor } from "./lib/palette";
-import {
-  ORIGIN_LABEL,
-  projectLabel,
-  type SessionPick,
-} from "./lib/sessionPick";
+import { projectLabel } from "./lib/sessionPick";
+import { realSessions } from "./lib/maintenanceSession";
+import { TabStrip } from "./TabStrip";
+import { SessionDescription } from "./SessionDescription";
 import { onStageRows } from "./lib/stageCard";
-import { type TabScope, useSessionScope } from "./lib/useSessionScope";
+import {
+  type RecentSession,
+  type TabScope,
+  useSessionScope,
+} from "./lib/useSessionScope";
 import { useCavaloMirrorSync } from "./lib/cavaloSync";
 import { useWorkFeed } from "./lib/useWorkFeed";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { setAiWorkSessionTitle } from "@/modules/settings/store";
+import { ptyIdForLeaf, useAgentActivityStore } from "@/modules/terminal";
+import type { TerminalTab } from "@/modules/tabs/lib/useTabs";
 
 export type AiWorkAreaProps = {
   active: boolean;
   scope: TabScope;
   onOpenFile: (path: string, line?: number) => void;
+  /** Terminal tabs of the current space, minus the one on screen. */
+  otherTabs: TerminalTab[];
+  /** Moves the workspace to a sibling tab (the strip clicks). */
+  onSelectTab: (tabId: number) => void;
 };
 
 /** Rows on screen at once; the rest behind one click. A very long session
  * must not pay for thousands of DOM nodes nobody is looking at. */
 const RENDER_LIMIT = 500;
-/** The session counts as live while its last line is this recent. */
-const LIVE_WINDOW_MS = 30_000;
+/** How long a binding move stays on screen. */
+const AVISO_MS = 12000;
 
 /** Icon of WHAT a call acted on, so the list scans by shape, not by reading. */
 const TYPE_ICONS: Record<string, IconSvgElement> = {
@@ -133,19 +145,6 @@ function typeIcon(item: WorkItem): IconSvgElement {
   if (item.kind === "say") return Comment01Icon;
   return TYPE_ICONS[item.tool ?? ""] ?? ToolsIcon;
 }
-
-/** The origin label, short enough to sit beside the tab's name. */
-const ORIGIN_SHORT: Record<SessionPick["why"], string> = {
-  "focused-leaf": "ancorada no painel focado",
-  "single-anchored": "ancorada na aba",
-  ambiguous: "dois painéis com sessão",
-  "live-process": "do Claude rodando no painel",
-  "live-recent": "do Claude rodando no painel",
-  "auto-recent": "mais recente do diretório",
-  "tui-recente": "TUI do Cavalo (espelho)",
-  maintenance: "manutenção de memória",
-  none: "sem sessão",
-};
 
 const STAGE_ROLE: Record<
   Exclude<Stage["status"], "interrupted" | "stale">,
@@ -604,39 +603,6 @@ function Section({
   );
 }
 
-function Pill({
-  className,
-  dot,
-  title,
-  live,
-  background,
-  children,
-}: {
-  className?: string;
-  dot?: string;
-  title?: string;
-  live?: "0" | "1";
-  background?: number;
-  children: ReactNode;
-}) {
-  return (
-    <span
-      className={cn(
-        "inline-flex h-5 min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2 text-[11px]",
-        className,
-      )}
-      title={title}
-      data-ai-work-live={live}
-      data-ai-work-background={background}
-    >
-      {dot ? (
-        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dot)} />
-      ) : null}
-      <span className="truncate">{children}</span>
-    </span>
-  );
-}
-
 function Empty({
   title,
   hint,
@@ -668,7 +634,13 @@ function Empty({
   );
 }
 
-export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
+export function AiWorkArea({
+  active,
+  scope,
+  onOpenFile,
+  otherTabs,
+  onSelectTab,
+}: AiWorkAreaProps) {
   const { resolvedMode, activeTheme } = useTheme();
   const palette = useMemo(
     () => paletteFor(activeTheme, resolvedMode),
@@ -682,11 +654,37 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   // The mirror of the Cavalo's TUI is refreshed while the panel is open, and
   // only if the user turned it on; off by default, nothing runs otherwise.
   const mirror = usePreferencesStore((s) => s.aiWorkTuiMirror);
+  const sessionTitles = usePreferencesStore((s) => s.aiWorkSessionTitles);
+
+  // Precisa de você: the same source the tab icon reads (agent-signal), so
+  // the header says one truth about the tab's agents.
+  const phases = useAgentActivityStore((s) => s.phases);
+  const attentionPtyIds = useMemo(
+    () =>
+      scope.visibleLeafIds
+        .map((leafId) => ptyIdForLeaf(leafId))
+        .filter((id) => id !== null),
+    [scope.visibleLeafIds],
+  );
+  const attention = useMemo(
+    () => attentionPtyIds.some((id) => phases[id] === "attention"),
+    [attentionPtyIds, phases],
+  );
   const mirrorState = useCavaloMirrorSync(active, mirror);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [stagesOpen, setStagesOpen] = useState<Record<string, boolean>>({});
   const [clock, setClock] = useState(() => Date.now());
+  /** The binding moving to another session, shown while it is fresh. */
+  const [reanchor, setReanchor] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  const [candidates, setCandidates] = useState<string[] | null>(null);
+  /** The session the panel is showing, so a binding move is visible. */
+  const shownSession = useRef<string | null>(pick.session);
+  /** The tab the panel is watching, so a tab switch resets the aviso. */
+  const shownTab = useRef<number | null>(scope.tabId);
+  /** Set when the person picked a session themselves: no aviso for it. */
+  const suppressAviso = useRef(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const listContentRef = useRef<HTMLDivElement | null>(null);
   const followRef = useRef(true);
@@ -804,8 +802,68 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
     nowFollowRef.current = true;
   });
 
-  const live =
-    feed.lastActionMs !== null && clock - feed.lastActionMs < LIVE_WINDOW_MS;
+  // The binding moved: say so. A re-anchor (the tab's own pane moved to
+  // another session, or the person picked one after the transcript went
+  // missing) is announced while it is fresh; switching tabs is not one.
+  useEffect(() => {
+    if (shownTab.current !== scope.tabId) {
+      shownTab.current = scope.tabId;
+      shownSession.current = pick.session;
+      setReanchor(null);
+      return;
+    }
+    if (shownSession.current === pick.session) return;
+    const prev = shownSession.current;
+    shownSession.current = pick.session;
+    if (suppressAviso.current) {
+      suppressAviso.current = false;
+      return;
+    }
+    if (pick.why === "amarrada" && prev !== null) setReanchor(pick.session);
+  });
+
+  // The aviso is news: it leaves on its own, like a notification.
+  useEffect(() => {
+    if (reanchor === null) return;
+    const timer = window.setTimeout(() => setReanchor(null), AVISO_MS);
+    return () => window.clearTimeout(timer);
+  }, [reanchor]);
+
+  // The transcript of the bound session is gone: the person chooses the next
+  // one from the recent list of the project (never an automatic switch).
+  const openChooser = useCallback(async () => {
+    setChoosing(true);
+    const cwd = scope.cwd;
+    try {
+      const res = cwd
+        ? await invoke<RecentSession[]>("claude_sessions_recent", {
+            cwd,
+            limit: 50,
+            excludeLive: true,
+          })
+        : [];
+      setCandidates(await realSessions(res ?? []));
+    } catch {
+      setCandidates([]);
+    }
+  }, [scope.cwd]);
+
+  const saveTitle = useCallback((session: string, title: string | null) => {
+    void setAiWorkSessionTitle(session, title);
+  }, []);
+
+  const bindCandidate = useCallback(
+    (session: string) => {
+      suppressAviso.current = true;
+      setChoosing(false);
+      setCandidates(null);
+      const bind = scope.bindSessao;
+      if (scope.tabId !== null && bind)
+        bind(scope.tabId, session.toLowerCase());
+    },
+    [scope.bindSessao, scope.tabId],
+  );
+
   const hidden = done.hidden;
   const lastAction = formatClock(feed.lastActionMs, clock) || "--:--:--";
   const showingItems = feed.phase === "live" && feed.items.length > 0;
@@ -864,92 +922,91 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
       data-ai-work-stages={stages.length}
     >
       <header
+        data-ai-work-model={feed.model ?? ""}
         className={cn(
-          "sticky top-0 z-10 -mt-2 flex shrink-0 flex-col gap-1.5 px-1 pb-0.5 pt-2.5",
+          "sticky top-0 z-10 -mt-2 flex shrink-0 flex-col gap-1 px-1 pb-0.5 pt-2.5",
           palette.surface,
         )}
       >
-        <div className="flex min-w-0 items-baseline gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <h1 className="shrink-0 text-[13px] font-semibold text-foreground">
             AI at Work
           </h1>
           <span
-            className="min-w-0 max-w-[45%] shrink-0 truncate text-xs font-medium text-foreground"
+            className="max-w-[30%] shrink-0 truncate text-xs font-medium text-foreground"
             title={scope.cwd ?? ""}
           >
             {scope.tabTitle ?? "aba"}
           </span>
-          {feed.sessionId ? (
+          <SessionDescription
+            session={feed.sessionId}
+            firstPrompt={feed.firstPrompt}
+            namedTitle={
+              feed.sessionId === null
+                ? null
+                : (sessionTitles[feed.sessionId] ?? null)
+            }
+            palette={palette}
+            onSave={saveTitle}
+          />
+          {attention ? (
             <span
+              data-ai-work-attention="1"
               className={cn(
-                "shrink-0 font-mono text-[11px]",
-                palette.metaSurface,
+                "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-px text-[11px] font-medium whitespace-nowrap",
+                palette.attention.pill,
               )}
-              title={`Id da sessão: ${feed.sessionId}`}
+              title="O agente desta aba pediu sua atenção"
             >
-              {feed.sessionId.slice(0, 8)}
+              <HugeiconsIcon icon={Message02Icon} size={12} />
+              Precisa de você
             </span>
           ) : null}
           <span
             className={cn(
-              "ml-auto min-w-0 truncate text-[11px]",
+              "ml-auto flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums",
               palette.metaSurface,
             )}
-            title={ORIGIN_LABEL[pick.why]}
+            title={`Último trabalho desta sessão · horários de ${SAO_PAULO_TZ}`}
           >
-            {ORIGIN_SHORT[pick.why]}
+            <span data-ai-work-last-action>{lastAction}</span>
           </span>
         </div>
-        {feed.sessionId ? (
-          <div className="flex flex-wrap gap-1">
-            {feed.model ? (
-              <Pill className={palette.pill}>{feed.model}</Pill>
-            ) : null}
-            {feed.phase === "live" ? (
-              <Pill
-                live={live ? "1" : "0"}
-                title="Última ação lida do transcript"
-                className={cn(
-                  palette.pill,
-                  live && "font-medium text-foreground",
-                )}
-                dot={live ? palette.done.bg : undefined}
-              >
-                {live ? (
-                  "ao vivo"
-                ) : (
-                  <>
-                    última ação <span data-ai-work-clock>{lastAction}</span>
-                  </>
-                )}
-              </Pill>
-            ) : null}
-            {zones.now.length > 0 ? (
-              <Pill className={palette.pill} dot={palette.running.bg}>
-                {zones.now.length} em andamento
-              </Pill>
-            ) : null}
-            {feed.backgroundAgents > 0 ? (
-              <Pill
-                className={palette.pill}
-                dot={palette.agent.bg}
-                background={feed.backgroundAgents}
-              >
-                {feed.backgroundAgents} em segundo plano
-              </Pill>
-            ) : null}
-            <span
-              className={cn(
-                "ml-auto shrink-0 text-[11px]",
-                palette.metaSurface,
-              )}
-              title={`Todo horário deste painel é de ${SAO_PAULO_TZ}.`}
-            >
-              Horário de Brasília
-            </span>
-          </div>
-        ) : null}
+        <TabStrip
+          tabs={otherTabs}
+          now={clock}
+          palette={palette}
+          onSelect={onSelectTab}
+        />
       </header>
+
+      {reanchor !== null ? (
+        <p
+          data-ai-work-reanchor={reanchor.slice(0, 8)}
+          className="flex shrink-0 items-center gap-2 rounded-xl border border-border bg-card px-3 py-1.5 text-[11px] text-foreground"
+        >
+          <HugeiconsIcon
+            icon={Alert01Icon}
+            size={13}
+            className={cn("mt-px shrink-0", palette.meta)}
+          />
+          <span className="min-w-0 flex-1">
+            Sessão trocada para{" "}
+            <span className="font-mono">{reanchor.slice(0, 8)}</span>.
+          </span>
+          <button
+            type="button"
+            aria-label="Dispensar o aviso"
+            onClick={() => setReanchor(null)}
+            className={cn(
+              "cursor-pointer text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+              palette.metaSurface,
+            )}
+          >
+            <HugeiconsIcon icon={Cancel01Icon} size={13} />
+          </button>
+        </p>
+      ) : null}
 
       {feed.phase === "error" ? (
         <p
@@ -1092,10 +1149,49 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
         ) : feed.phase === "idle" || feed.phase === "loading" ? (
           <Empty title="Lendo a sessão…" palette={palette} />
         ) : feed.phase === "missing" ? (
-          <Empty
-            title="O transcript dessa sessão não existe mais."
-            palette={palette}
-          />
+          <div data-ai-work-missing className="flex flex-1 flex-col">
+            <Empty
+              title="O transcript dessa sessão não existe mais."
+              hint="A aba continua amarrada a ela; nada é trocado sem você pedir."
+              palette={palette}
+            />
+            <div className="flex flex-col gap-1 px-4 pb-3">
+              {choosing ? (
+                candidates === null ? (
+                  <p className={cn("px-1 py-1 text-[11px]", palette.meta)}>
+                    Procurando sessões…
+                  </p>
+                ) : candidates.length === 0 ? (
+                  <p className={cn("px-1 py-1 text-[11px]", palette.meta)}>
+                    Nenhuma outra sessão recente neste projeto.
+                  </p>
+                ) : (
+                  candidates.slice(0, 12).map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      data-ai-work-candidate={id}
+                      onClick={() => bindCandidate(id)}
+                      className={cn(
+                        "flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] outline-none transition-colors duration-[var(--dur-base)] hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary/40",
+                        palette.title,
+                      )}
+                    >
+                      <span className="font-mono">{id.slice(0, 8)}</span>
+                    </button>
+                  ))
+                )
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void openChooser()}
+                  className="cursor-pointer self-start rounded-md px-2 py-1 text-[11px] font-medium text-primary outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary/40"
+                >
+                  Trocar sessão
+                </button>
+              )}
+            </div>
+          </div>
         ) : feed.items.length === 0 ? (
           <Empty title="A sessão ainda não fez nada." palette={palette} />
         ) : (

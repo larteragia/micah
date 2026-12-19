@@ -15,8 +15,7 @@ type TailResponse = {
   created_at?: string | null;
 };
 
-const MSG = (text: string) =>
-  JSON.stringify({ role: "user", content: text });
+const MSG = (text: string) => JSON.stringify({ role: "user", content: text });
 
 function response(over: Partial<TailResponse>): TailResponse {
   return {
@@ -33,7 +32,8 @@ function response(over: Partial<TailResponse>): TailResponse {
   };
 }
 
-const fakeCall = (answers: unknown[]) => vi.fn(() => Promise.resolve(answers.shift()));
+const fakeCall = (answers: unknown[]) =>
+  vi.fn(() => Promise.resolve(answers.shift()));
 
 async function linesOf(chunk: Awaited<ReturnType<CavaloReader["tail"]>>) {
   const fold = createFold("main");
@@ -46,10 +46,17 @@ async function linesOf(chunk: Awaited<ReturnType<CavaloReader["tail"]>>) {
 describe("cavaloReader", () => {
   it("serves the first read whole and answers an unchanged poll with nothing", async () => {
     const call = fakeCall([
-      response({ data: `${MSG("a")}\n${MSG("b")}\n`, total: 2, next_offset: 2, size_bytes: 20 }),
+      response({
+        data: `${MSG("a")}\n${MSG("b")}\n`,
+        total: 2,
+        next_offset: 2,
+        size_bytes: 20,
+      }),
       response({ data: "", total: 2, next_offset: 2, size_bytes: 20 }),
     ]);
-    const reader = new CavaloReader(call as unknown as typeof import("@tauri-apps/api/core").invoke);
+    const reader = new CavaloReader(
+      call as unknown as typeof import("@tauri-apps/api/core").invoke,
+    );
     const first = await reader.tail("tui-demo-real", null, null);
     expect(first.found).toBe(true);
     expect(first.total).toBe(2);
@@ -66,7 +73,12 @@ describe("cavaloReader", () => {
 
   it("serves only the new messages on an append", async () => {
     const call = fakeCall([
-      response({ data: `${MSG("a")}\n`, total: 1, next_offset: 1, size_bytes: 20 }),
+      response({
+        data: `${MSG("a")}\n`,
+        total: 1,
+        next_offset: 1,
+        size_bytes: 20,
+      }),
       response({
         data: `${MSG("b")}\n`,
         total: 2,
@@ -75,10 +87,15 @@ describe("cavaloReader", () => {
         mtime_ms: 2000,
       }),
     ]);
-    const reader = new CavaloReader(call as unknown as typeof import("@tauri-apps/api/core").invoke);
+    const reader = new CavaloReader(
+      call as unknown as typeof import("@tauri-apps/api/core").invoke,
+    );
     await reader.tail("tui-demo-real", null, null);
     const second = await reader.tail("tui-demo-real", 1, null);
-    const parsed = second.data.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const parsed = second.data
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
     expect(parsed).toHaveLength(1);
     // The line is in the feed contract, not the raw message shape.
     expect(parsed[0].message.content[0].text).toBe("b");
@@ -87,13 +104,27 @@ describe("cavaloReader", () => {
 
   it("restarts when the history moved under an already-consumed index", async () => {
     const call = fakeCall([
-      response({ data: `${MSG("a")}\n${MSG("b")}\n`, total: 2, next_offset: 2, size_bytes: 20 }),
+      response({
+        data: `${MSG("a")}\n${MSG("b")}\n`,
+        total: 2,
+        next_offset: 2,
+        size_bytes: 20,
+      }),
       // Same count, different head: a trim at the cap. The reader says
       // restart, the feed resets and asks from 0.
       response({ total: 2, size_bytes: 21, head: MSG("z"), mtime_ms: 3000 }),
-      response({ data: `${MSG("z")}\n${MSG("b")}\n`, total: 2, next_offset: 2, size_bytes: 21, head: MSG("z"), mtime_ms: 3000 }),
+      response({
+        data: `${MSG("z")}\n${MSG("b")}\n`,
+        total: 2,
+        next_offset: 2,
+        size_bytes: 21,
+        head: MSG("z"),
+        mtime_ms: 3000,
+      }),
     ]);
-    const reader = new CavaloReader(call as unknown as typeof import("@tauri-apps/api/core").invoke);
+    const reader = new CavaloReader(
+      call as unknown as typeof import("@tauri-apps/api/core").invoke,
+    );
     await reader.tail("tui-demo-real", null, null);
     const restart = await reader.tail("tui-demo-real", 2, null);
     expect(restart.data).toBe("");
@@ -106,10 +137,17 @@ describe("cavaloReader", () => {
 
   it("restarts when the array shrank past the caller", async () => {
     const call = fakeCall([
-      response({ data: `${MSG("a")}\n`.repeat(5), total: 5, next_offset: 5, size_bytes: 50 }),
+      response({
+        data: `${MSG("a")}\n`.repeat(5),
+        total: 5,
+        next_offset: 5,
+        size_bytes: 50,
+      }),
       response({ total: 2, size_bytes: 21 }),
     ]);
-    const reader = new CavaloReader(call as unknown as typeof import("@tauri-apps/api/core").invoke);
+    const reader = new CavaloReader(
+      call as unknown as typeof import("@tauri-apps/api/core").invoke,
+    );
     await reader.tail("tui-demo-real", null, null);
     const restart = await reader.tail("tui-demo-real", 5, null);
     expect(restart.total).toBe(2);
@@ -119,11 +157,24 @@ describe("cavaloReader", () => {
 
   it("keeps the last good view on a torn copy", async () => {
     const call = fakeCall([
-      response({ data: `${MSG("a")}\n`, total: 1, next_offset: 1, size_bytes: 20 }),
-      response({ parse_error: true, total: 0, data: "", size_bytes: 22, mtime_ms: 4000 }),
+      response({
+        data: `${MSG("a")}\n`,
+        total: 1,
+        next_offset: 1,
+        size_bytes: 20,
+      }),
+      response({
+        parse_error: true,
+        total: 0,
+        data: "",
+        size_bytes: 22,
+        mtime_ms: 4000,
+      }),
       response({ data: "", total: 1, size_bytes: 20, mtime_ms: 1000 }),
     ]);
-    const reader = new CavaloReader(call as unknown as typeof import("@tauri-apps/api/core").invoke);
+    const reader = new CavaloReader(
+      call as unknown as typeof import("@tauri-apps/api/core").invoke,
+    );
     await reader.tail("tui-demo-real", null, null);
     const torn = await reader.tail("tui-demo-real", 1, null);
     expect(torn.found).toBe(true);
@@ -138,12 +189,29 @@ describe("cavaloReader", () => {
 
   it("gives a sub-agent stream the session carimbo even without its own metadata", async () => {
     const call = fakeCall([
-      response({ created_at: "2026-12-16T18:00:00.000Z", data: `${MSG("pergunta")}\n`, total: 1, next_offset: 1 }),
-      response({ created_at: null, head: MSG("tarefa"), data: `${MSG("tarefa")}\n`, total: 1, next_offset: 1 }),
+      response({
+        created_at: "2026-12-16T18:00:00.000Z",
+        data: `${MSG("pergunta")}\n`,
+        total: 1,
+        next_offset: 1,
+      }),
+      response({
+        created_at: null,
+        head: MSG("tarefa"),
+        data: `${MSG("tarefa")}\n`,
+        total: 1,
+        next_offset: 1,
+      }),
     ]);
-    const reader = new CavaloReader(call as unknown as typeof import("@tauri-apps/api/core").invoke);
+    const reader = new CavaloReader(
+      call as unknown as typeof import("@tauri-apps/api/core").invoke,
+    );
     await reader.tail("tui-demo-real", null, null);
-    const agent = await reader.tail("tui-demo-real", null, "subagent-tui-demo-real-1797293917948");
+    const agent = await reader.tail(
+      "tui-demo-real",
+      null,
+      "subagent-tui-demo-real-1797293917948",
+    );
     const fold = await linesOf(agent);
     expect(fold.items[0].ts).toBe("2026-12-16T18:00:00.000Z");
     expect(call).toHaveBeenCalledWith("cavalo_session_tail", {
@@ -156,10 +224,16 @@ describe("cavaloReader", () => {
   it("maps the sub-agent listing to the reader contract", async () => {
     const call = vi.fn(() =>
       Promise.resolve([
-        { agent_id: "subagent-tui-demo-real-1797293917948", size_bytes: 2, mtime_ms: 1234 },
+        {
+          agent_id: "subagent-tui-demo-real-1797293917948",
+          size_bytes: 2,
+          mtime_ms: 1234,
+        },
       ]),
     );
-    const reader = new CavaloReader(call as unknown as typeof import("@tauri-apps/api/core").invoke);
+    const reader = new CavaloReader(
+      call as unknown as typeof import("@tauri-apps/api/core").invoke,
+    );
     const listed = await reader.subagents("tui-demo-real");
     expect(listed).toEqual([
       {
@@ -178,7 +252,9 @@ describe("cavaloReader", () => {
       response({ created_at: "2026-12-16T18:00:00.000Z", total: 1 }),
       response({ created_at: "2026-12-16T18:00:00.000Z", total: 1 }),
     ]);
-    const reader = new CavaloReader(call as unknown as typeof import("@tauri-apps/api/core").invoke);
+    const reader = new CavaloReader(
+      call as unknown as typeof import("@tauri-apps/api/core").invoke,
+    );
     await reader.tail("tui-demo-real", null, null);
     reader.forget("tui-demo-real");
     // The cache (and with it the carimbo learned from the session) is gone:
@@ -195,7 +271,9 @@ describe("cavaloReader", () => {
     ];
     const data = `${memory.map((m) => JSON.stringify(m)).join("\n")}\n`;
     const call = fakeCall([response({ data, total: 2, next_offset: 2 })]);
-    const reader = new CavaloReader(call as unknown as typeof import("@tauri-apps/api/core").invoke);
+    const reader = new CavaloReader(
+      call as unknown as typeof import("@tauri-apps/api/core").invoke,
+    );
     const chunk = await reader.tail("tui-demo-real", null, null);
     const fold = createFold("main");
     for (const line of chunk.data.split("\n")) {

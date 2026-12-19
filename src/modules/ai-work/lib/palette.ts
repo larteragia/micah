@@ -34,7 +34,13 @@ import type { Theme } from "@/modules/theme";
 
 export type Variant = "light" | "dark";
 
-export type PaletteRole = "running" | "done" | "error" | "created" | "agent";
+export type PaletteRole =
+  | "running"
+  | "done"
+  | "error"
+  | "created"
+  | "agent"
+  | "attention";
 
 /** Classes of one role: colored text, a pill, a type badge and a solid mark. */
 export type PaletteTone = {
@@ -79,6 +85,13 @@ const LIGHT: Record<PaletteRole, PaletteTone> = {
     rail: "border-l-orange-700",
     bg: "bg-orange-700",
   },
+  attention: {
+    text: "text-amber-700",
+    pill: "bg-amber-500/10 text-amber-800",
+    badge: "bg-amber-500/10 text-amber-800",
+    rail: "border-l-amber-700",
+    bg: "bg-amber-700",
+  },
   agent: {
     text: "text-indigo-700",
     pill: "bg-indigo-500/10 text-indigo-700",
@@ -116,6 +129,13 @@ const DARK: Record<PaletteRole, PaletteTone> = {
     badge: "bg-orange-500/15 text-orange-400",
     rail: "border-l-orange-400",
     bg: "bg-orange-400",
+  },
+  attention: {
+    text: "text-amber-300",
+    pill: "bg-amber-400/10 text-amber-300",
+    badge: "bg-amber-400/10 text-amber-300",
+    rail: "border-l-amber-400",
+    bg: "bg-amber-400",
   },
   agent: {
     text: "text-indigo-400",

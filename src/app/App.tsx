@@ -40,6 +40,7 @@ import {
 import { FileExplorer, type FileExplorerHandle } from "@/modules/explorer";
 import { openNewWindow } from "@/modules/window/openNewWindow";
 import type { GitHistorySearchHandle } from "@/modules/git-history";
+import type { Tab } from "@/modules/tabs/lib/useTabs";
 import {
   Header,
   type SearchInlineHandle,
@@ -317,9 +318,7 @@ export default function App() {
       .getState()
       .spaces.find((s) => s.id === activeSpaceId);
     if (meta) void adoptWorkspaceEnv(meta.env);
-    const inSpace = tabsRef.current.filter(
-      (t) => t.spaceId === activeSpaceId,
-    );
+    const inSpace = tabsRef.current.filter((t) => t.spaceId === activeSpaceId);
     if (inSpace.length === 0) return;
     // Keep the active tab if it already belongs to the newly active space (a
     // cross-space jump set it explicitly); else fall to the space's last tab.
@@ -337,10 +336,7 @@ export default function App() {
   const [switcherOpen, setSwitcherOpen] = useState(false);
 
   const spaceTabs = useMemo(
-    () =>
-      tabs.filter(
-        (t) => t.spaceId === (activeSpaceId ?? DEFAULT_SPACE_ID),
-      ),
+    () => tabs.filter((t) => t.spaceId === (activeSpaceId ?? DEFAULT_SPACE_ID)),
     [tabs, activeSpaceId],
   );
 
@@ -932,6 +928,14 @@ export default function App() {
     [setLeafResume],
   );
 
+  // AI at Work binds the tab to its session once; from there only the tab's
+  // own pane events (its Claude, a /clear, a resume) re-anchor it. The
+  // binding rides the tab, so it persists in micah-spaces.json.
+  const bindSessao = useCallback(
+    (tabId: number, session: string) => updateTab(tabId, { sessao: session }),
+    [updateTab],
+  );
+
   const aiWorkScope = useMemo<TabScope>(() => {
     const tab = tabs.find((t) => t.id === aiWorkTabId);
     const terminal = tab?.kind === "terminal" ? tab : null;
@@ -949,8 +953,31 @@ export default function App() {
       visibleLeafIds: terminal ? leafIds(terminal.paneTree) : [],
       resolveLeafResume,
       anchorLeaf,
+      tabSessao: terminal?.sessao ?? null,
+      bindSessao: bindSessao,
     };
-  }, [tabs, aiWorkTabId, anchoredLeaves, resolveLeafResume, anchorLeaf]);
+  }, [
+    tabs,
+    aiWorkTabId,
+    anchoredLeaves,
+    resolveLeafResume,
+    anchorLeaf,
+    bindSessao,
+  ]);
+
+  // The strip of the AI at Work: the terminal tabs of this space other than
+  // the one on screen (private tabs carry no agent signal to show).
+  const aiWorkOtherTabs = useMemo(
+    () =>
+      tabs.filter(
+        (t) =>
+          t.kind === "terminal" &&
+          !t.private &&
+          t.spaceId === activeSpaceId &&
+          t.id !== aiWorkTabId,
+      ) as Extract<Tab, { kind: "terminal" }>[],
+    [tabs, activeSpaceId, aiWorkTabId],
+  );
 
   const handleCloseTabOrPane = useCallback(() => {
     const t = tabsRef.current.find((x) => x.id === activeId);
@@ -1569,6 +1596,8 @@ export default function App() {
                       active={aiWorkPanel.open}
                       scope={aiWorkScope}
                       onOpenFile={openWorkFile}
+                      otherTabs={aiWorkOtherTabs}
+                      onSelectTab={setActiveId}
                     />
                   </div>
                 </ResizablePanel>
@@ -1740,6 +1769,7 @@ export default function App() {
             activeId={activeId}
             onActivate={onActivateAgent}
             setLeafResume={setLeafResume}
+            bindSessao={bindSessao}
           />
           <Toaster position="bottom-right" />
 

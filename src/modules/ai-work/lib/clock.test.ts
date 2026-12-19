@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { formatClock, idleHours, partsAtUtc3, SAO_PAULO_TZ } from "./clock";
+import {
+  formatClock,
+  idleHours,
+  partsAtUtc3,
+  SAO_PAULO_TZ,
+  ageText,
+  runningFor,
+} from "./clock";
 
 /** 02:22:02Z is 23:22:02 of the day before in São Paulo: the last carimbo of the agent that was stopped. */
 const TS = Date.UTC(2026, 11, 9, 2, 22, 2);
@@ -154,5 +161,22 @@ describe("idleHours", () => {
     expect(idleHours(0)).toBe(1);
     expect(idleHours(-HOUR)).toBe(1);
     expect(idleHours(Number.NaN)).toBe(1);
+  });
+});
+
+describe("idades curtas (faixa e cronometro)", () => {
+  it("ageText diz agora, minutos, horas e dias", () => {
+    expect(ageText(null)).toBe("");
+    expect(ageText(0)).toBe("agora");
+    expect(ageText(59_000)).toBe("agora");
+    expect(ageText(120_000)).toBe("há 2 min");
+    expect(ageText(3 * 3_600_000)).toBe("há 3 h");
+    expect(ageText(2 * 24 * 3_600_000)).toBe("há 2 d");
+    expect(ageText(-5)).toBe("");
+  });
+  it("runningFor cronometra sem minuto zero", () => {
+    expect(runningFor(30_000)).toBe("agora");
+    expect(runningFor(12 * 60_000)).toBe("12 min");
+    expect(runningFor(65 * 60_000)).toBe("1 h 05");
   });
 });

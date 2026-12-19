@@ -135,83 +135,6 @@ pub fn pane_path(key: &str) -> Option<String> {
         .filter(|p| std::path::Path::new(p).is_dir())
 }
 
-/// The user service that OWNS the aba tmux server: started from the session,
-/// a tmux server lives in the desktop session's scope and dies with it
-/// (measured 19/12 13:30:32 — a logout stopped `app-gnome-Micah-*.scope` and
-/// every `tmux-spawn-*.scope`, killing the server and all tab sessions with
-/// it). A `systemd --user` service puts the server under `user@1000.service`,
-/// which survives session teardown; with linger it survives even with no
-/// session at all. The backend writes and starts it best-effort before any
-/// client spawn: when the service already owns the server this is a no-op
-/// (`start-server` attaches to the live one).
-const SERVICE_UNIT: &str = "\
-[Unit]
-Description=Micah aba tmux server (sessoes das abas do app sobrevivem ao fechamento)
-
-[Service]
-Type=oneshot
-# `start-server` keeps a server alive with no sessions; never ExecStop: the
-# server belongs to the user, not to this unit's lifecycle.
-ExecStart=/usr/bin/tmux -L micah-aba -f %h/.cache/micah/tmux/abas.conf start-server
-RemainAfterExit=yes
-
-[Install]
-WantedBy=default.target
-";
-
-static SERVICE_ENSURED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Write the unit and make sure the service is active. Best-effort: a box
-/// without a systemd user manager (or with tmux absent) just keeps the old
-/// session-scoped behaviour. Returns quietly; failures are logged once.
-pub fn ensure_service() {
-    if SERVICE_ENSURED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
-    #[cfg(unix)]
-    {
-        if std::env::var_os("MICAH_NO_TMUX").is_some() {
-            return;
-        }
-        let home = match dirs::home_dir() {
-            Some(h) => h,
-            None => return,
-        };
-        let dir = home.join(".config").join("systemd").join("user");
-        let unit = dir.join("micah-aba.service");
-        if !dir.is_dir() && std::fs::create_dir_all(&dir).is_err() {
-            log::info!("aba: sem ~/.config/systemd/user, server fica no scope da sessão");
-            return;
-        }
-        let same = std::fs::read_to_string(&unit)
-            .map(|existing| existing == SERVICE_UNIT)
-            .unwrap_or(false);
-        if !same && std::fs::write(&unit, SERVICE_UNIT).is_err() {
-            log::warn!("aba: não escrevi {}", unit.display());
-            return;
-        }
-        // Unit changed on disk: the manager needs a reload before start.
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "daemon-reload"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        match std::process::Command::new("systemctl")
-            .args(["--user", "enable", "--now", "micah-aba.service"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-        {
-            Ok(s) if s.success() => {
-                log::info!("aba: server garantido pelo serviço de usuário micah-aba.service");
-            }
-            _ => {
-                log::info!("aba: systemd --user indisponível, server fica no scope da sessão");
-            }
-        }
-    }
-}
-
 /// The config the aba server starts with (best effort; the file only matters
 /// on server start and later calls see it already written).
 pub fn ensure_config() -> Result<PathBuf, String> {
@@ -267,9 +190,7 @@ pub fn client_command(
     program: &str,
     args: &[String],
 ) -> Result<(String, Vec<String>), String> {
-    // Config first (the unit's ExecStart points at it), then the service.
     let config = ensure_config()?;
-    ensure_service();
     let name = session_name(key);
     // The dedicated socket comes FIRST: without it the client would land on
     // the user's default tmux server (or, with $TMUX still around, on whoever

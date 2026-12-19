@@ -19,10 +19,22 @@ const foldOf = (messages: readonly unknown[]): Fold => {
 
 describe("cavaloTranscript", () => {
   it("session ids follow the slug whitelist", () => {
-    for (const good of ["guardas-prod-e2", "lab-saude-tui-15out", "A1_b", "spawn-1797293917948"]) {
+    for (const good of [
+      "guardas-prod-e2",
+      "lab-saude-tui-15out",
+      "A1_b",
+      "spawn-1797293917948",
+    ]) {
       expect(isCavaloSessionId(good)).toBe(true);
     }
-    for (const bad of ["", "a/b", "..", ".escondido", "a b", "3f8a1c2e-9b4d-4f6a-8e2c-1a5d7b9c0e42"]) {
+    for (const bad of [
+      "",
+      "a/b",
+      "..",
+      ".escondido",
+      "a b",
+      "3f8a1c2e-9b4d-4f6a-8e2c-1a5d7b9c0e42",
+    ]) {
       expect(isCavaloSessionId(bad)).toBe(false);
     }
   });
@@ -67,10 +79,19 @@ describe("cavaloTranscript", () => {
         role: "assistant",
         content: "",
         tool_calls: [
-          { id: "call_x", type: "function", function: { name: "shell", arguments: "{\"command\":\"x\"}" } },
+          {
+            id: "call_x",
+            type: "function",
+            function: { name: "shell", arguments: '{"command":"x"}' },
+          },
         ],
       },
-      { role: "tool", content: "Error: estourou o prazo", name: "shell", tool_call_id: "call_x" },
+      {
+        role: "tool",
+        content: "Error: estourou o prazo",
+        name: "shell",
+        tool_call_id: "call_x",
+      },
     ];
     const fold = foldOf(messages);
     expect(fold.items[0].status).toBe("error");
@@ -82,7 +103,11 @@ describe("cavaloTranscript", () => {
         role: "assistant",
         content: "",
         tool_calls: [
-          { id: "call_y", type: "function", function: { name: "smartthings", arguments: "{}" } },
+          {
+            id: "call_y",
+            type: "function",
+            function: { name: "smartthings", arguments: "{}" },
+          },
         ],
       },
     ];
@@ -92,11 +117,27 @@ describe("cavaloTranscript", () => {
   });
 
   it("drops messages that carry nothing visible", () => {
-    expect(cavaloMessageLines({ role: "system", content: "x" }, CREATED_AT)).toEqual([]);
-    expect(cavaloMessageLines({ role: "assistant", content: "" }, CREATED_AT)).toEqual([]);
-    expect(cavaloMessageLines({ role: "user", content: "   " }, CREATED_AT)).toEqual([]);
-    expect(cavaloMessageLines({ role: "tool", content: "x", tool_call_id: "" }, CREATED_AT)).toEqual([]);
-    expect(cavaloMessagesToLines([null, 42, { role: "user", content: "oi" }], CREATED_AT)).toHaveLength(1);
+    expect(
+      cavaloMessageLines({ role: "system", content: "x" }, CREATED_AT),
+    ).toEqual([]);
+    expect(
+      cavaloMessageLines({ role: "assistant", content: "" }, CREATED_AT),
+    ).toEqual([]);
+    expect(
+      cavaloMessageLines({ role: "user", content: "   " }, CREATED_AT),
+    ).toEqual([]);
+    expect(
+      cavaloMessageLines(
+        { role: "tool", content: "x", tool_call_id: "" },
+        CREATED_AT,
+      ),
+    ).toEqual([]);
+    expect(
+      cavaloMessagesToLines(
+        [null, 42, { role: "user", content: "oi" }],
+        CREATED_AT,
+      ),
+    ).toHaveLength(1);
   });
 
   it("parses broken tool arguments into an empty input", () => {
@@ -105,7 +146,11 @@ describe("cavaloTranscript", () => {
         role: "assistant",
         content: "",
         tool_calls: [
-          { id: "call_z", type: "function", function: { name: "shell", arguments: "{quebrado" } },
+          {
+            id: "call_z",
+            type: "function",
+            function: { name: "shell", arguments: "{quebrado" },
+          },
         ],
       },
     ];

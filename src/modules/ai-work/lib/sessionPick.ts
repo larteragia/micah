@@ -14,6 +14,7 @@ import type { Tab } from "@/modules/tabs/lib/useTabs";
 export type SessionPick = {
   session: string | null;
   why:
+    | "amarrada"
     | "focused-leaf"
     | "single-anchored"
     | "ambiguous"
@@ -24,6 +25,11 @@ export type SessionPick = {
     | "maintenance"
     | "none";
 };
+
+/** The pick of a tab that already has its session bound: it never re-resolves. */
+export function boundPick(session: string): SessionPick {
+  return { session, why: "amarrada" };
+}
 
 /**
  * The focused pane of the tab decides; with no resolvable focus, exactly one
@@ -71,6 +77,8 @@ export function resolveSession(
   }
   return anchored;
 }
+
+import { isClaudeSessionId } from "@/modules/terminal/lib/claudeResume";
 
 /**
  * A TUI session of the mirror is the fallback when the tab has no Claude
@@ -132,7 +140,41 @@ export function absentStatus(synced: boolean): "missing" | "absent" {
   return synced ? "missing" : "absent";
 }
 
+/**
+ * The session a tab WITHOUT a binding adopts as its first one: whatever the
+ * chain resolved, as long as it is a real Claude session id. A binding is
+ * permanent, so a mirror slug (the Cavalo TUI) is never bound - the mirror
+ * is a live window, not a conversation of this tab.
+ */
+export function firstBindDecision(
+  bound: string | null,
+  chain: SessionPick,
+): string | null {
+  if (bound !== null) return null;
+  if (chain.session === null || !isClaudeSessionId(chain.session)) return null;
+  return chain.session.toLowerCase();
+}
+
+/**
+ * The session a BOUND tab moves to when its own focused pane says so: the
+ * session its Claude now drives, only when it is not the one already bound.
+ * Anything else on the machine - a newer transcript of the same directory,
+ * another pane's claude - never reaches this decision, because a bound tab
+ * runs no directory lookup and the live resolution reads the pane's own
+ * PTY tree.
+ */
+export function reanchorDecision(
+  bound: string | null,
+  live: SessionPick | null,
+): string | null {
+  if (bound === null || live === null || live.session === null) return null;
+  if (!isClaudeSessionId(live.session)) return null;
+  const next = live.session.toLowerCase();
+  return next !== bound ? next : null;
+}
+
 export const ORIGIN_LABEL: Record<SessionPick["why"], string> = {
+  amarrada: "sessão amarrada à aba",
   "focused-leaf": "sessão ancorada no painel focado",
   "single-anchored": "sessão ancorada na aba",
   ambiguous: "dois painéis com sessão e nenhum focado",
