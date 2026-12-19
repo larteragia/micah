@@ -1,3 +1,4 @@
+pub(crate) mod aba;
 pub(crate) mod agent_detect;
 pub(crate) mod claude_proc;
 mod da_filter;
@@ -40,6 +41,14 @@ impl Default for PtyState {
     }
 }
 
+/// One pane's foreground job: the PTY process-group leader the claude search
+/// walks, plus the aba session name when the pane runs inside tmux (then the
+/// claude lives under the tmux server, not under this leader).
+pub struct ForegroundJob {
+    pub leader: u32,
+    pub aba: Option<String>,
+}
+
 impl PtyState {
     pub(super) fn take(&self, id: u32) -> Option<Arc<Session>> {
         self.owners.write().unwrap().remove(&id);
@@ -50,6 +59,15 @@ impl PtyState {
     /// roots under which each pane's own Claude is searched, so one caller
     /// can know what every pane drives without asking them one by one.
     pub fn foreground_job_leaders(&self) -> Vec<u32> {
+        self.foreground_jobs()
+            .into_iter()
+            .map(|job| job.leader)
+            .collect()
+    }
+
+    /// The same jobs with their aba session names, so the caller can also
+    /// search inside the tmux session the pane is attached to.
+    pub fn foreground_jobs(&self) -> Vec<ForegroundJob> {
         #[cfg(target_os = "linux")]
         {
             let sessions = self.sessions.read().unwrap();
@@ -62,7 +80,10 @@ impl PtyState {
                     }
                     let leader = session.master.lock().unwrap().process_group_leader();
                     match leader {
-                        Some(pid) if pid > 0 && pid as u32 != shell_pid => Some(pid as u32),
+                        Some(pid) if pid > 0 && pid as u32 != shell_pid => Some(ForegroundJob {
+                            leader: pid as u32,
+                            aba: session.aba.clone(),
+                        }),
                         _ => None,
                     }
                 })
@@ -125,12 +146,19 @@ pub async fn pty_open(
     blocks: Option<bool>,
     shell: Option<String>,
     pane_id: Option<u32>,
+    aba: Option<String>,
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<u32, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let blocks = blocks.unwrap_or(false);
     let cwd = user_spawn_cwd_or_home(&registry, cwd.as_deref(), &workspace);
+    // The aba key crosses IPC from micah-spaces.json: only a validated uuid
+    // becomes a tmux session name (aba.rs drops the rest to the plain shell).
+    let aba = match (aba, workspace.is_wsl(), blocks) {
+        (Some(key), false, false) if aba::valid_key(&key) => Some(key),
+        _ => None,
+    };
     // A Windows helper cannot execute inside WSL without explicit path and
     // network translation. Do not inject credentials for a broken command.
     let owner = window.label().to_string();
@@ -156,6 +184,7 @@ pub async fn pty_open(
             blocks,
             shell,
             control_env,
+            aba,
             on_data,
             on_exit,
         )
@@ -192,6 +221,78 @@ pub async fn pty_open(
     }
     log::info!("pty opened id={id} cols={cols} rows={rows}");
     Ok(id)
+}
+
+/// Is each leaf's aba session alive, and is a Claude running in it? The
+/// restore gate: a session alive WITH a live Claude must never receive the
+/// typed `claude --resume` replay (that would inject a prompt into a
+/// running session); a session alive WITHOUT Claude means the pane is at a
+/// shell prompt and the replay is the right thing; no session (reboot, tmux
+/// gone) falls back to the plain-shell replay. Non-unix: everything false.
+///
+/// `claude_session` and `cwd` also compensate what cannot cross the tmux
+/// boundary (measured on tmux 3.6: OSC 7/133/777 are all consumed by the
+/// server): the session id comes from the command line or from the pick's
+/// own written-since-start doctrine, the cwd from tmux's pane tracking.
+#[derive(serde::Serialize)]
+pub struct AbaStatus {
+    pub session: bool,
+    pub claude: bool,
+    /// Session id the live Claude drives: named on its command line, else
+    /// claimed from the transcripts it has written since it started.
+    pub claude_session: Option<String>,
+    /// tmux's own pane cwd tracking (the OSC 7 that never crosses tmux).
+    pub cwd: Option<String>,
+}
+
+#[tauri::command]
+pub async fn pty_aba_status(keys: Vec<String>) -> Vec<AbaStatus> {
+    let keys: Vec<String> = keys
+        .into_iter()
+        .filter(|k| aba::valid_key(k))
+        .take(64)
+        .collect();
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        keys.into_iter()
+            .map(|key| {
+                let session = aba::session_exists(&key) && aba::enabled();
+                let claude = if session {
+                    claude_proc::claude_in_aba(&key)
+                } else {
+                    None
+                };
+                let claude_session = claude
+                    .as_ref()
+                    .and_then(|c| c.session.clone())
+                    .or_else(|| claimed_for(&claude));
+                AbaStatus {
+                    session,
+                    claude_session,
+                    claude: claude.is_some(),
+                    cwd: if session { aba::pane_path(&key) } else { None },
+                }
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// The transcript claim for a claude whose command line names nothing, in
+/// the pane's own cwd — the same doctrine the cross-pane pick guard uses.
+fn claimed_for(claude: &Option<claude_proc::ClaudeProcess>) -> Option<String> {
+    let process = claude.as_ref()?;
+    let home = dirs::home_dir()?;
+    let cwd = claude_proc::process_cwd(process.pid);
+    let live = claude_proc::LiveClaude {
+        process: process.clone(),
+        cwd,
+    };
+    let claimed = crate::modules::fs::claude_session::claimed_sessions(&home, &[live]);
+    claimed.into_iter().next()
 }
 
 // Input is the latency-critical path: raw body + id header skips JSON
@@ -361,12 +462,20 @@ pub fn pty_claude_process(
     {
         let shell_pid = session.shell_pid;
         let leader = session.master.lock().unwrap().process_group_leader();
-        Ok(match leader {
+        let under = match leader {
             Some(pid) if pid > 0 && pid as u32 != shell_pid => {
                 claude_proc::claude_under(pid as u32)
             }
             _ => None,
-        })
+        };
+        // A pane inside tmux has the client under this PTY; its Claude lives
+        // under the tmux server, so the aba session is the real root.
+        if under.is_none() {
+            if let Some(key) = &session.aba {
+                return Ok(claude_proc::claude_in_aba(key));
+            }
+        }
+        Ok(under)
     }
     #[cfg(not(target_os = "linux"))]
     {

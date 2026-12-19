@@ -313,6 +313,7 @@ pub fn run() {
         .manage(LaunchFiles(Mutex::new(launch.files)))
         .invoke_handler(tauri::generate_handler![
             pty::pty_open,
+            pty::pty_aba_status,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_close,

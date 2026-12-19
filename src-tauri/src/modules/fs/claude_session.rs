@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::modules::pty::PtyState;
 use crate::modules::pty::agent_detect::is_uuid;
-use crate::modules::pty::claude_proc::{LiveClaude, live_claudes};
+use crate::modules::pty::claude_proc::{LiveClaude, live_claudes_jobs};
 
 /// Per-poll ceiling; a session mid-burst catches up over a few polls.
 const MAX_CHUNK: u64 = 256 * 1024;
@@ -647,7 +647,7 @@ const START_SLACK_MS: u64 = 5000;
 /// named on the command line, else the newest session of their own cwd
 /// written since they started, under their own config dir only. A claude
 /// without a readable cwd claims nothing.
-fn claimed_sessions(home: &Path, live: &[LiveClaude]) -> Vec<String> {
+pub(crate) fn claimed_sessions(home: &Path, live: &[LiveClaude]) -> Vec<String> {
     let mut out = Vec::new();
     for claude in live {
         if let Some(session) = &claude.process.session {
@@ -733,7 +733,12 @@ pub async fn claude_sessions_recent(
     let mut seen = std::collections::HashSet::new();
     out.retain(|s| seen.insert(s.session_id.clone()));
     if exclude_live.unwrap_or(false) {
-        let claimed = claimed_sessions(&home, &live_claudes(&state.foreground_job_leaders()));
+        let jobs: Vec<(u32, Option<String>)> = state
+            .foreground_jobs()
+            .into_iter()
+            .map(|job| (job.leader, job.aba))
+            .collect();
+        let claimed = claimed_sessions(&home, &live_claudes_jobs(&jobs));
         out = without_live_claimed(out, &claimed);
     }
     if let Some(since) = written_since_ms {
@@ -1726,7 +1731,10 @@ mod tests {
         // never spun forever.
         let mut found = Vec::new();
         for _ in 0..40 {
-            found = crate::modules::pty::claude_proc::live_claudes(&[child_a.id(), child_b.id()]);
+            found = crate::modules::pty::claude_proc::live_claudes_jobs(&[
+                (child_a.id(), None),
+                (child_b.id(), None),
+            ]);
             if found.len() == 2 {
                 break;
             }

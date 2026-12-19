@@ -24,6 +24,7 @@ import {
   registerPromptTracker,
 } from "./osc-handlers";
 import { openPty, type PtySession } from "./pty-bridge";
+import { peekLeafAba } from "./panes";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
 import {
@@ -573,6 +574,10 @@ async function openPtyForSession(
     s.blocks,
     usePreferencesStore.getState().terminalShell || undefined,
     leafId,
+    // Detached tmux identity of this pane: the PTY runs the tmux client, so
+    // closing the app detaches instead of killing the work. Blocks tabs stay
+    // on the plain PTY (their OSC 133 machine does not cross tmux).
+    s.blocks ? null : peekLeafAba(leafId),
   );
   // Only resize if the bound dims changed during the spawn: a same-size
   // ResizePseudoConsole during conhost warmup is a known ConPTY trigger for

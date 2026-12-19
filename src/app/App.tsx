@@ -87,6 +87,7 @@ import { StatusBar } from "@/modules/statusbar";
 import {
   TabSwitcherHud,
   useClaudeResumeInjection,
+  useAbaSync,
   useTabSwitcher,
   useTabs,
   useWindowTitle,
@@ -291,6 +292,19 @@ export default function App() {
   });
 
   useClaudeResumeInjection(tabs);
+
+  // tmux-backed panes get their cwd and Claude anchor from the backend (the
+  // shell's OSC signals never cross the tmux boundary); the restore gate in
+  // useClaudeResumeInjection keeps the replay off live sessions.
+  const abaSyncApply = useMemo(
+    () => ({
+      setLeafResume: (leafId: number, session: string) =>
+        setLeafResume(leafId, session),
+      setLeafCwd: (leafId: number, cwd: string) => setLeafCwd(leafId, cwd),
+    }),
+    [setLeafResume, setLeafCwd],
+  );
+  useAbaSync(tabs, activeId, abaSyncApply);
 
   const prevSpaceRef = useRef(activeSpaceId);
   useEffect(() => {

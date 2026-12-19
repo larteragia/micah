@@ -44,6 +44,9 @@ pub struct Session {
     //      is dead and conhost has nothing left to drain.
     #[cfg(windows)]
     _job: Option<crate::modules::proc::job::ProcessJob>,
+    /// The aba tmux session this pane runs inside, when any. The claude
+    /// search walks the tmux pane's tree, not this PTY's.
+    pub aba: Option<String>,
     /// PID of the shell process. 0 means unknown; callers must skip checks when 0.
     pub shell_pid: u32,
     pub killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -109,6 +112,7 @@ pub fn spawn(
     blocks: bool,
     shell: Option<String>,
     control: Option<crate::modules::control::ShellControlEnv>,
+    aba: Option<String>,
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<(Arc<Session>, PtySize), String> {
@@ -134,7 +138,7 @@ pub fn spawn(
         }
     }
 
-    let cmd = shell_init::build_command(cwd, workspace, blocks, shell, control)?;
+    let cmd = shell_init::build_command(cwd, workspace, blocks, shell, control, aba.clone())?;
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(pair.slave);
 
@@ -167,6 +171,7 @@ pub fn spawn(
     let session = Arc::new(Session {
         #[cfg(windows)]
         _job: job,
+        aba,
         shell_pid,
         killer: Mutex::new(killer),
         writer: writer.clone(),
@@ -352,6 +357,7 @@ mod tests {
             Arc::new(Mutex::new(pair.master.take_writer().expect("writer")));
 
         let session = Arc::new(Session {
+            aba: None,
             shell_pid: child.process_id().unwrap_or(0),
             killer: Mutex::new(killer),
             writer,
@@ -401,6 +407,7 @@ mod tests {
             Arc::new(Mutex::new(pair.master.take_writer().expect("writer")));
 
         let session = Arc::new(Session {
+            aba: None,
             shell_pid: 0,
             killer: Mutex::new(killer),
             writer,

@@ -1,6 +1,7 @@
 import { isClaudeSessionId } from "@/modules/terminal/lib/claudeResume";
 import {
   isLeaf,
+  newLeafKey,
   type PaneNode,
   type SplitDir,
 } from "@/modules/terminal/lib/panes";
@@ -13,7 +14,13 @@ import type {
 } from "@/modules/tabs/lib/useTabs";
 
 export type SerializedNode =
-  | { kind: "leaf"; cwd?: string; active?: boolean; resume?: string }
+  | {
+      kind: "leaf";
+      cwd?: string;
+      active?: boolean;
+      resume?: string;
+      aba?: string;
+    }
   | { kind: "split"; dir: SplitDir; children: SerializedNode[] };
 
 // `pane` was written by builds up to 0.8.8, when the left panel hosted file
@@ -51,6 +58,7 @@ function serializeNode(node: PaneNode, activeLeafId: number): SerializedNode {
       ...(node.cwd !== undefined && { cwd: node.cwd }),
       ...(node.id === activeLeafId && { active: true }),
       ...(node.resume !== undefined && { resume: node.resume }),
+      ...(node.aba !== undefined && { aba: node.aba }),
     };
   }
   return {
@@ -152,6 +160,9 @@ function hydrateNode(
       // A poisoned spaces.json must never reach the shell: only a strict
       // UUID survives hydration.
       ...(isClaudeSessionId(node.resume) && { resume: node.resume }),
+      // Same poison rule for the tmux identity; leaves from older builds
+      // (no aba on disk) get a fresh key here and persist it on the next save.
+      aba: isClaudeSessionId(node.aba) ? node.aba : newLeafKey(),
     };
   }
   const children = node.children.map((c) => hydrateNode(c, allocId, acc));
@@ -251,7 +262,12 @@ export function freshTerminalTab(
     cold: true,
     title: cwd ? basename(cwd) : "shell",
     cwd: cwd ?? undefined,
-    paneTree: { kind: "leaf", id: leafId, ...(cwd && { cwd }) },
+    paneTree: {
+      kind: "leaf",
+      id: leafId,
+      aba: newLeafKey(),
+      ...(cwd && { cwd }),
+    },
     activeLeafId: leafId,
   };
 }

@@ -196,10 +196,12 @@ fn claude_in_tree(
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::collections::HashSet;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
     use super::{ClaudeProcess, ProcessFacts, ProcRow, claude_in_tree, parse_stat};
+    use crate::modules::pty::aba;
 
     /// Every process of this user: nobody else's command line can be read.
     fn proc_table() -> Vec<ProcRow> {
@@ -278,22 +280,45 @@ mod linux {
         claude_in_tree(&proc_table(), leader, boot_ms, tick_ms, facts)
     }
 
-    /// The interactive Claude of every job in `leaders`, from ONE /proc walk:
-    /// a poll that asks every pane must not re-read the whole table per pane.
-    pub(crate) fn live_claudes(leaders: &[u32]) -> Vec<super::LiveClaude> {
-        let table = proc_table();
+    /// The Claude inside the pane's aba tmux session: the search root is the
+    /// session's pane PID (the shell under the tmux server), because the
+    /// claude is a child of the tmux server, not of the app's detached client.
+    pub(crate) fn claude_in_aba(key: &str) -> Option<super::ClaudeProcess> {
+        let pid = aba::pane_pid(key)?;
         let (boot_ms, tick_ms) = clock();
-        leaders
-            .iter()
-            .filter_map(|leader| claude_in_tree(&table, *leader, boot_ms, tick_ms, facts))
-            .map(|process| super::LiveClaude {
-                cwd: cwd_of(process.pid),
-                process,
-            })
-            .collect()
+        claude_in_tree(&proc_table(), pid, boot_ms, tick_ms, facts)
     }
 
-    fn cwd_of(pid: u32) -> Option<String> {
+    /// Every pane's Claude in one /proc walk; a pane running inside tmux adds
+    /// its aba pane PID as a second root. Deduped by process pid: the same
+    /// claude reachable from two roots is still one pane's claude.
+    pub(crate) fn live_claudes_jobs(jobs: &[(u32, Option<String>)]) -> Vec<super::LiveClaude> {
+        let table = proc_table();
+        let (boot_ms, tick_ms) = clock();
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for (leader, aba_key) in jobs {
+            let mut roots = vec![*leader];
+            if let Some(key) = aba_key {
+                if let Some(pid) = aba::pane_pid(key) {
+                    roots.push(pid);
+                }
+            }
+            for root in roots {
+                if let Some(process) = claude_in_tree(&table, root, boot_ms, tick_ms, facts) {
+                    if seen.insert(process.pid) {
+                        out.push(super::LiveClaude {
+                            cwd: cwd_of(process.pid),
+                            process,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn cwd_of(pid: u32) -> Option<String> {
         std::fs::read_link(Path::new("/proc").join(pid.to_string()).join("cwd"))
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
@@ -309,14 +334,32 @@ pub(crate) struct LiveClaude {
     pub cwd: Option<String>,
 }
 
+/// The cwd of a live process, for the transcript-claim path.
+#[cfg(target_os = "linux")]
+pub(crate) fn process_cwd(pid: u32) -> Option<String> {
+    linux::cwd_of(pid)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn process_cwd(_pid: u32) -> Option<String> {
+    None
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) use linux::claude_under;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::live_claudes;
+pub(crate) use linux::claude_in_aba;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::live_claudes_jobs;
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn live_claudes(_leaders: &[u32]) -> Vec<LiveClaude> {
+pub(crate) fn live_claudes_jobs(_jobs: &[(u32, Option<String>)]) -> Vec<LiveClaude> {
     Vec::new()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn claude_in_aba(_key: &str) -> Option<ClaudeProcess> {
+    None
 }
 
 #[cfg(test)]

@@ -18,6 +18,10 @@ export type PaneNode =
       cwd?: string;
       /** Claude Code session id anchored to this pane, resumed on restore. */
       resume?: string;
+      /** Identity of this pane's detached tmux session (socket micah-aba):
+       * persisted so a restored tab reattaches to ITS session — a leaf id is
+       * re-allocated every boot, this survives. */
+      aba?: string;
     }
   | {
       kind: "split";
@@ -345,4 +349,92 @@ export function swapLeafInDirection(
   const first = findLeaf(tree, activeId);
   const second = findLeaf(tree, targetId);
   return first && second ? swapLeaves(tree, first, second) : tree;
+}
+
+/** New tmux-session identity for a leaf (uuid; aba.rs drops anything else). */
+export function newLeafKey(): string {
+  return crypto.randomUUID();
+}
+
+export function findLeafAba(n: PaneNode, id: PaneId): string | undefined {
+  if (isLeaf(n)) return n.id === id ? n.aba : undefined;
+  for (const c of n.children) {
+    const found = findLeafAba(c, id);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** Every leaf with an aba key, in tree order. */
+export function collectLeafAbas(
+  n: PaneNode,
+): Array<{ leafId: PaneId; aba: string }> {
+  if (isLeaf(n)) {
+    return n.aba !== undefined ? [{ leafId: n.id, aba: n.aba }] : [];
+  }
+  return n.children.flatMap(collectLeafAbas);
+}
+
+/** Give a keyless leaf its identity (existing keys are kept untouched). */
+export function ensureLeafAba(n: PaneNode, id: PaneId): { tree: PaneNode; aba: string } {
+  const existing = findLeafAba(n, id);
+  if (existing !== undefined) return { tree: n, aba: existing };
+  const aba = newLeafKey();
+  return { tree: setLeafAba(n, id, aba), aba };
+}
+
+/** Keys for every keyless leaf of a tree (new splits, agent grids, older
+ * saved states): identity-preserving, so callers can apply it everywhere. */
+export function ensureAllLeafAbas(n: PaneNode): PaneNode {
+  if (isLeaf(n)) {
+    return n.aba !== undefined ? n : { ...n, aba: newLeafKey() };
+  }
+  let changed = false;
+  const next = n.children.map((c) => {
+    const u = ensureAllLeafAbas(c);
+    if (u !== c) changed = true;
+    return u;
+  });
+  return changed ? { ...n, children: next } : n;
+}
+
+export function setLeafAba(n: PaneNode, id: PaneId, aba: string | null): PaneNode {
+  if (isLeaf(n)) {
+    if (n.id !== id) return n;
+    if (aba === null) {
+      if (n.aba === undefined) return n;
+      const { aba: _dropped, ...rest } = n;
+      return rest;
+    }
+    if (n.aba === aba) return n;
+    return { ...n, aba };
+  }
+  let changed = false;
+  const next = n.children.map((c) => {
+    const u = setLeafAba(c, id, aba);
+    if (u !== c) changed = true;
+    return u;
+  });
+  return changed ? { ...n, children: next } : n;
+}
+
+// leafId -> aba, refreshed from the live tabs on every render: pty_open needs
+// the key at spawn time and the session code only has the leafId.
+const abaByLeafId = new Map<PaneId, string>();
+
+export function indexLeafAbas(tabs: ReadonlyArray<unknown>): void {
+  const next = new Map<PaneId, string>();
+  for (const t of tabs as Array<{ kind?: string; paneTree?: PaneNode }>) {
+    if (t?.kind !== "terminal" || !t.paneTree) continue;
+    for (const { leafId, aba } of collectLeafAbas(t.paneTree)) {
+      next.set(leafId, aba);
+    }
+  }
+  abaByLeafId.clear();
+  for (const [k, v] of next) abaByLeafId.set(k, v);
+}
+
+/** The leaf's tmux identity for pty_open, or null (plain shell spawn). */
+export function peekLeafAba(leafId: PaneId): string | null {
+  return abaByLeafId.get(leafId) ?? null;
 }
