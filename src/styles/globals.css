@@ -321,6 +321,49 @@ html[data-chrome="borderless"] [data-slot="sheet-content"][data-side="bottom"] {
   border-radius: 5px;
   background: color-mix(in oklab, var(--foreground) 38%, transparent);
 }
+
+/* Barra do painel tmux (E4, modo "normal": bash, GLM inline, micahlocal). O
+ * historico real mora no tmux (socket micah-aba), nao no buffer do xterm —
+ * que so guarda a PINTURA do tmux e por isso virava uma barra mentirosa que
+ * nao movia nada (o relato do usuario). Aqui o polegar e proporcional real
+ * (pane_height/(history+pane_height), posicao por scroll_position lida do
+ * tmux) e arrasto/roda rolam o tmux via copy-mode. Mesma faixa de 10px. */
+.micah-tmux-scrollbar {
+  display: none;
+  position: absolute;
+  top: 0;
+  right: -12px;
+  width: 10px;
+  height: 100%;
+  z-index: 5;
+}
+[data-micah-term-tmux] .micah-tmux-scrollbar {
+  display: block;
+}
+/* No modo tmux a barra de paginas ALT sai do trilho: painel tmux em buffer
+ * normal tem polegar REAL — as duas no mesmo lugar disputariam o hit-test
+ * (mesmo right:-12px, mesmo z-index), e a ALT é a "polegar curto fixo que
+ * não move nada" do relato do usuario na aba GLM. */
+[data-micah-term-tmux] .micah-alt-scrollbar {
+  display: none !important;
+}
+/* A barra nativa do xterm sai de cena no modo tmux: rolar ela rola a pintura
+ * congelada, nao o historico real — exatamente o que o usuario chamou de
+ * "completamente inutil". */
+[data-micah-term-tmux] .xterm .xterm-scrollable-element > .scrollbar.vertical,
+[data-micah-term-tmux] .xterm-scrollable-element > .scrollbar.vertical {
+  visibility: hidden !important;
+}
+.micah-tmux-scrollbar-thumb {
+  position: absolute;
+  left: 0;
+  width: 10px;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--foreground) 38%, transparent);
+}
+.micah-tmux-scrollbar:hover .micah-tmux-scrollbar-thumb {
+  background: color-mix(in oklab, var(--foreground) 60%, transparent);
+}
 .micah-alt-scrollbar:hover .micah-alt-scrollbar-thumb {
   background: color-mix(in oklab, var(--foreground) 60%, transparent);
 }
@@ -622,5 +665,25 @@ html *::-webkit-scrollbar {
   .micah-shimmer {
     animation: none;
     background-position: 0% center;
+  }
+}
+
+/* AI at Work: the arriving row blinks once (600ms); reduced motion keeps it still. */
+@keyframes aiwork-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--color-accent) 60%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.aiwork-flash > button {
+  animation: aiwork-flash 600ms ease-out 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aiwork-flash > button {
+    animation: none;
   }
 }

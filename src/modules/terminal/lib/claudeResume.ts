@@ -22,13 +22,33 @@ export function claudeResumeCommand(sessionId: unknown): string | null {
   return `claude --resume ${sessionId.toLowerCase()}`;
 }
 
-const pending = new Map<number, string>();
+export type ResumeFlags = {
+  /** The last turn never closed: the work has to resume with nobody clicking. */
+  inTask: boolean;
+  /** The transcript is in the bank `claude` uses with `CLAUDE_CONFIG_DIR`
+   * unset, and the app hands no other bank down: the only case in which a
+   * plain `claude --resume` lands in the bank the conversation lives in. */
+  plainDefault: boolean;
+};
 
-export function queueClaudeResume(leafId: number, sessionId: unknown): void {
-  if (isClaudeSessionId(sessionId)) pending.set(leafId, sessionId);
+export type PendingResume = ResumeFlags & { sessionId: string };
+
+const pending = new Map<number, PendingResume>();
+
+export function queueClaudeResume(
+  leafId: number,
+  sessionId: unknown,
+  flags: Partial<ResumeFlags> = {},
+): void {
+  if (!isClaudeSessionId(sessionId)) return;
+  pending.set(leafId, {
+    sessionId,
+    inTask: flags.inTask === true,
+    plainDefault: flags.plainDefault === true,
+  });
 }
 
-export function peekClaudeResume(leafId: number): string | null {
+export function peekClaudeResume(leafId: number): PendingResume | null {
   return pending.get(leafId) ?? null;
 }
 

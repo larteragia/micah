@@ -4,6 +4,7 @@ import {
   positionAfter,
   positionFor,
   THUMB_HEIGHT,
+  travelOf,
 } from "./altScrollbarCore";
 
 /**
@@ -28,10 +29,37 @@ import {
  */
 const PAGE_UP = "\x1b[5~";
 const PAGE_DOWN = "\x1b[6~";
+/** Ctrl+Home / Ctrl+End no encoding xterm — âncoras determinísticas do modo
+ * b (medidas no claude 2.1.353, fix-a4c: C-Home -> início real, C-End -> fim). */
+const CTRL_HOME = "\x1b[1;5H";
+const CTRL_END = "\x1b[1;5F";
+/** Release nestes limiares é âncora verdadeira, não mais passos contados. */
+const ANCHOR_EDGE = 0.01;
 
 export const ALT_ATTR = "data-micah-term-alt";
 const TRACK_CLASS = "micah-alt-scrollbar";
 const THUMB_CLASS = "micah-alt-scrollbar-thumb";
+
+/**
+ * Hooks do modo b (painel tmux em tela cheia COM mouse reporting — claude/GLM
+ * fullscreen, E4): a posição é VIRTUAL, mantida pelo tmuxScrollbar.ts por
+ * leaf, com ancoradouros que zeram qualquer erro de passos. Sem hooks (ou com
+ * active() falso), o caminho de hoje é byte a byte o mesmo.
+ */
+export type AltScrollHooks = {
+  /** Modo b ativo para o leaf do slot agora? */
+  active(): boolean;
+  /** Posição virtual 0..1 (1 = fundo/ao vivo) para `travelPx` de curso. */
+  position(travelPx: number): number;
+  /** A barra mandou `pages` páginas (negativo = PageUp) — conte no virtual. */
+  onPages(pages: number): void;
+  /** O app enviou Ctrl+End: âncora de fundo verdadeira. */
+  onAnchorEnd(): void;
+  /** O app enviou Ctrl+Home: âncora de topo verdadeira. */
+  onAnchorHome(): void;
+  /** A virtual mudou por fora (teclado, burst) — redesenhe. */
+  subscribe(fn: () => void): () => void;
+};
 
 let activeDrag: (() => void) | null = null;
 
@@ -39,7 +67,11 @@ export function cancelAltScrollbarDrag(): void {
   activeDrag?.();
 }
 
-export function attachAltScrollbar(term: Terminal, host: HTMLElement): () => void {
+export function attachAltScrollbar(
+  term: Terminal,
+  host: HTMLElement,
+  hooks?: AltScrollHooks,
+): () => void {
   const scrollable = host.querySelector(".xterm-scrollable-element");
   if (!scrollable) {
     console.warn(
@@ -58,14 +90,22 @@ export function attachAltScrollbar(term: Terminal, host: HTMLElement): () => voi
 
   // 1 = coladinho no fim do historico, que e onde todo TUI comeca.
   let position = 1;
+  // Fonte da posicao: no modo b quem manda e a virtual do leaf (hooks), que
+  // já sabe dos ancoradouros; sem hooks, a contagem local de páginas de hoje.
+  const travelNow = () =>
+    travelOf(track.getBoundingClientRect().height);
+  const currentPos = () => (hooks?.active() ? hooks.position(travelNow()) : position);
   // Desenhado em `calc`, nao em pixel medido: quando o buffer vira alternativo o
   // trilho ainda esta com `display: none` no mesmo quadro, `getBoundingClientRect`
   // devolve altura 0 e o polegar nascia colado no topo, sem nunca se corrigir -
   // e do topo nao ha para onde subir.
   const draw = () => {
-    thumb.style.top = `calc((100% - ${THUMB_HEIGHT}px) * ${position})`;
+    thumb.style.top = `calc((100% - ${THUMB_HEIGHT}px) * ${currentPos()})`;
   };
   draw();
+  // A virtual mudou por fora (C-Home/C-End do teclado, burst de saida):
+  // redesenhe na hora.
+  const unsubscribe = hooks ? hooks.subscribe(draw) : null;
 
   const send = (pages: number) => {
     const key = pages < 0 ? PAGE_UP : PAGE_DOWN;
@@ -83,12 +123,14 @@ export function attachAltScrollbar(term: Terminal, host: HTMLElement): () => voi
     ev.preventDefault();
     ev.stopPropagation();
 
+    let alvo = currentPos();
     const goTo = (clientY: number) => {
-      const alvo = positionFor(clientY, grab, trackRect.top, trackRect.height);
-      const pages = pagesBetween(position, alvo, trackRect.height);
+      alvo = positionFor(clientY, grab, trackRect.top, trackRect.height);
+      const pages = pagesBetween(currentPos(), alvo, trackRect.height);
       if (pages === 0) return;
       send(pages);
-      position = positionAfter(position, pages, trackRect.height);
+      if (hooks?.active()) hooks.onPages(pages);
+      else position = positionAfter(position, pages, trackRect.height);
       draw();
     };
     goTo(ev.clientY);
@@ -103,6 +145,21 @@ export function attachAltScrollbar(term: Terminal, host: HTMLElement): () => voi
       document.removeEventListener("mousemove", onMove, true);
       document.removeEventListener("mouseup", stop, true);
       window.removeEventListener("blur", stop, true);
+      // Soltar no limiar do fim e âncora determinística (plano E4, A4): os
+      // passos desde o ancoradouro nunca bastam para aterrissar no extremo
+      // real de uma conversa longa ("a barra trava no topo sem chegar ao
+      // início", P1) — o C-Home/C-End manda a vista para o extremo VERDADEIRO
+      // e a virtual reancora, sem erro cumulativo.
+      if (hooks?.active()) {
+        if (alvo >= 1 - ANCHOR_EDGE) {
+          term.input(CTRL_END, true);
+          hooks.onAnchorEnd();
+        } else if (alvo <= ANCHOR_EDGE) {
+          term.input(CTRL_HOME, true);
+          hooks.onAnchorHome();
+        }
+        draw();
+      }
     };
     activeDrag = stop;
     document.addEventListener("mousemove", onMove, true);
@@ -117,7 +174,8 @@ export function attachAltScrollbar(term: Terminal, host: HTMLElement): () => voi
     ev.stopPropagation();
     const pages = ev.deltaY < 0 ? -1 : 1;
     send(pages);
-    position = positionAfter(position, pages, track.getBoundingClientRect().height);
+    if (hooks?.active()) hooks.onPages(pages);
+    else position = positionAfter(position, pages, track.getBoundingClientRect().height);
     draw();
   };
 
@@ -133,6 +191,7 @@ export function attachAltScrollbar(term: Terminal, host: HTMLElement): () => voi
 
   return () => {
     cancelAltScrollbarDrag();
+    unsubscribe?.();
     onBuffer.dispose();
     onResize.dispose();
     track.remove();

@@ -1,12 +1,17 @@
 /**
  * Where each top-level thing of the panel goes, as a pure function of what
  * the feed has: "now" holds what is running and "done" everything that
- * already happened, both newest on top and oldest at the bottom, the order
- * the owner fixed for every zone of the panel.
- * A sub-agent's rows are not top-level: they stay on their card, in the order
- * they arrived, because a running agent has almost all of its rows done.
+ * already happened.
+ *
+ * Every list of the panel, these two zones as much as the rows of a card and
+ * the files of "Modificações", reads top to bottom from the newest to the
+ * oldest. That is the order the owner fixed, twice on 19/12, each time over
+ * a list that read the other way: "CONTINUA INVERTIA AO FORMATO QUE EU
+ * ORDENEI" (08:42, the "Feito" list) and "a ordem aqui dos acontecimentos
+ * está invertida" (16:45, the rows of a card). Turning any of them means
+ * turning the other way, and that takes a new word from the owner.
  */
-import type { Stage, WorkItem } from "./fold";
+import type { ChangedFile, Stage, WorkItem } from "./fold";
 import { toEpochMs } from "./transcript";
 
 export type Zone = "now" | "done";
@@ -111,6 +116,31 @@ export function splitZones(
   };
 }
 
+/**
+ * A list read newest on top, without touching the one given. The feed keeps
+ * its rows in the order they happened because that is what the zones and
+ * the card timestamps are computed from; only the reading is turned.
+ */
+export function newestOnTop<T>(items: readonly T[]): T[] {
+  const out: T[] = [];
+  for (let i = items.length - 1; i >= 0; i--) out.push(items[i]);
+  return out;
+}
+
+/**
+ * The files of "Modificações", the one touched last on top. The feed lists
+ * them by first touch; a list of the panel reads from the newest.
+ */
+export function newestTouchedFirst(
+  files: readonly ChangedFile[],
+): ChangedFile[] {
+  const touched = (file: ChangedFile) => epochOf(file.last.ts) ?? 0;
+  return files
+    .map((file, order) => ({ file, order }))
+    .sort((a, b) => touched(b.file) - touched(a.file) || a.order - b.order)
+    .map(({ file }) => file);
+}
+
 /** What a row is called on screen: the ask and the speech lose their verb,
  * the type icon already says it. The full title stays as the button's tooltip. */
 export function displayTitle(item: Pick<WorkItem, "kind" | "title">): string {
@@ -142,7 +172,8 @@ export type Clip = {
  * The row limit and the "show the N earlier" button belong to "done" only:
  * what is running is never cut. "Done" reads newest on top, so the newest
  * `limit` lines are the first ones, at the top, and the older ones are
- * what gets cut, down at the bottom.
+ * what gets cut, down at the bottom. The newest thing done is never one of
+ * the cut ones.
  */
 export function clipDone(done: readonly TopItem[], limit: number): Clip {
   let lines = 0;

@@ -681,8 +681,9 @@ describe("invariante descendente: topo e o mais novo, base o mais antigo", () =>
         (epochOf(stamps[i]) ?? 0) <= (epochOf(stamps[i - 1]) ?? 0),
         `${stamps[i]} must not sit below ${stamps[i - 1]}`,
       ).toBe(true);
-    // The card's own rows stay in arrival order under their card: grouped,
-    // as the owner asked, whatever the zones read like.
+    // The card's own rows keep the order they happened in: the zones and
+    // the clock are read from it. How the card is read on screen is the
+    // aiWorkOrder test (newest on top).
     const card = tops.find((t) => t.kind === "stage");
     expect(
       card?.kind === "stage" ? card.stage.items.map((i) => i.ts) : [],

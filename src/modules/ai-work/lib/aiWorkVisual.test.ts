@@ -629,7 +629,9 @@ describe("the rules catch what they forbid", () => {
     for (const fine of [
       "text-[11px]",
       "duration-[var(--dur-base)]",
-      "max-h-[40%]",
+      "max-h-[250px]",
+      "max-h-[200px]",
+      "max-h-[164px]",
       "min-h-[88px]",
       "border-[width:2px]",
       "grid-cols-[1fr_2fr]",
@@ -821,10 +823,12 @@ describe("the module outside palette.ts", () => {
     expect(found).toBeGreaterThan(0);
   });
 
-  it("keeps the order the zones hand over: no flex-col-reverse, no reverse, no unshift anywhere in the module", () => {
-    // The primary lock of the top to bottom invariant is the WorkFeed test
-    // over splitZones and clipDone; this is the tripwire that keeps any other
-    // file of the module from flipping a list behind that test's back.
+  it("keeps every list newest on top: no flex-col-reverse, no reverse, no unshift anywhere in the module", () => {
+    // The order of the panel is the owner's explicit choice (19/12: "o que
+    // fica no topo das caixas: mais novo ou mais antigo?" answered MAIS NOVO
+    // NO TOPO), locked by aiWorkOrder.test.ts over the zones, the rows of a
+    // card and the files of "Modificações". This is the tripwire that keeps
+    // any other file of the module from flipping a list behind that lock.
     for (const { file, text } of files) {
       const hit = /flex-col-reverse|\.reverse\(|\bunshift\s*\(/.exec(
         stripComments(text),
@@ -845,7 +849,12 @@ describe("the module outside palette.ts", () => {
     expect(area).toMatch(/text-\[13px\] font-semibold/);
     expect(area).toContain("text-xs");
     expect(area).toContain("text-[11px]");
-    expect(area).toContain("max-h-[40%]");
+    // The owner's fixed boxes: max heights, never rigid heights, so 125%
+    // zoom still leaves the middle flexible.
+    expect(area).toContain("max-h-[200px]");
+    expect(area).toContain("max-h-[250px]");
+    expect(area).toContain("min-h-[88px]");
+    expect(area).toContain("flex-1");
     expect(area).toContain("splitZones(");
     expect(area).toContain("clipDone(");
     expect(area).toContain("paletteFor(");
@@ -859,7 +868,7 @@ describe("the module outside palette.ts", () => {
     // A card never tied to a call says so.
     expect(area).toContain("sem delegação");
     // The chips scroll inside a capped container; the root scrolls in a short window.
-    expect(area).toMatch(/max-h-28 flex-wrap gap-1\.5 overflow-y-auto/);
+    expect(area).toMatch(/max-h-\[164px\] flex-wrap gap-1\.5 overflow-y-auto/);
     expect(area).toMatch(/flex-col gap-2 overflow-y-auto p-2/);
     expect(area).not.toContain("overflow-visible");
   });
@@ -882,6 +891,20 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain("Precisa de você");
     expect(area).toContain("data-ai-work-last-action");
     expect(area).toContain("Sessão trocada para");
+    // B1: fixed boxes with max heights and a collapse per section.
+    expect(area).toContain("data-ai-work-collapsed=");
+    expect(area).toContain("Requisições");
+    expect(area).toContain("data-ai-work-req-status={item.status}");
+    // B2: the curated name chips on the sub-agent lines; the model hidden,
+    // not deleted (data attributes keep it for the proof).
+    expect(area).toContain("data-ai-work-agent-name={name ??");
+    expect(area).toContain("data-ai-work-stage-model={stage.model ??");
+    // B3: timer, flash class, search and the N-news chip.
+    expect(area).toContain("data-ai-work-timer");
+    expect(area).toContain("aiwork-flash");
+    expect(area).toContain("data-ai-work-search={query}");
+    expect(area).toContain("data-ai-work-novos={pendingNew}");
+    expect(area).toContain("data-ai-work-peek={peekStage.agent}");
     expect(area).toContain("data-ai-work-status={item.status}");
     expect(area).toContain("data-ai-work-stage-status={stage.status}");
     expect(area).toContain("data-ai-work-stale=");

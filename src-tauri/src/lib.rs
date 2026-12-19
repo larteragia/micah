@@ -314,6 +314,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             pty::pty_open,
             pty::pty_aba_status,
+            pty::aba_scroll_state,
+            pty::aba_scroll,
+            pty::retomar::pty_aba_resume,
+            pty::retomar::pty_aba_answer,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_close,
@@ -354,6 +358,7 @@ pub fn run() {
             fs::claude_session::claude_session_tail,
             fs::claude_session::claude_sessions_recent,
             fs::claude_session::claude_session_subagents,
+            fs::claude_session::claude_sessions_probe,
             fs::cavalo_session::cavalo_session_recent,
             fs::cavalo_session::cavalo_session_tail,
             fs::cavalo_session::cavalo_session_subagents,

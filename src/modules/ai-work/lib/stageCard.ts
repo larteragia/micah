@@ -12,9 +12,10 @@ export function stageOpen(toggled: boolean, userOpen: boolean): boolean {
 }
 
 /**
- * What the rows' body does when the stage changes. New rows only count
- * while following the newest: someone reading further up keeps their place.
+ * What the rows' body does when the stage changes. The card reads newest on
+ * top, so a new row lands at the start of the body: the view goes back to it
+ * while following, and someone reading further down keeps their place.
  */
-export function onStageRows(follow: boolean, open: boolean): "end" | "stay" {
-  return open && follow ? "end" : "stay";
+export function onStageRows(follow: boolean, open: boolean): "start" | "stay" {
+  return open && follow ? "start" : "stay";
 }

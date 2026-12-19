@@ -277,6 +277,14 @@ pub(crate) fn transcript_roots(home: &Path) -> Vec<PathBuf> {
     ]
 }
 
+/// The config dir a transcript root stands for: `transcript_roots` appends
+/// `projects` to the config dir, so this only ever strips that last component.
+pub(crate) fn config_dir_of(root: &Path) -> String {
+    root.parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.to_string_lossy().into_owned())
+}
+
 /// The transcript of a session id across every root. When the id exists in
 /// more than one root (a copied transcript), the most recently written copy
 /// wins: a copy is stale the moment the other root keeps moving. An equal
@@ -303,6 +311,295 @@ fn find_session_in_roots(roots: &[PathBuf], session: &str) -> Option<PathBuf> {
         }
     }
     best.map(|(_, _, path)| path)
+}
+
+/// How the last turn of a conversation ended, read from its transcript.
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionEnd {
+    /// The model closed its turn (`end_turn`): nothing is pending.
+    Finished,
+    /// The turn never closed: a tool call without result, a tool result the
+    /// model never answered, a prompt never answered, or an answer cut short.
+    InTask,
+    /// The person stopped it ("[Request interrupted by user]"): their call.
+    UserInterrupted,
+    /// No conversation record in the part of the transcript that was read.
+    #[default]
+    Unknown,
+}
+
+/// Where a session's transcript lives and how its last turn ended.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct SessionProbe {
+    pub session_id: String,
+    /// A transcript exists in one of the known roots.
+    pub alive: bool,
+    /// Config dir the transcript lives under; `None` when not alive.
+    pub config_dir: Option<String>,
+    /// Last working directory the conversation records.
+    pub cwd: Option<String>,
+    pub end: SessionEnd,
+    /// Last permission mode the CLI wrote down (`permission-mode` records).
+    pub permission_mode: Option<String>,
+    pub mtime_ms: Option<u64>,
+}
+
+/// One probe call for many session ids, plus what the caller needs to say
+/// which bank a tab's shell runs in.
+#[derive(Serialize, Debug)]
+pub struct ProbeReport {
+    /// Claude's config dir when `CLAUDE_CONFIG_DIR` is unset: `$HOME/.claude`.
+    pub home_default_dir: Option<String>,
+    /// `CLAUDE_CONFIG_DIR` of the app process: a pane spawned without a value
+    /// of its own inherits exactly this.
+    pub app_config_dir: Option<String>,
+    /// `env -u` exists (unix): the only safe way to resume the default bank
+    /// inside a tab whose shell exports another config dir.
+    pub can_unset_env: bool,
+    pub sessions: Vec<SessionProbe>,
+}
+
+/// How far back the probe reads a transcript, and how many lines it keeps.
+/// A transcript line can be most of a megabyte (a pasted tool result), so the
+/// window is larger than the tail the AI at Work polls.
+const PROBE_WINDOW: u64 = 4 * 1024 * 1024;
+const PROBE_MAX_LINES: usize = 4000;
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct TailState {
+    end: SessionEnd,
+    cwd: Option<String>,
+    permission_mode: Option<String>,
+}
+
+fn string_field(value: &serde_json::Value, key: &str) -> Option<String> {
+    match value.get(key) {
+        Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn text_blocks(content: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    match content {
+        serde_json::Value::String(s) => out.push(s.clone()),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if let Some(text) = string_field(item, "text") {
+                    out.push(text);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+const INTERRUPTED: &str = "[Request interrupted by user";
+
+/// What one conversation record says about the turn, given the state before
+/// it. `None` = the record is not a move in the conversation (a local command
+/// the person ran) and the previous state stands.
+#[derive(Debug)]
+enum Move {
+    Ended,
+    Pending,
+    Interrupted,
+}
+
+fn record_move(root: &serde_json::Value) -> Option<Move> {
+    let message = root.get("message")?;
+    let content = message.get("content").unwrap_or(&serde_json::Value::Null);
+    if message.get("role").and_then(|r| r.as_str()) == Some("assistant") {
+        let closed = message.get("stop_reason").and_then(|s| s.as_str()) == Some("end_turn");
+        return Some(if closed { Move::Ended } else { Move::Pending });
+    }
+    let texts = text_blocks(content);
+    let spoken = texts.iter().map(|t| t.trim_start()).find(|t| !t.is_empty());
+    match spoken {
+        Some(text) if text.starts_with(INTERRUPTED) => Some(Move::Interrupted),
+        // `/model`, `!ls`: the CLI answers these itself, the model never moves.
+        Some(text) if text.starts_with("<command-name>") || text.starts_with("<local-command") => {
+            None
+        }
+        // A prompt, a notice the harness wrote in the user's voice: the
+        // model's move is expected.
+        Some(_) => Some(Move::Pending),
+        // Tool results only: the model was to answer them, unless the
+        // person had just interrupted and these are the calls they stopped.
+        None => Some(Move::Pending),
+    }
+}
+
+fn is_tool_results_only(root: &serde_json::Value) -> bool {
+    match root.get("message").and_then(|m| m.get("content")) {
+        Some(serde_json::Value::Array(items)) => {
+            !items.is_empty()
+                && items.iter().all(|item| {
+                    item.get("type").and_then(|t| t.as_str()) == Some("tool_result")
+                })
+        }
+        _ => false,
+    }
+}
+
+fn head_has(line: &str, needle: &[u8]) -> bool {
+    let bytes = line.as_bytes();
+    let head = &bytes[..bytes.len().min(needle.len() + 96)];
+    head.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Folds the last records of a transcript into its end state. Only
+/// conversation records (assistant/user, main chain) and permission-mode
+/// records change the state; everything else the CLI bookkeeps is skipped.
+fn transcript_end(lines: impl IntoIterator<Item = impl AsRef<str>>) -> TailState {
+    let mut state = TailState::default();
+    for line in lines {
+        let full = line.as_ref();
+        let Some(line) = full.strip_prefix('{') else {
+            continue;
+        };
+        // The CLI's own bookkeeping always opens with `"type":`; a
+        // conversation record opens with its parent pointer.
+        if line.starts_with("\"type\":") {
+            if line.starts_with("\"type\":\"permission-mode\"") {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(full) {
+                    if let Some(mode) = string_field(&value, "permissionMode") {
+                        state.permission_mode = Some(mode);
+                    }
+                }
+            }
+            continue;
+        }
+        if !line.starts_with("\"parentUuid\":") {
+            continue;
+        }
+        // Attachments and system notes share the opening with conversation
+        // records; neither changes the end state.
+        if head_has(line, b"\"attachment\":") || head_has(line, b"\"type\":\"system\"") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(full) else {
+            continue;
+        };
+        if value.get("isSidechain").and_then(|s| s.as_bool()) == Some(true) {
+            continue;
+        }
+        if let Some(cwd) = string_field(&value, "cwd") {
+            state.cwd = Some(cwd);
+        }
+        if let Some(mode) = string_field(&value, "permissionMode") {
+            state.permission_mode = Some(mode);
+        }
+        match record_move(&value) {
+            Some(Move::Ended) => state.end = SessionEnd::Finished,
+            Some(Move::Pending) => {
+                let stopped_calls = state.end == SessionEnd::UserInterrupted && is_tool_results_only(&value);
+                if !stopped_calls {
+                    state.end = SessionEnd::InTask;
+                }
+            }
+            Some(Move::Interrupted) => state.end = SessionEnd::UserInterrupted,
+            None => {}
+        }
+    }
+    state
+}
+
+/// The last `PROBE_WINDOW` bytes of a transcript as whole lines (the leading
+/// fragment is dropped), newest last, capped at `PROBE_MAX_LINES` lines.
+fn probe_lines(path: &Path) -> Vec<String> {
+    let Ok(mut file) = File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return Vec::new();
+    };
+    let start = len.saturating_sub(PROBE_WINDOW);
+    let take = (len - start) as usize;
+    if take == 0 {
+        return Vec::new();
+    }
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; take];
+    if file.read_exact(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let (text, _) = take_utf8(buf);
+    let mut lines: Vec<&str> = text.split('\n').filter(|l| !l.trim().is_empty()).collect();
+    if start > 0 && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let skip = lines.len().saturating_sub(PROBE_MAX_LINES);
+    lines[skip..].iter().map(|l| l.to_string()).collect()
+}
+
+/// Claude's config dir when `CLAUDE_CONFIG_DIR` is unset: `$HOME/.claude`.
+pub(crate) fn home_default_dir() -> Option<String> {
+    dirs::home_dir().map(|h| h.join(".claude").to_string_lossy().into_owned())
+}
+
+/// One session across every root: where its transcript lives and how its
+/// last turn ended. No transcript: `alive` is false and nothing else is read.
+pub(crate) fn probe_session(roots: &[PathBuf], session: &str) -> SessionProbe {
+    let dead = |alive| SessionProbe {
+        session_id: session.to_string(),
+        alive,
+        config_dir: None,
+        cwd: None,
+        end: SessionEnd::Unknown,
+        permission_mode: None,
+        mtime_ms: None,
+    };
+    let Some(path) = find_session_in_roots(roots, session) else {
+        return dead(false);
+    };
+    let lines = probe_lines(&path);
+    let state = transcript_end(&lines);
+    SessionProbe {
+        config_dir: path
+            .parent()
+            .and_then(|p| p.parent())
+            .map(config_dir_of),
+        cwd: state.cwd,
+        end: if lines.is_empty() { SessionEnd::Unknown } else { state.end },
+        permission_mode: state.permission_mode,
+        mtime_ms: std::fs::metadata(&path).ok().and_then(|meta| modified_ms(&meta)),
+        ..dead(true)
+    }
+}
+
+/// Session ids come from micah-spaces.json: only a strict uuid is ever turned
+/// into a file name, and no more than a screenful of tabs is probed at once.
+#[tauri::command]
+pub async fn claude_sessions_probe(ids: Vec<String>) -> ProbeReport {
+    let app_config_dir = std::env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .filter(|d| !d.trim().is_empty() && Path::new(d).is_absolute());
+    ProbeReport {
+        home_default_dir: home_default_dir(),
+        app_config_dir,
+        can_unset_env: cfg!(unix),
+        sessions: tauri::async_runtime::spawn_blocking(move || {
+            let roots = dirs::home_dir()
+                .map(|h| transcript_roots(&h))
+                .unwrap_or_default();
+            let mut seen = std::collections::HashSet::new();
+            ids.into_iter()
+                .take(64)
+                .filter_map(|id| {
+                    let id = id.to_ascii_lowercase();
+                    is_uuid(&id).then_some(id).filter(|id| seen.insert(id.clone()))
+                })
+                .map(|id| probe_session(&roots, &id))
+                .collect()
+        })
+        .await
+        .unwrap_or_default(),
+    }
 }
 
 /// New bytes of a session transcript. With `agent`, the transcript of that
@@ -827,6 +1124,192 @@ mod tests {
         // failing first read_dir).
         let roots = vec![primary.path().join("missing"), secondary.path().to_path_buf()];
         assert_eq!(find_session_in_roots(&roots, SESSION), Some(path));
+    }
+
+    // ---- probe: how the last turn ended (shapes measured on 2.1.353) ----
+
+    fn assistant(stop: Option<&str>, blocks: &str) -> String {
+        let stop = match stop {
+            Some(s) => format!(r#""stop_reason":"{s}""#),
+            None => "\"stop_reason\":null".to_string(),
+        };
+        r#"{"parentUuid":"6f1c2e9a-3b4d-4e5f-8a7b-1c2d3e4f5a6b","isSidechain":false,"cwd":"/home/u/proj","type":"assistant","message":{"role":"assistant","#.to_string()
+            + &stop
+            + r#","content":[{"#
+            + blocks
+            + "}]}}"
+    }
+
+    fn user(content: &str) -> String {
+        format!(
+            "{{\"parentUuid\":\"6f1c2e9a-3b4d-4e5f-8a7b-1c2d3e4f5a6b\",\"isSidechain\":false,\"promptId\":\"a1b2c3d4-0000-4000-8000-000000000001\",\"cwd\":\"/home/u/proj\",\"type\":\"user\",\"permissionMode\":\"bypassPermissions\",\"message\":{{\"role\":\"user\",\"content\":{content}}}}}"
+        )
+    }
+
+    const TOOL_USE: &str = r#""type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"sleep 2"}"#;
+    const TOOL_RESULT: &str = r#"[{"type":"tool_result","tool_use_id":"toolu_1","content":"done"}]"#;
+    const BOOKKEEPING: [&str; 6] = [
+        r#"{"type":"last-prompt","lastPrompt":"x"}"#,
+        r#"{"type":"api-request-route","provider":"firstParty","credential":"oauth"}"#,
+        r#"{"type":"cost-state","v":1}"#,
+        r#"{"type":"mode","mode":"normal","sessionId":"x"}"#,
+        r#"{"type":"api-request-blob","sessionId":"x","hash":"h","message":{"role":"user","content":[{"type":"text","text":"fake prompt"}]}}"#,
+        r#"{"type":"call-started","timestamp":"2026-12-19T18:51:19.807Z"}"#,
+    ];
+
+    fn end_of(lines: &[String]) -> SessionEnd {
+        transcript_end(lines.iter().map(|l| l.as_str())).end
+    }
+
+
+    #[test]
+    fn a_closed_turn_is_finished_whatever_the_cli_wrote_after_it() {
+        let mut lines = vec![
+            user(r#""continue a tarefa""#),
+            assistant(Some("tool_use"), TOOL_USE),
+            user(TOOL_RESULT),
+            assistant(Some("end_turn"), r#""type":"text","text":"pronto""#),
+        ];
+        lines.extend(BOOKKEEPING.iter().map(|s| s.to_string()));
+        lines.push(
+            r#"{"parentUuid":"x","isSidechain":false,"type":"system","subtype":"turn_duration","durationMs":181931}"#.to_string(),
+        );
+        assert_eq!(end_of(&lines), SessionEnd::Finished);
+    }
+
+    #[test]
+    fn a_turn_cut_by_a_kill_is_in_task_in_every_measured_shape() {
+        // Killed while the tool ran: the call has no result.
+        let mut a = vec![user(r#""faca""#), assistant(Some("tool_use"), TOOL_USE)];
+        a.extend(BOOKKEEPING.iter().map(|s| s.to_string()));
+        assert_eq!(end_of(&a), SessionEnd::InTask);
+        // Killed after the tool returned, before the model answered.
+        assert_eq!(
+            end_of(&[
+                user(r#""faca""#),
+                assistant(Some("tool_use"), TOOL_USE),
+                user(TOOL_RESULT),
+            ]),
+            SessionEnd::InTask
+        );
+        // Killed before the first answer.
+        assert_eq!(end_of(&[user(r#""faca""#)]), SessionEnd::InTask);
+        // Cut mid-answer, or stopped by a usage limit.
+        assert_eq!(end_of(&[assistant(None, r#""type":"text","text":"…""#)]), SessionEnd::InTask);
+        assert_eq!(
+            end_of(&[
+                user(r#""faca""#),
+                assistant(Some("stop_sequence"), r#""type":"text","text":"You've hit your 5-hour limit""#),
+            ]),
+            SessionEnd::InTask
+        );
+        // A harness notice the model never answered (background task ended).
+        assert_eq!(end_of(&[user(r#""<task-notification>\n<status>completed</status>""#)]), SessionEnd::InTask);
+    }
+
+    #[test]
+    fn the_persons_interrupt_stays_their_call_even_with_the_calls_they_stopped() {
+        assert_eq!(end_of(&[user(r#""[Request interrupted by user]""#)]), SessionEnd::UserInterrupted);
+        assert_eq!(
+            end_of(&[
+                user(r#""faca""#),
+                assistant(Some("tool_use"), TOOL_USE),
+                user(r#""[Request interrupted by user for tool use]""#),
+                user(TOOL_RESULT),
+            ]),
+            SessionEnd::UserInterrupted
+        );
+        // A new prompt after the interrupt is work again.
+        assert_eq!(
+            end_of(&[
+                user(r#""[Request interrupted by user]""#),
+                user(r#""agora sim""#),
+                assistant(Some("tool_use"), TOOL_USE),
+            ]),
+            SessionEnd::InTask
+        );
+    }
+
+    #[test]
+    fn a_local_command_or_an_empty_transcript_decides_nothing() {
+        let mut lines = vec![assistant(Some("end_turn"), r#""type":"text","text":"pronto""#)];
+        lines.push(user(r#""<command-name>/model</command-name>\n<command-message>model</command-message>""#));
+        lines.push(user(r#""<local-command-stdout>Set model to glm</local-command-stdout>""#));
+        assert_eq!(end_of(&lines), SessionEnd::Finished);
+        // The interrupt marker is in a tool result's content, not spoken.
+        assert_eq!(
+            end_of(&[
+                assistant(Some("tool_use"), TOOL_USE),
+                user(r#"[{"type":"tool_result","tool_use_id":"toolu_1","content":"[Request interrupted by user for tool use]"}]"#),
+            ]),
+            SessionEnd::InTask
+        );
+        assert_eq!(end_of(&[]), SessionEnd::Unknown);
+        assert_eq!(end_of(&BOOKKEEPING.iter().map(|s| s.to_string()).collect::<Vec<_>>()), SessionEnd::Unknown);
+    }
+
+    #[test]
+    fn the_probe_reads_the_bank_the_cwd_and_the_permission_mode() {
+        let mut lines = vec![r#"{"type":"permission-mode","permissionMode":"auto","sessionId":"x"}"#.to_string()];
+        lines.push(user(r#""faca""#));
+        lines.push(r#"{"type":"mode","mode":"normal","sessionId":"x"}"#.to_string());
+        let state = transcript_end(lines.iter().map(|l| l.as_str()));
+        assert_eq!(state.cwd.as_deref(), Some("/home/u/proj"));
+        assert_eq!(state.permission_mode.as_deref(), Some("bypassPermissions"));
+
+        // The transcript lives only in the secondary bank: alive there, and
+        // the config dir is the bank, not the `projects` folder.
+        let primary = tempfile::tempdir().unwrap();
+        let secondary = tempfile::tempdir().unwrap();
+        let session = "3f8a1c2e-9b4d-4f6a-8e2c-1a5d7b9c0e42";
+        let path = write_session(&secondary.path().join("projects"), "-home-u-proj", session, b"{}\n");
+        let roots = vec![primary.path().join("projects"), secondary.path().join("projects")];
+        let found = find_session_in_roots(&roots, session).unwrap();
+        assert_eq!(found, path);
+        assert_eq!(config_dir_of(roots[1].as_path()), secondary.path().to_string_lossy());
+        // A record glued to a bookkeeping line is not a conversation record.
+        let clipped = write_session(
+            &secondary.path().join("projects"),
+            "-home-u-proj",
+            "3f8a1c2e-9b4d-4f6a-8e2c-1a5d7b9c0e43",
+            format!("{}{}\n", "{\"type\":\"cost-state\",\"v\":1}", user(r#""oi""#)).as_bytes(),
+        );
+        assert_eq!(end_of(&probe_lines(&clipped)), SessionEnd::Unknown);
+    }
+
+    #[test]
+    fn the_probe_says_dead_only_when_no_root_has_the_transcript() {
+        let primary = tempfile::tempdir().unwrap();
+        let secondary = tempfile::tempdir().unwrap();
+        let roots = vec![primary.path().join("projects"), secondary.path().join("projects")];
+        let missing = "94144000-8101-401c-808b-f7c2291aa747";
+        let dead = probe_session(&roots, missing);
+        assert!(!dead.alive);
+        assert_eq!((dead.config_dir, dead.cwd, dead.mtime_ms), (None, None, None));
+        // A dead transcript is a dead transcript with no roots at all too.
+        assert!(!probe_session(&[], missing).alive);
+
+        // The anchor lives only in the secondary bank (the micah wrapper's).
+        let session = "3f8a1c2e-9b4d-4f6a-8e2c-1a5d7b9c0e42";
+        write_session(
+            &secondary.path().join("projects"),
+            "-home-u-proj",
+            session,
+            format!(
+                "{}\n{}\n",
+                user(r#""faca""#),
+                assistant(Some("tool_use"), TOOL_USE)
+            )
+            .as_bytes(),
+        );
+        let alive = probe_session(&roots, session);
+        assert!(alive.alive);
+        assert_eq!(alive.config_dir.as_deref(), Some(secondary.path().to_string_lossy().as_ref()));
+        assert_eq!(alive.cwd.as_deref(), Some("/home/u/proj"));
+        assert_eq!(alive.end, SessionEnd::InTask);
+        assert_eq!(alive.permission_mode.as_deref(), Some("bypassPermissions"));
+        assert!(alive.mtime_ms.is_some());
+        assert_eq!(home_default_dir(), dirs::home_dir().map(|h| h.join(".claude").to_string_lossy().into_owned()));
     }
 
     #[test]

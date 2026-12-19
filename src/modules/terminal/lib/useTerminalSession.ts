@@ -24,6 +24,7 @@ import {
   registerPromptTracker,
 } from "./osc-handlers";
 import { openPty, type PtySession } from "./pty-bridge";
+import { notePtyBurst } from "./tmuxScrollbar";
 import { peekLeafAba } from "./panes";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
@@ -102,6 +103,8 @@ type Session = {
   commandRunning: boolean;
   hiddenReleaseTimer: ReturnType<typeof setTimeout> | null;
   spawnFailed: boolean;
+  /** Told when the PTY ends while no terminal is mounted on the leaf. */
+  backgroundExit: ((code: number) => void) | null;
 };
 
 const sessions = new Map<number, Session>();
@@ -490,6 +493,7 @@ function ensureSession(
     commandRunning: false,
     hiddenReleaseTimer: null,
     spawnFailed: false,
+    backgroundExit: null,
   };
   sessions.set(leafId, session);
 
@@ -504,6 +508,10 @@ function ensureSession(
 function deliverPtyBytes(leafId: number, bytes: Uint8Array): void {
   const s = sessions.get(leafId);
   if (!s) return;
+  // Saída do PTY com a vista rolada: âncora de fundo implícita do modo b
+  // (claude 2.1.353 volta ao fundo sozinho ao pintar; fix-a4c T2). Custo
+  // zero fora dele: o monitor só age em painel fullscreen com mouse.
+  if (bytes.length > 0) notePtyBurst(leafId, bytes.length);
   // Retained slots keep parsing live (render paused); the ring is only for
   // leaves whose buffer was stolen or never bound.
   const slot = getLiveSlotForLeaf(leafId);
@@ -566,7 +574,8 @@ async function openPtyForSession(
         const slot = getSlotForLeaf(leafId);
         if (slot) slot.term.options.disableStdin = true;
         scheduleHiddenRelease(leafId, s);
-        if (s.callbacks.onExit) s.callbacks.onExit(code);
+        const tell = s.callbacks.onExit ?? s.backgroundExit;
+        if (tell) tell(code);
         else s.pendingExit = code;
       },
     },
@@ -735,6 +744,42 @@ function attachSession(
         s.ptyOpening = false;
         if (!s.disposed) surfaceSpawnFailure(leafId, s, e);
       });
+  }
+}
+
+/**
+ * Open a leaf's PTY before any terminal is mounted on it: what a boot
+ * resume needs to reach the tab's aba session while the tab is still cold.
+ * When the terminal mounts it finds the PTY already there.
+ */
+export async function warmLeafSession(
+  leafId: number,
+  cwd?: string,
+  blocks = false,
+  onExit?: (code: number) => void,
+): Promise<boolean> {
+  const s = ensureSession(leafId, cwd, blocks);
+  s.backgroundExit = onExit ?? s.backgroundExit;
+  await s.ready;
+  if (s.pty || s.shellExited) return !s.shellExited;
+  if (s.ptyOpening) {
+    await whenSessionReady(leafId, 8000);
+    return Boolean(s.pty);
+  }
+  s.ptyOpening = true;
+  try {
+    const pty = await openPtyWithRetry(leafId, s, s.initialCwd);
+    s.ptyOpening = false;
+    if (s.disposed) {
+      pty.close();
+      return false;
+    }
+    s.pty = pty;
+    return true;
+  } catch (e) {
+    s.ptyOpening = false;
+    if (!s.disposed) surfaceSpawnFailure(leafId, s, e);
+    return false;
   }
 }
 

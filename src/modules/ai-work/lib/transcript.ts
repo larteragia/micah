@@ -41,6 +41,8 @@ export type ParsedLine =
       messageId?: string;
       /** A line the harness injected, as if the person or the model had said it. */
       isMeta?: true;
+      /** The harness says this line is an API error (quota, outage), not speech. */
+      apiError?: true;
       model?: string;
       stopReason?: string;
       blocks: Block[];
@@ -195,6 +197,8 @@ export function parseTranscriptLine(line: string): ParsedLine {
   if (messageId !== undefined)
     (turn as { messageId?: string }).messageId = messageId;
   if (root.isMeta === true) (turn as { isMeta?: true }).isMeta = true;
+  if (root.isApiErrorMessage === true)
+    (turn as { apiError?: true }).apiError = true;
   if (role === "assistant") {
     if (typeof message.model === "string" && message.model) {
       (turn as { model?: string }).model = message.model;

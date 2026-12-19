@@ -173,6 +173,27 @@ export function reanchorDecision(
   return next !== bound ? next : null;
 }
 
+/**
+ * The Cavalo tab: the gateway TUI of the Cavalo lives on the santiago, so
+ * its sessions are outside every transcript root this machine reads. The
+ * panel says so honestly (the central panel is another card) and reads no
+ * remote bank. A tab is the Cavalo's when the mirror picked its session
+ * (why tui-recente) or when its title says so (the mirror being off leaves
+ * the pick empty, and the title is then the only sign).
+ */
+export function isCavaloTuiTab(
+  title: string | null,
+  why: SessionPick["why"],
+): boolean {
+  if (why === "tui-recente") return true;
+  if (title === null) return false;
+  const t = title
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  return t.includes("cavalo") && t.includes("tui");
+}
+
 export const ORIGIN_LABEL: Record<SessionPick["why"], string> = {
   amarrada: "sessão amarrada à aba",
   "focused-leaf": "sessão ancorada no painel focado",

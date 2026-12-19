@@ -13,8 +13,8 @@ describe("stageOpen", () => {
 });
 
 describe("onStageRows", () => {
-  it("follows the newest row only while the person has not scrolled up", () => {
-    expect(onStageRows(true, true)).toBe("end");
+  it("follows the newest row, that lands on top, only while the person has not scrolled down", () => {
+    expect(onStageRows(true, true)).toBe("start");
     expect(onStageRows(false, true)).toBe("stay");
     expect(onStageRows(true, false)).toBe("stay");
   });
