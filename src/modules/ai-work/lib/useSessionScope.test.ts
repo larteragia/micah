@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type HeaderReader,
   isKnownMaintenance,
@@ -6,7 +6,7 @@ import {
   MAINTENANCE_PROMPT_PREFIX,
   pickRealSession,
 } from "./maintenanceSession";
-import { ORIGIN_LABEL, resolveSession } from "./sessionPick";
+import { ORIGIN_LABEL, resolveSession, type SessionPick } from "./sessionPick";
 import {
   anchorTarget,
   type ClaudeProcess,
@@ -15,11 +15,17 @@ import {
   LiveResolver,
   pickLive,
   pickWithMaintenance,
+  recentSessionOf,
   RESOLVE_RECHECK_MS,
   RESOLVE_RETRY_MS,
   ScopeResolver,
   type Timers,
 } from "./useSessionScope";
+
+const invoke = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invoke(...args),
+}));
 
 function fakeTimers() {
   let now = 0;
@@ -477,5 +483,81 @@ describe("the memory extractor never takes the panel from real work", () => {
     if (live === null) throw new Error("pickLive devolveu null");
     expect(anchorTarget(pickWithMaintenance(live))).toBe("real-3");
     expect(anchorTarget({ session: "ext-3", why: "maintenance" })).toBeNull();
+  });
+});
+
+describe("a session another pane's live claude drives never feeds this panel", () => {
+  it("the automatic match asks the host to drop live-claimed sessions", async () => {
+    invoke.mockResolvedValue([]);
+    await expect(recentSessionOf("/repo")).resolves.toBeNull();
+    expect(invoke).toHaveBeenCalledWith(
+      "claude_sessions_recent",
+      expect.objectContaining({ cwd: "/repo", excludeLive: true }),
+    );
+  });
+
+  it("two live panes: each is asked for its own terminal, the pane with no claude claims nothing", async () => {
+    const t = fakeTimers();
+    const asked: number[] = [];
+    const panes = new Map<number, ClaudeProcess | null>([
+      [7, { pid: 101, session: "s-outro", config_dir: null, started_ms: 1 }],
+      [9, null],
+    ]);
+    const liveA = new LiveResolver(
+      {
+        process: async (leafId) => {
+          asked.push(leafId);
+          return panes.get(leafId) ?? null;
+        },
+        written: async () => "s-escrita",
+      },
+      t.timers,
+    );
+    liveA.start(7, "/repo");
+    await flush();
+    expect(liveA.getSnapshot()).toEqual({
+      leafId: 7,
+      session: "s-outro",
+      why: "live-process",
+    });
+    const liveB = new LiveResolver(
+      {
+        process: async () => null,
+        written: async () => "s-escrita",
+      },
+      t.timers,
+    );
+    liveB.start(9, "/repo");
+    await flush();
+    // The claude died in this pane: it drives nothing, so its panel has no
+    // live pick at all - the sibling pane's session is not it.
+    expect(liveB.getSnapshot()).toEqual({ leafId: 9, session: null, why: null });
+    expect(pickLive(liveA.getSnapshot(), 9)).toBeNull();
+    // The pane whose claude is alive keeps following it over anything.
+    expect(pickLive(liveA.getSnapshot(), 7)).toEqual({
+      session: "s-outro",
+      why: "live-process",
+    });
+  });
+
+  it("with the live-claimed session dropped by the host, the dead pane falls to its own anchor", async () => {
+    const t = fakeTimers();
+    // The listing the host returns already comes exclusion-clean: the
+    // session the sibling pane's claude drives never reaches this lookup.
+    const r = new ScopeResolver(async () => null, t.timers);
+    r.start("/repo");
+    await flush();
+    const auto = r.getSnapshot();
+    const anchored = {
+      session: "s-propria",
+      why: "single-anchored",
+    } satisfies SessionPick;
+    expect(
+      resolveSession(
+        anchored,
+        auto.forCwd === null ? null : { session: auto.session, forCwd: auto.forCwd },
+        "/repo",
+      ),
+    ).toEqual(anchored);
   });
 });

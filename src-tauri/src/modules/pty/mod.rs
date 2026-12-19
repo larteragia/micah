@@ -45,6 +45,34 @@ impl PtyState {
         self.owners.write().unwrap().remove(&id);
         self.sessions.write().unwrap().remove(&id)
     }
+
+    /// The job leader of every live session running a foreground job: the
+    /// roots under which each pane's own Claude is searched, so one caller
+    /// can know what every pane drives without asking them one by one.
+    pub fn foreground_job_leaders(&self) -> Vec<u32> {
+        #[cfg(target_os = "linux")]
+        {
+            let sessions = self.sessions.read().unwrap();
+            sessions
+                .values()
+                .filter_map(|session| {
+                    let shell_pid = session.shell_pid;
+                    if shell_pid == 0 {
+                        return None;
+                    }
+                    let leader = session.master.lock().unwrap().process_group_leader();
+                    match leader {
+                        Some(pid) if pid > 0 && pid as u32 != shell_pid => Some(pid as u32),
+                        _ => None,
+                    }
+                })
+                .collect()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Vec::new()
+        }
+    }
 }
 
 /// Kill every session opened by `label`, detaching each drop onto its own
