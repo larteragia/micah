@@ -10,10 +10,18 @@
  * open (lib/useWorkFeed.ts); nothing crosses the network and nothing is
  * read when the panel is closed.
  *
- * The header is about that one tab and no other: its name, which model
- * answers its session and the last request the person made (lib/header.ts
- * decides what, HeaderFacts shows it). No list of the other tabs: the owner
- * asked for "o nome da aba respectiva apenas e não de todas" (19/12).
+ * The header is about that one tab and no other, in a block 200 px tall with
+ * four layers, top to bottom (owner, 20/12 00:06): the title, the tab's
+ * name, the person's last request with how it stands, and the model
+ * (lib/header.ts decides what, HeaderFacts shows the last two). No list of
+ * the other tabs: the owner asked for "o nome da aba respectiva apenas e não
+ * de todas" (19/12).
+ *
+ * "Sendo feito agora" is 300 px tall, empty or full (owner, 20/12 00:10),
+ * and holds what is in execution: the calls still waiting, and the
+ * sub-agents that are working or that ended their turn waiting for a command
+ * of their own in the background, each under its name and with what it is
+ * doing.
  *
  * Surfaces are opaque and every color is a theme token or a role of
  * lib/palette.ts: section cards on a recessed panel, so each zone tells from
@@ -73,7 +81,7 @@ import {
 import { agentNamesFor } from "./lib/agentNames";
 import { useCavaloMirrorSync } from "./lib/cavaloSync";
 import { formatClock, runningFor, SAO_PAULO_TZ } from "./lib/clock";
-import { type Stage, shortAgent, type WorkItem } from "./lib/fold";
+import { type Stage, shortAgent, stageAction, type WorkItem } from "./lib/fold";
 import { headerFacts, REQUEST_STATE } from "./lib/header";
 import {
   clipDone,
@@ -175,6 +183,13 @@ const STAGE_TEXT: Record<Stage["status"], string> = {
   interrupted: "interrompido",
   stale: "sem atividade",
 };
+
+/**
+ * The word of an agent whose turn is over while a command of its own is
+ * still out in the background: it is in the background, waiting to be woken.
+ * It stays in "Sendo feito agora" like one that works.
+ */
+const STAGE_WAITING = "em segundo plano";
 
 /** "sem atividade há N h": whole hours, said by the row and by the card. */
 const staleText = (hours: number | undefined): string =>
@@ -427,11 +442,21 @@ function StageCard({
   palette: Palette;
 }) {
   const running = stage.status === "running";
+  /** The turn is over and a command of its own is still out: it waits. */
+  const waiting = running && stage.waiting === true;
   const last = stage.items[stage.items.length - 1];
+  // What it is doing now: the call it waits for, else the last thing it did
+  // or said.
+  const action = stageAction(stage);
+  const doing = action === undefined ? "" : displayTitle(action);
   const added = stage.changes.reduce((sum, file) => sum + file.added, 0);
   const removed = stage.changes.reduce((sum, file) => sum + file.removed, 0);
+  // Working, since it started; waiting, since its last line, which is when
+  // the wait began.
   const since = running
-    ? runningFor(now - (epochOf(stage.items[0]?.ts) ?? now))
+    ? runningFor(
+        now - (epochOf(waiting ? last?.ts : stage.items[0]?.ts) ?? now),
+      )
     : "";
 
   return (
@@ -440,6 +465,7 @@ function StageCard({
       data-ai-work-stage-name={name ?? ""}
       data-ai-work-stage-model={stage.model ?? ""}
       data-ai-work-stage-status={stage.status}
+      data-ai-work-stage-waiting={waiting ? "1" : undefined}
       data-ai-work-ts={stage.items[0]?.ts ?? ""}
       data-ai-work-stale={
         stage.status === "stale" ? (stage.staleHours ?? 1) : undefined
@@ -485,27 +511,35 @@ function StageCard({
               </Selo>
             ) : (
               <span
+                data-ai-work-stage-state={
+                  waiting ? STAGE_WAITING : STAGE_TEXT[stage.status]
+                }
                 className={cn(
                   "shrink-0 rounded-full px-2 py-px text-[11px] font-medium",
                   palette[STAGE_ROLE[stage.status]].pill,
                 )}
               >
-                {STAGE_TEXT[stage.status]}
+                {waiting ? STAGE_WAITING : STAGE_TEXT[stage.status]}
               </span>
             )}
-            <span
-              className={cn("shrink-0 text-[11px] tabular-nums", palette.meta)}
-            >
-              <span data-ai-work-clock>
-                {formatClock(epochOf(last?.ts), now)}
-              </span>
-            </span>
             <HugeiconsIcon
               icon={EyeIcon}
               size={14}
               className={cn("shrink-0", palette.meta)}
             />
           </span>
+          {doing !== "" ? (
+            <span
+              data-ai-work-stage-doing={doing}
+              title={doing}
+              className={cn(
+                "line-clamp-2 min-w-0 break-words text-[11px]",
+                action?.status === "error" ? palette.error.text : palette.title,
+              )}
+            >
+              {doing}
+            </span>
+          ) : null}
           <span
             className={cn(
               "flex min-w-0 items-center gap-1.5 text-[11px] tabular-nums",
@@ -516,7 +550,15 @@ function StageCard({
             {since !== "" ? (
               <>
                 <span aria-hidden="true">·</span>
-                <span data-ai-work-timer>{since}</span>
+                {waiting ? (
+                  <span data-ai-work-timer={since}>
+                    {since === "agora"
+                      ? "aguardando"
+                      : `aguardando há ${since}`}
+                  </span>
+                ) : (
+                  <span data-ai-work-timer>{since}</span>
+                )}
               </>
             ) : null}
             {added > 0 || removed > 0 ? (
@@ -534,6 +576,18 @@ function StageCard({
                 <span className="shrink-0">sem delegação</span>
               </>
             ) : null}
+            {/* The clock closes the last line: on the first it left the task
+                no room in a narrow panel (measured 20/12 at 405 px). */}
+            <span
+              className={cn(
+                "ml-auto shrink-0 text-[11px] tabular-nums",
+                palette.meta,
+              )}
+            >
+              <span data-ai-work-clock>
+                {formatClock(epochOf(last?.ts), now)}
+              </span>
+            </span>
           </span>
         </span>
       </button>
@@ -593,6 +647,7 @@ function Section({
   zone,
   list = false,
   sectionKey,
+  name,
   className,
   bodyClassName,
   bodyRef,
@@ -607,6 +662,8 @@ function Section({
   list?: boolean;
   /** The section's own collapse memory (localStorage); absent = not collapsible. */
   sectionKey?: string;
+  /** Names the section for the proof's hooks when it has no collapse memory of its own. */
+  name?: string;
   className?: string;
   bodyClassName?: string;
   bodyRef?: React.Ref<HTMLDivElement>;
@@ -618,7 +675,7 @@ function Section({
   );
   return (
     <section
-      data-ai-work-section={sectionKey}
+      data-ai-work-section={sectionKey ?? name}
       data-ai-work-collapsed={collapsed ? "1" : undefined}
       className={cn(
         "flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card",
@@ -1104,7 +1161,6 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
 
   const hidden = done.hidden;
   const lastAction = formatClock(feed.lastActionMs, clock) || "--:--:--";
-  const showingItems = feed.phase === "live" && feed.items.length > 0;
   // Only the empty state centers in the body; with rows, the body is a plain
   // block, or a flex line would squeeze an agent card below its rows.
   const emptyList =
@@ -1189,22 +1245,19 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
     >
       <header
         data-ai-work-model={feed.model ?? ""}
+        data-ai-work-header=""
         className={cn(
-          "sticky top-0 z-10 -mt-2 flex shrink-0 flex-col gap-1 px-1 pb-0.5 pt-2.5",
+          "sticky top-0 z-10 -mt-2 flex h-[200px] shrink-0 flex-col gap-0.5 px-1 pb-1 pt-2",
           palette.surface,
         )}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div
+          data-ai-work-layer="title"
+          className="flex h-8 shrink-0 items-center gap-2 overflow-hidden"
+        >
           <h1 className="shrink-0 text-[13px] font-semibold text-foreground">
             AI at Work
           </h1>
-          <span
-            data-ai-work-tab-name={scope.tabTitle ?? ""}
-            className="max-w-[30%] shrink-0 truncate text-xs font-medium text-foreground"
-            title={scope.cwd ?? ""}
-          >
-            {scope.tabTitle ?? "aba"}
-          </span>
           <SessionDescription
             session={feed.sessionId}
             firstPrompt={feed.firstPrompt}
@@ -1239,15 +1292,27 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
             <span data-ai-work-last-action>{lastAction}</span>
           </span>
         </div>
-        {cavaloTui ? (
-          <p
-            data-ai-work-cavalo-tui="1"
-            className={cn("shrink-0 px-1 text-[11px]", palette.metaSurface)}
+        <div
+          data-ai-work-layer="tab"
+          className="flex h-10 shrink-0 flex-col justify-center gap-0.5 overflow-hidden"
+        >
+          <span
+            data-ai-work-tab-name={scope.tabTitle ?? ""}
+            className="truncate text-[13px] font-medium text-foreground"
+            title={scope.cwd ?? ""}
           >
-            Sessão do Cavalo no santiago · painel central vem em card próprio
-            (cavalo-painel-central-2026-12-19)
-          </p>
-        ) : null}
+            {scope.tabTitle ?? "aba"}
+          </span>
+          {cavaloTui ? (
+            <p
+              data-ai-work-cavalo-tui="1"
+              className={cn("truncate text-[11px]", palette.metaSurface)}
+            >
+              Sessão do Cavalo no santiago · painel central vem em card próprio
+              (cavalo-painel-central-2026-12-19)
+            </p>
+          ) : null}
+        </div>
         <HeaderFacts
           model={facts.model}
           lastRequest={facts.lastRequest}
@@ -1354,32 +1419,30 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
         </Section>
       ) : null}
 
-      {showingItems ? (
-        <Section
-          title="Sendo feito agora"
-          sectionKey="agora"
-          count={zones.now.length}
-          live={zones.now.length > 0}
-          palette={palette}
-          zone="now"
-          className="max-h-[250px] shrink-0"
-          bodyRef={nowListRef}
-          onBodyScroll={onNowScroll}
-        >
-          {zones.now.length > 0 ? (
-            <div ref={nowContentRef} className="flex flex-col gap-1">
-              {zones.now.map(renderTop)}
-            </div>
-          ) : (
-            <p
-              data-ai-work-now-empty
-              className={cn("px-2 py-1.5 text-[11px]", palette.meta)}
-            >
-              Nada em andamento
-            </p>
-          )}
-        </Section>
-      ) : null}
+      <Section
+        title="Sendo feito agora"
+        name="agora"
+        count={zones.now.length}
+        live={zones.now.length > 0}
+        palette={palette}
+        zone="now"
+        className="h-[300px] shrink-0"
+        bodyRef={nowListRef}
+        onBodyScroll={onNowScroll}
+      >
+        {zones.now.length > 0 ? (
+          <div ref={nowContentRef} className="flex flex-col gap-1">
+            {zones.now.map(renderTop)}
+          </div>
+        ) : (
+          <p
+            data-ai-work-now-empty
+            className={cn("px-2 py-1.5 text-[11px]", palette.meta)}
+          >
+            Nada em andamento
+          </p>
+        )}
+      </Section>
 
       <Section
         title={emptyList ? undefined : "Feito"}

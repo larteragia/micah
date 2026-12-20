@@ -850,11 +850,15 @@ describe("the module outside palette.ts", () => {
     expect(area).toMatch(/text-\[13px\] font-semibold/);
     expect(area).toContain("text-xs");
     expect(area).toContain("text-[11px]");
-    // The owner's fixed boxes: max heights, never rigid heights, so 125%
-    // zoom still leaves the middle flexible.
+    // The owner's boxes: the header is a block of 200 px and "Sendo feito
+    // agora" is 300 px, both fixed, empty or full (20/12 00:04 and 00:10).
+    // Requisições and Modificações keep their maximum heights, so the middle
+    // still flexes.
+    expect(area).toContain("h-[200px]");
+    expect(area).toContain("h-[300px]");
     expect(area).toContain("max-h-[200px]");
-    expect(area).toContain("max-h-[250px]");
     expect(area).toContain("min-h-[88px]");
+    expect(area).not.toContain("max-h-[250px]");
     expect(area).toContain("flex-1");
     expect(area).toContain("splitZones(");
     expect(area).toContain("clipDone(");
@@ -921,6 +925,73 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain("Nada em andamento");
     expect(area).toContain('zone="now"');
     expect(area).toContain('zone="done"');
+  });
+
+  it("the header is four layers in the owner's order, in a block of 200 px; 'Sendo feito agora' is a box of 300 px that never folds", () => {
+    // Owner, 20/12 00:06: "Entao na ordem: AI at Work, Nome da aba exato, A
+    // última requisição se aberto ou fechado, Nome do modelo. Tudo em 200px de
+    // altura"; 00:10: "tamanho fixo de 300px também mesmo que fique vazio a
+    // maior parte do tempo ... com barra de rolagem".
+    const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
+    const facts = files.find((f) => f.file === "HeaderFacts.tsx")?.text ?? "";
+    // The panel's own header, not the title bar of a box.
+    const marked = area.indexOf('data-ai-work-header=""');
+    expect(marked).toBeGreaterThan(-1);
+    const open = area.lastIndexOf("<header", marked);
+    const close = area.indexOf("</header>", open);
+    const header = area.slice(open, close);
+    const layers = (text: string) =>
+      [...text.matchAll(/data-ai-work-layer="([a-z]+)"/g)].map((m) => m[1]);
+    // A fixed block, a column: the order in the source is the order on screen.
+    const classes = /\{cn\(\s*"([^"]*)"/.exec(header)?.[1] ?? "";
+    expect(classes.split(/\s+/)).toEqual(
+      expect.arrayContaining(["h-[200px]", "shrink-0", "flex-col"]),
+    );
+    expect(classes).not.toMatch(/max-h-|min-h-\[|flex-col-reverse/);
+    expect(layers(header)).toEqual(["title", "tab"]);
+    expect(layers(facts)).toEqual(["request", "model"]);
+    // The last two layers are HeaderFacts', the last thing in the header.
+    const last = header.lastIndexOf("<HeaderFacts");
+    expect(last).toBeGreaterThan(
+      header.lastIndexOf('data-ai-work-layer="tab"'),
+    );
+    expect(header.slice(last)).not.toContain("data-ai-work-layer");
+    // Every layer stays inside the block, whatever it has to say.
+    for (const layer of ["title", "tab"])
+      expect(header).toMatch(
+        new RegExp(
+          `data-ai-work-layer="${layer}"[\\s\\S]{0,200}?overflow-hidden`,
+        ),
+      );
+    for (const layer of ["request", "model"])
+      expect(facts).toMatch(
+        new RegExp(
+          `data-ai-work-layer="${layer}"[\\s\\S]{0,420}?overflow-hidden`,
+        ),
+      );
+    // The title, the name of the tab, the request and the model are each said once.
+    expect(header).toContain("AI at Work");
+    expect(header).toContain('{scope.tabTitle ?? "aba"}');
+    expect(facts).toContain("Última requisição:");
+    expect(facts).toContain("{model}");
+    // "Sendo feito agora": one fixed height, no fold of its own, a body that
+    // scrolls inside (Section's).
+    const boxAt = area.indexOf('title="Sendo feito agora"');
+    expect(boxAt).toBeGreaterThan(-1);
+    const start = area.lastIndexOf("<Section", boxAt);
+    const box = area.slice(start, area.indexOf("</Section>", boxAt));
+    expect(box).toContain('className="h-[300px] shrink-0"');
+    expect(box).toContain('zone="now"');
+    expect(box).not.toMatch(/max-h-|sectionKey/);
+    expect(area).not.toContain('sectionKey="agora"');
+    // It is behind no condition: the box is there, session or not.
+    expect(area.slice(start - 40, start)).toMatch(/\) : null\}\s*$/);
+    expect(area).not.toMatch(/showingItems/);
+    // The card of an agent says what it is doing, and waits in its own word.
+    expect(area).toContain("stageAction(stage)");
+    expect(area).toContain("data-ai-work-stage-doing={doing}");
+    expect(area).toContain('"em segundo plano"');
+    expect(area).toContain("data-ai-work-stage-waiting={waiting");
   });
 
   it("the header is about ONE tab: no strip of every tab anywhere in the module", () => {

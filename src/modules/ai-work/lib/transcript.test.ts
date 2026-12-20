@@ -299,6 +299,61 @@ describe("parseTranscriptLine", () => {
     expect(isHarnessNotice("[Fix] the interrupt handler")).toBe(false);
   });
 
+  it("the end of a background task, as the harness delivers it to a sub-agent, is a notice of its own", () => {
+    // Shape measured 20/12 over every transcript of a machine: it comes only
+    // to sub-agents, always as a meta line, opening with the harness's
+    // preamble, the note a few lines in.
+    const event = [
+      "[SYSTEM NOTIFICATION - NOT USER INPUT]",
+      "This is an automated background-task event, NOT a message from the user.",
+      "Do NOT interpret this as user acknowledgement, confirmation, or response to any pending question.",
+      "",
+      "<task-notification>",
+      "<task-id>bq92ks3c1</task-id>",
+      "<tool-use-id>call_44429d</tool-use-id>",
+      "<status>completed</status>",
+      '<summary>Background command "Vigiar" completed (exit code 0)</summary>',
+      "</task-notification>",
+    ].join("\n");
+    const line = (content: unknown, extra: Record<string, unknown> = {}) =>
+      parseTranscriptLine(
+        JSON.stringify({
+          type: "user",
+          timestamp: TS,
+          message: { role: "user", content },
+          ...extra,
+        }),
+      );
+    const expected = {
+      kind: "notice",
+      notice: "task-notification",
+      taskId: "bq92ks3c1",
+      status: "completed",
+      toolUseId: "call_44429d",
+      background: true,
+      ts: TS,
+    };
+    expect(line(event, { isMeta: true })).toEqual(expected);
+    expect(line([{ type: "text", text: event }], { isMeta: true })).toEqual(
+      expected,
+    );
+    // A preamble that carries no note is not an event.
+    expect(
+      line("[SYSTEM NOTIFICATION - NOT USER INPUT]\nNothing to announce.", {
+        isMeta: true,
+      }),
+    ).toMatchObject({ kind: "turn", isMeta: true });
+    // A preamble on a line that is not meta is not the event either.
+    expect(line(event)).toMatchObject({ kind: "turn" });
+    // A request that quotes an excerpt with notes in it is a request: it
+    // does not open with the note. (Measured: hundreds of such requests.)
+    expect(
+      line(
+        "Trecho de sessão do Claude Code (cwd: /r):\n<task-notification>\n<task-id>ae0f48925f8d67260</task-id>\n<status>completed</status>\n</task-notification>",
+      ),
+    ).toMatchObject({ kind: "prompt" });
+  });
+
   it("the harness's note about a sub-agent is typed, as a string or as a block, and is never a request", () => {
     // Shape measured on a real session: one user line per agent that ended,
     // `<task-id>` without the `agent-` prefix, `<tool-use-id>` when it concluded.

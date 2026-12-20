@@ -607,6 +607,8 @@ export class WorkFeed {
       const state = deriveAgentState(
         stream.fold,
         signals.get(stream.agentId) ?? [],
+        // The harness's own word that it closed the agent.
+        stream.meta.finished === true,
       );
       const status: AgentView["status"] =
         state.status === "running" && idle[i] > IDLE_SECONDS
@@ -614,6 +616,7 @@ export class WorkFeed {
           : state.status;
       const view: AgentView = { status };
       if (status === "stale") view.staleHours = idleHours(idle[i] * 1000);
+      if (status === "running" && state.waiting === true) view.waiting = true;
       views.set(stream.agentId, view);
     }
     const items: WorkItem[] = [];
@@ -706,10 +709,14 @@ export class WorkFeed {
       item.status !== "error" &&
       (delegation || item.status === "running")
     ) {
-      if (view.status === "running")
-        return delegation && item.status === "done"
-          ? { ...item, status: "running" }
-          : item;
+      if (view.status === "running") {
+        if (!(delegation && item.status === "done")) return item;
+        // A launch answered at once reads as running while the agent is; it
+        // says too when the agent is only waiting.
+        return view.waiting === true
+          ? { ...item, status: "running", waiting: true }
+          : { ...item, status: "running" };
+      }
       if (view.status === "interrupted")
         return { ...item, status: "interrupted" };
       if (view.status === "stale")

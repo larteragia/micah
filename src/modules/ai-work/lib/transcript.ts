@@ -26,6 +26,11 @@ export type TaskNotice = {
   /** `<status>`: `completed`, `stopped`, or whatever else the harness says. */
   status: string;
   toolUseId?: string;
+  /**
+   * The note ends a command the stream itself left in the background, not a
+   * sub-agent: it is the harness waking the stream, and names no agent.
+   */
+  background?: true;
   ts?: string;
 };
 
@@ -110,7 +115,13 @@ export function toEpochMs(ts: string | undefined): number | null {
 }
 
 const HARNESS_NOTICE =
-  /^(?:<(?:task-notification|command-[a-z-]+|local-command-[a-z-]+|bash-[a-z-]+|artifact[a-z-]*|ide_opened_file|local-command-stdout|env)\b|\[Request interrupted by user[^\]]*\])/;
+  /^(?:<(?:task-notification|command-[a-z-]+|local-command-[a-z-]+|bash-[a-z-]+|artifact[a-z-]*|ide_opened_file|local-command-stdout|env)\b|\[Request interrupted by user[^\]]*\]|\[SYSTEM NOTIFICATION - NOT USER INPUT\])/;
+
+/**
+ * The preamble the harness opens with when it delivers the end of a
+ * background task to the sub-agent that launched it.
+ */
+const SYSTEM_NOTE = "[SYSTEM NOTIFICATION - NOT USER INPUT]";
 
 /**
  * True for a user line the harness wrote itself (a task notification, a slash
@@ -157,6 +168,21 @@ function taskNotice(text: string, ts: string | undefined): TaskNotice | null {
   return notice;
 }
 
+/**
+ * The end of a background task, as the harness delivers it to the sub-agent
+ * that launched it: a line signed `isMeta` that opens with the harness's
+ * preamble, the note a few lines in. Measured 20/12 over every transcript of
+ * a machine: it comes in no other shape, and the note of a sub-agent's end
+ * never does (that one is never a meta line).
+ */
+function taskEvent(text: string, ts: string | undefined): TaskNotice | null {
+  if (!text.startsWith(SYSTEM_NOTE)) return null;
+  const at = text.indexOf("<task-notification>");
+  if (at === -1) return null;
+  const notice = taskNotice(text.slice(at), ts);
+  return notice === null ? null : { ...notice, background: true };
+}
+
 export function parseTranscriptLine(line: string): ParsedLine {
   const trimmed = line.trimStart();
   if (!trimmed.startsWith("{")) return { kind: "noise" };
@@ -183,17 +209,21 @@ export function parseTranscriptLine(line: string): ParsedLine {
       ? message.id
       : undefined;
 
-  if (root.type === "user" && !hasToolResult(blocks) && root.isMeta !== true) {
+  if (root.type === "user" && !hasToolResult(blocks)) {
     const text = promptText(blocks);
-    if (text !== "" && !isHarnessNotice(text)) {
-      const prompt: ParsedLine = { kind: "prompt", text, ts };
-      if (messageId !== undefined) prompt.messageId = messageId;
-      return prompt;
+    const event = root.isMeta === true ? taskEvent(text, ts) : null;
+    if (event) return event;
+    if (root.isMeta !== true) {
+      const notice = taskNotice(text, ts);
+      if (notice) return notice;
+      if (text !== "" && !isHarnessNotice(text)) {
+        const prompt: ParsedLine = { kind: "prompt", text, ts };
+        if (messageId !== undefined) prompt.messageId = messageId;
+        return prompt;
+      }
+      if (text.startsWith("[Request interrupted by user"))
+        return { kind: "notice", notice: "interrupted", ts };
     }
-    const notice = taskNotice(text, ts);
-    if (notice) return notice;
-    if (text.startsWith("[Request interrupted by user"))
-      return { kind: "notice", notice: "interrupted", ts };
   }
 
   const role = message.role === "assistant" ? "assistant" : "user";

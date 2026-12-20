@@ -5,19 +5,31 @@ import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AiWorkArea } from "./AiWorkArea";
+import { AGENT_NAMES, agentNamesFor } from "./lib/agentNames";
 import { createFold, type WorkItem, pushLine } from "./lib/fold";
 import { scopeTabName } from "./lib/sessionPick";
 import type { TabScope } from "./lib/useSessionScope";
-import type { FeedSnapshot } from "./lib/useWorkFeed";
+import {
+  type FeedSnapshot,
+  type SubagentInfo,
+  type TailChunk,
+  type TailReader,
+  WorkFeed,
+} from "./lib/useWorkFeed";
 
 /**
  * AI at Work rendered for real (server render, no DOM) over a session read
  * through the fold, with everything that talks to the host replaced by a
  * fixed answer. The header is read off the HTML the way a person reads it.
  *
- * The target (owner, 19/12 21:2x, over the installed 0.8.28): "está faltando
- * muita coisa nesse cabeçalho ... o nome do modelo, última requisição
- * trabalhada, o nome da aba respectiva apenas e não de todas".
+ * The target of the header (owner, 20/12 00:06, over the installed 0.8.31;
+ * it revokes the order of 19/12 21:2x): "Entao na ordem: AI at Work, Nome da
+ * aba exato, A última requisição se aberto ou fechado, Nome do modelo. Tudo em
+ * 200px de altura". The target of the box below it (00:10): "sendo feito agora
+ * precisa de um tamanho fixo de 300px também mesmo que fique vazio a maior
+ * parte do tempo, tem que ter tamanho fixo com barra de rolagem". And what
+ * the box must not lose again (00:07): "o Sendo feito agora, nao aparece mais
+ * os agentes em execução e o que eles estao fazendo e seus nomes aleatórios".
  */
 
 const { SESSION, TAB, state } = vi.hoisted(() => {
@@ -43,6 +55,9 @@ const { SESSION, TAB, state } = vi.hoisted(() => {
         why: string;
       },
       feed: null as unknown,
+      /** The pty of the tab's pane, when the test gives it one. */
+      pty: null as number | null,
+      phases: {} as Record<number, string>,
     },
   };
 });
@@ -58,9 +73,9 @@ vi.mock("@/modules/settings/store", () => ({
   setAiWorkSessionTitle: () => Promise.resolve(),
 }));
 vi.mock("@/modules/terminal", () => ({
-  ptyIdForLeaf: () => null,
+  ptyIdForLeaf: () => state.pty,
   useAgentActivityStore: (select: (s: { phases: object }) => unknown) =>
-    select({ phases: {} }),
+    select({ phases: state.phases }),
 }));
 vi.mock("./lib/cavaloSync", () => ({
   useCavaloMirrorSync: () => ({ ok: null, failures: 0, detail: null }),
@@ -68,7 +83,9 @@ vi.mock("./lib/cavaloSync", () => ({
 vi.mock("./lib/useSessionScope", () => ({
   useSessionScope: () => state,
 }));
-vi.mock("./lib/useWorkFeed", () => ({
+vi.mock("./lib/useWorkFeed", async (importOriginal) => ({
+  // The real feed reads the sessions of the tests; only the hook is replaced.
+  ...(await importOriginal<typeof import("./lib/useWorkFeed")>()),
   useWorkFeed: () => state.feed,
 }));
 
@@ -144,6 +161,40 @@ const headerOf = (html: string) => {
   const end = html.indexOf("</header>", start);
   return html.slice(start, end + "</header>".length);
 };
+/** One layer of the header, from its opening tag to its close. */
+const layerOf = (html: string, layer: string) => {
+  const at = html.indexOf(`data-ai-work-layer="${layer}"`);
+  if (at === -1) return "";
+  const start = html.lastIndexOf("<div", at);
+  const end = html.indexOf("</div>", at);
+  return html.slice(start, end + "</div>".length);
+};
+/** The order the layers come in the markup, which is the order top to bottom. */
+const layersOf = (html: string) =>
+  [...html.matchAll(/data-ai-work-layer="([a-z]+)"/g)].map((m) => m[1]);
+/** The box "Sendo feito agora", from its opening tag to the box that follows it. */
+const agoraOf = (html: string) => {
+  const at = html.indexOf('data-ai-work-section="agora"');
+  if (at === -1) return "";
+  const start = html.lastIndexOf("<section", at);
+  const end = html.indexOf("<section", at);
+  return html.slice(start, end === -1 ? undefined : end);
+};
+/** The classes of an element's opening tag. */
+const classesOf = (tag: string) =>
+  /class="([^"]*)"/.exec(tag.slice(0, tag.indexOf(">")))?.[1]?.split(/\s+/) ??
+  [];
+/** The opening tag of the body of a zone, the part of the box that scrolls. */
+const zoneBodyOf = (html: string, zone: string) => {
+  const at = html.indexOf(`data-ai-work-zone="${zone}"`);
+  if (at === -1) return "";
+  const start = html.lastIndexOf("<div", at);
+  return html.slice(start, html.indexOf(">", at) + 1);
+};
+const feitoOf = (html: string) => {
+  const at = html.indexOf('data-ai-work-zone="done"');
+  return at === -1 ? "" : html.slice(html.lastIndexOf("<div", at));
+};
 /** What a person reads between the tags, with the markup gone. */
 const text = (markup: string) =>
   markup
@@ -209,30 +260,32 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
     );
     expect(header).toContain('data-ai-work-last-request-status="running"');
     expect(text(header)).toContain(
-      "Última requisição: retrabalha o cabeçalho do painel em andamento",
+      "Última requisição: em andamento retrabalha o cabeçalho do painel",
     );
     // The first request stays where it was, as the session's description.
     expect(text(header)).toContain("conserta a aba");
   });
 
-  it("the three on one header, in the owner's order: the tab, then the model and the request", () => {
-    const words = text(
-      headerOf(
-        render(
-          sessionOf(
-            pedido("continue", 1),
-            resposta("seguindo", "glm-5.3-flash", 2),
-            pedido("retrabalha o cabeçalho", 3),
-          ),
-        ),
+  it("the four layers on one header, in the owner's order: title, tab, request, model", () => {
+    const html = render(
+      sessionOf(
+        pedido("continue", 1),
+        resposta("seguindo", "glm-5.3-flash", 2),
+        pedido("retrabalha o cabeçalho", 3),
       ),
     );
+    const header = headerOf(html);
+    // Read as a person reads, top to bottom.
+    expect(layersOf(header)).toEqual(["title", "tab", "request", "model"]);
+    const words = text(header);
+    const title = words.indexOf("AI at Work");
     const tab = words.indexOf(TAB);
-    const model = words.indexOf("glm-5.3-flash");
     const ask = words.indexOf("retrabalha o cabeçalho");
-    expect(tab).toBeGreaterThan(-1);
-    expect(model).toBeGreaterThan(tab);
-    expect(ask).toBeGreaterThan(model);
+    const model = words.indexOf("glm-5.3-flash");
+    for (const at of [title, tab, ask, model]) expect(at).toBeGreaterThan(-1);
+    expect(tab).toBeGreaterThan(title);
+    expect(ask).toBeGreaterThan(tab);
+    expect(model).toBeGreaterThan(ask);
   });
 
   it("an API error at the end of the session does not turn the model into a placeholder", () => {
@@ -260,7 +313,7 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
     expect(text(header)).toContain("glm-5.3-flash");
     expect(header).not.toContain("synthetic");
     expect(header).toContain('data-ai-work-last-request-status="error"');
-    expect(text(header)).toContain("faz B falhou");
+    expect(text(header)).toContain("Última requisição: falhou faz B");
   });
 
   it("without a session bound to the tab, the header keeps the tab's name and says so", () => {
@@ -292,9 +345,10 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
     const before = state.scope;
     state.scope = { ...before, tabTitle: null } as unknown as TabScope;
     try {
-      const header = headerOf(render(sessionOf(pedido("oi", 1))));
+      const html = render(sessionOf(pedido("oi", 1)));
+      const header = headerOf(html);
       expect(header).toContain('data-ai-work-tab-name=""');
-      expect(text(header)).toContain("AI at Work aba ");
+      expect(text(layerOf(html, "tab"))).toBe("aba");
       // The request arrived, no line of the model yet: no model is invented.
       expect(header).not.toContain("data-ai-work-model-name");
       expect(header).toContain('data-ai-work-last-request="oi"');
@@ -355,7 +409,7 @@ describe("the name of the tab in the header is the one the tab lists show", () =
     const header = headerOf(html);
     expect(labelFor(comNome)).toBe("Servidor Alfa");
     expect(header).toContain('data-ai-work-tab-name="Servidor Alfa"');
-    expect(text(header)).toContain("AI at Work Servidor Alfa");
+    expect(text(layerOf(html, "tab"))).toBe("Servidor Alfa");
     expect(html.match(/data-ai-work-tab-name=/g)).toHaveLength(1);
   });
 
@@ -363,7 +417,7 @@ describe("the name of the tab in the header is the one the tab lists show", () =
     const html = renderDa(derivada.id);
     expect(labelFor(derivada)).toBe("zurique");
     expect(html).toContain('data-ai-work-tab-name="zurique"');
-    expect(headerOf(html)).toContain("zurique");
+    expect(text(layerOf(html, "tab"))).toBe("zurique");
   });
 
   it("a name the person cleared does not stay in the header", () => {
@@ -388,5 +442,512 @@ describe("the name of the tab in the header is the one the tab lists show", () =
       }
       expect(html.match(/data-ai-work-tab-name=/g)).toHaveLength(1);
     }
+  });
+});
+
+/**
+ * The header the owner ordered on 20/12 at 00:06: a space of 200 px, the tab's
+ * name with a field of his last request right below it, and the model only
+ * below that. Four layers, read top to bottom.
+ */
+describe("the header: a block of 200 px, one layer per line, in the owner's order", () => {
+  const html = render(
+    sessionOf(
+      pedido("continue", 1),
+      resposta("seguindo", "glm-5.3-flash", 2),
+      pedido("retrabalha o cabeçalho do painel", 3),
+    ),
+  );
+
+  it("is 200 px tall, fixed: no maximum, no minimum, and never shorter of what it has to say", () => {
+    for (const out of [html, render(NO_SESSION)]) {
+      const header = headerOf(out);
+      expect(header).toContain('data-ai-work-header=""');
+      const classes = classesOf(header);
+      expect(classes).toContain("h-[200px]");
+      // A column: the layers stack, the title on top.
+      expect(classes).toContain("flex-col");
+      expect(classes).toContain("shrink-0");
+      expect(classes.join(" ")).not.toMatch(/max-h-|min-h-|flex-col-reverse/);
+      expect(layersOf(header)).toEqual(["title", "tab", "request", "model"]);
+    }
+  });
+
+  it("layer 1: the title, with the session's description, the call for attention and the clock", () => {
+    const title = layerOf(html, "title");
+    expect(title).toContain("<h1");
+    expect(text(title)).toContain("AI at Work");
+    expect(title).toContain("data-ai-work-desc=");
+    expect(title).toContain("data-ai-work-last-action");
+    expect(title).not.toContain("data-ai-work-tab-name");
+    expect(title).not.toContain("data-ai-work-model-name");
+    expect(title).not.toContain("Última requisição");
+  });
+
+  it("layer 2: the exact name of the tab, alone on its line, with the whole line to itself", () => {
+    const tab = layerOf(html, "tab");
+    expect(tab).toContain(`data-ai-work-tab-name="${TAB}"`);
+    // Nothing else on the line reads as part of the name: not the session's
+    // description, not a model, not a request.
+    expect(text(tab)).toBe(TAB);
+    expect(tab).not.toContain("data-ai-work-desc");
+    expect(tab).not.toMatch(/max-w-\[30%\]/);
+    expect(tab).toContain("truncate");
+  });
+
+  it("layer 3: the last request, right below the name of the tab", () => {
+    const tab = layerOf(html, "tab");
+    const request = layerOf(html, "request");
+    expect(html.indexOf(tab)).toBeLessThan(html.indexOf(request));
+    expect(request).toContain(
+      'data-ai-work-last-request="retrabalha o cabeçalho do painel"',
+    );
+    expect(request).toContain('data-ai-work-last-request-status="running"');
+    expect(text(request)).toBe(
+      "Última requisição: em andamento retrabalha o cabeçalho do painel",
+    );
+    // The request has room for two lines; the screen cuts, the data does not.
+    expect(classesOf(request)).toContain("flex-1");
+    expect(request).toContain("line-clamp-2");
+  });
+
+  it("layer 4: the model, the last layer, below the request", () => {
+    const request = layerOf(html, "request");
+    const model = layerOf(html, "model");
+    expect(html.indexOf(request)).toBeLessThan(html.indexOf(model));
+    expect(model).toContain('data-ai-work-model-name="glm-5.3-flash"');
+    expect(text(model)).toBe("glm-5.3-flash");
+  });
+
+  it("a closed request stays on its layer with its state; an open one with its own", () => {
+    const closed = headerOf(
+      render(
+        sessionOf(pedido("conserta a aba", 1), resposta("pronto", "m1", 2)),
+      ),
+    );
+    expect(text(layerOf(closed, "request"))).toBe(
+      "Última requisição: respondido conserta a aba",
+    );
+    const open = headerOf(render(sessionOf(pedido("conserta a aba", 1))));
+    expect(text(layerOf(open, "request"))).toBe(
+      "Última requisição: em andamento conserta a aba",
+    );
+  });
+
+  it("a request that arrives wrapped (pasted text) is titled by the request, not by the wrapper", () => {
+    // Measured 20/12 on a real session: the first line of the request is the
+    // wrapper `<pasted_content id="...">`, and the request is the next one.
+    const header = headerOf(
+      render(
+        sessionOf(
+          pedido(
+            '<pasted_content id="9a">\nconserta a barra de rolagem\n</pasted_content>',
+            1,
+          ),
+        ),
+      ),
+    );
+    expect(header).toContain(
+      'data-ai-work-last-request="conserta a barra de rolagem"',
+    );
+    expect(text(layerOf(header, "request"))).toBe(
+      "Última requisição: em andamento conserta a barra de rolagem",
+    );
+  });
+
+  it("the agent asking for attention is said on the title line, never next to the tab's name", () => {
+    state.pty = 5;
+    state.phases = { 5: "attention" };
+    try {
+      const out = render(sessionOf(pedido("continue", 1)));
+      expect(layerOf(out, "title")).toContain('data-ai-work-attention="1"');
+      expect(text(layerOf(out, "title"))).toContain("Precisa de você");
+      expect(text(layerOf(out, "tab"))).toBe(TAB);
+      expect(layersOf(headerOf(out))).toEqual([
+        "title",
+        "tab",
+        "request",
+        "model",
+      ]);
+    } finally {
+      state.pty = null;
+      state.phases = {};
+    }
+  });
+
+  it("the Cavalo's tab says so under its name, and the four layers keep their order", () => {
+    const before = state.scope;
+    state.scope = { ...before, tabTitle: "Cavalo TUI" } as unknown as TabScope;
+    state.pick = { session: SESSION, why: "tui-recente" };
+    try {
+      const out = render(sessionOf(pedido("continue", 1)));
+      const tab = layerOf(out, "tab");
+      expect(tab).toContain('data-ai-work-tab-name="Cavalo TUI"');
+      expect(tab).toContain('data-ai-work-cavalo-tui="1"');
+      expect(text(tab)).toMatch(/^Cavalo TUI Sessão do Cavalo no santiago/);
+      expect(layersOf(headerOf(out))).toEqual([
+        "title",
+        "tab",
+        "request",
+        "model",
+      ]);
+    } finally {
+      state.scope = before;
+      state.pick = { session: SESSION, why: "amarrada" };
+    }
+  });
+});
+
+/**
+ * The box the owner ordered on 20/12 at 00:10: "tamanho fixo de 300px também
+ * mesmo que fique vazio a maior parte do tempo, tem que ter tamanho fixo com
+ * barra de rolagem". A class string is all a server render can show; the
+ * measured height, empty and full, is the proof's (Playwright).
+ */
+describe('"Sendo feito agora": 300 px, empty or full, scrolling inside, never collapsing', () => {
+  const expectsTheBox = (html: string) => {
+    const box = agoraOf(html);
+    expect(box).not.toBe("");
+    expect(box).toContain('data-ai-work-section="agora"');
+    expect(box).toContain("Sendo feito agora");
+    const classes = classesOf(box);
+    // Fixed: one height, never a maximum that follows the content, and never
+    // squeezed by the rest of the panel.
+    expect(classes).toContain("h-[300px]");
+    expect(classes).toContain("shrink-0");
+    expect(classes.join(" ")).not.toMatch(/max-h-|min-h-\[/);
+    // The body is what scrolls: inside the box, on its own.
+    const body = zoneBodyOf(box, "now");
+    expect(body).not.toBe("");
+    const bodyClasses = classesOf(body);
+    expect(bodyClasses).toEqual(
+      expect.arrayContaining(["min-h-0", "flex-1", "overflow-y-auto"]),
+    );
+    // This box does not fold: the owner fixed its size.
+    expect(box).not.toContain("data-ai-work-collapsed");
+    expect(box).not.toContain("Recolher Sendo feito agora");
+    expect(box).not.toContain("Abrir Sendo feito agora");
+    return box;
+  };
+
+  it("empty, with no session bound to the tab: the box is there all the same", () => {
+    state.pick = { session: null, why: "none" };
+    try {
+      const box = expectsTheBox(render(NO_SESSION));
+      expect(box).toContain("data-ai-work-now-empty");
+      expect(text(box)).toContain("Nada em andamento");
+      expect(box).not.toContain("data-ai-work-stage=");
+    } finally {
+      state.pick = { session: SESSION, why: "amarrada" };
+    }
+  });
+
+  it("empty, with a session at rest: the same 300 px, and it says nothing is being done", () => {
+    const box = expectsTheBox(
+      render(sessionOf(pedido("continue", 1), resposta("ok", "m", 2))),
+    );
+    expect(box).toContain("data-ai-work-now-empty");
+    expect(text(box)).toContain("Nada em andamento");
+  });
+
+  it("full: a call being waited for is in the box, under the same 300 px", () => {
+    const html = render(
+      sessionOf(
+        pedido("roda a suíte", 1),
+        line({
+          type: "assistant",
+          timestamp: ts(2),
+          message: {
+            role: "assistant",
+            model: "glm-5.3-flash",
+            stop_reason: "tool_use",
+            content: [
+              {
+                type: "tool_use",
+                id: "t1",
+                name: "Bash",
+                input: { command: "pnpm test", description: "Rodar a suíte" },
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    const box = expectsTheBox(html);
+    expect(box).not.toContain("data-ai-work-now-empty");
+    expect(box).toContain('data-ai-work-item="Bash"');
+    expect(box).toContain('data-ai-work-status="running"');
+    expect(text(box)).toContain("Rodou Rodar a suíte");
+    expect(html).toContain('data-ai-work-zone="done"');
+  });
+
+  it("the other boxes keep their maximum heights and their fold: only this one is fixed", () => {
+    const html = render(
+      sessionOf(pedido("continue", 1), resposta("ok", "m", 2)),
+    );
+    expect(html).toContain("max-h-[200px]");
+    expect(html).toContain('data-ai-work-section="requisicoes"');
+    expect(html).toContain('aria-label="Recolher Requisições"');
+    expect(html).toContain('aria-label="Recolher Feito"');
+    expect(agoraOf(html)).not.toContain("aria-label");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The agents in execution, back in the box (owner, 20/12 00:07)
+// ---------------------------------------------------------------------------
+
+const AG_WORK = "agent-0111111111111111a";
+const AG_WAIT = "agent-0222222222222222b";
+const AG_DONE = "agent-0333333333333333c";
+const BG_TASK = "b1a2b3c4d";
+
+/** Stands in for the Rust reader over transcripts in memory: the feed's contract, whole files. */
+function readerOf(
+  files: Map<string, string>,
+  listed: SubagentInfo[],
+): TailReader {
+  const textOf = (sessionId: string, agent: string | null) =>
+    files.get(`${sessionId}/${agent ?? "main"}`) ?? null;
+  return {
+    tail: async (sessionId, offset, agent) => {
+      const text = textOf(sessionId, agent);
+      if (text === null)
+        return {
+          found: false,
+          data: "",
+          next_offset: 0,
+          has_more: false,
+          clipped: false,
+          total: 0,
+        };
+      const start = offset === null ? 0 : offset <= text.length ? offset : 0;
+      const data = text.slice(start);
+      return {
+        found: true,
+        data,
+        next_offset: text.length,
+        has_more: false,
+        clipped: false,
+        total: text.length,
+      } satisfies TailChunk;
+    },
+    subagents: async () => listed,
+  };
+}
+
+/** A session read by the real feed, the clock held `minutes` past the present (its lines are in the past). */
+async function readSession(
+  files: Map<string, string>,
+  listed: SubagentInfo[],
+  minutes = 0,
+): Promise<FeedSnapshot> {
+  let now = Date.now() + minutes * 60_000;
+  const feed = new WorkFeed(readerOf(files, listed), () => now);
+  feed.start(SESSION);
+  for (let i = 0; i < 8; i++) {
+    now += 5000;
+    await feed.tick();
+  }
+  return feed.getSnapshot();
+}
+
+/**
+ * Three sub-agents, in the shapes measured on 20/12: one working (a call it
+ * waits for), one that ended its turn with a command of its own still out in
+ * the background (the harness keeps it to wake it), and one that ended with
+ * nothing out. The main session launched the three in the background.
+ */
+function threeAgents(waitTail = "") {
+  const ago = (minutes: number) =>
+    new Date(Date.now() - minutes * 60_000).toISOString();
+  const call = (id: string, name: string, input: unknown, at: string) =>
+    line({
+      type: "assistant",
+      timestamp: at,
+      message: {
+        role: "assistant",
+        model: "glm-5.3-flash",
+        stop_reason: "tool_use",
+        content: [{ type: "tool_use", id, name, input }],
+      },
+    });
+  const result = (
+    id: string,
+    content: unknown,
+    toolUseResult?: unknown,
+    at = ago(25),
+  ) =>
+    line({
+      type: "user",
+      timestamp: at,
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: id, content }],
+      },
+      ...(toolUseResult === undefined ? {} : { toolUseResult }),
+    });
+  const says = (text: string, stop: string, at: string) =>
+    line({
+      type: "assistant",
+      timestamp: at,
+      message: {
+        role: "assistant",
+        model: "glm-5.3-flash",
+        stop_reason: stop,
+        content: [{ type: "text", text }],
+      },
+    });
+  const launch = (id: string, description: string, agent: string, at: string) =>
+    `${call(id, "Agent", { description, prompt: description, run_in_background: true }, at)}${result(
+      id,
+      "lançado",
+      { agentId: agent, status: "async_launched" },
+      at,
+    )}`;
+  const main = `${pedido("faz as três tarefas", 1).replace(ts(1), ago(29))}${launch(
+    "a1",
+    "Tarefa um",
+    AG_WORK,
+    ago(28),
+  )}${launch("a2", "Tarefa dois", AG_WAIT, ago(27))}${launch("a3", "Tarefa três", AG_DONE, ago(26))}`;
+  const working = `${line({
+    type: "user",
+    timestamp: ago(28),
+    message: { role: "user", content: "Tarefa um" },
+  })}${call("w1", "Read", { file_path: "/r/plano.md" }, ago(24))}`;
+  const waiting = `${line({
+    type: "user",
+    timestamp: ago(27),
+    message: { role: "user", content: "Tarefa dois" },
+  })}${call("v1", "Bash", { command: "vigia", description: "Vigiar o render", run_in_background: true }, ago(23))}${result(
+    "v1",
+    `Command running in background with ID: ${BG_TASK}`,
+    { backgroundTaskId: BG_TASK },
+    ago(23),
+  )}${says("O vigia me acorda.", "end_turn", ago(20))}${waitTail}`;
+  const over = `${line({
+    type: "user",
+    timestamp: ago(26),
+    message: { role: "user", content: "Tarefa três" },
+  })}${call("d1", "Read", { file_path: "/r/nota.md" }, ago(25))}${result("d1", "ok", {}, ago(25))}${says("Feito.", "end_turn", ago(25))}`;
+  const files = new Map<string, string>([
+    [`${SESSION}/main`, main],
+    [`${SESSION}/${AG_WORK}`, working],
+    [`${SESSION}/${AG_WAIT}`, waiting],
+    [`${SESSION}/${AG_DONE}`, over],
+  ]);
+  const listed = [AG_WORK, AG_WAIT, AG_DONE].map((agent, i) => ({
+    agent_id: agent,
+    size_bytes: files.get(`${SESSION}/${agent}`)?.length ?? 0,
+    mtime_ms: 0,
+    tool_use_id: `a${i + 1}`,
+    // The harness closed only the agent that ended with nothing out.
+    finished: agent === AG_DONE ? true : null,
+    meta_mtime_ms: null,
+  }));
+  return { files, listed };
+}
+
+/** The harness waking the sub-agent: its background command is over (a meta line, after the preamble). */
+const WOKEN = line({
+  type: "user",
+  isMeta: true,
+  timestamp: new Date(Date.now() - 19 * 60_000).toISOString(),
+  message: {
+    role: "user",
+    content: `[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\n\n<task-notification>\n<task-id>${BG_TASK}</task-id>\n<status>completed</status>\n<summary>Background command "Vigiar o render" completed (exit code 0)</summary>\n</task-notification>`,
+  },
+});
+
+describe("the agents in execution are in 'Sendo feito agora', each under its name and with what it is doing", () => {
+  it("one working and one waiting are in the box; the one that ended with nothing out is not", async () => {
+    const { files, listed } = threeAgents();
+    const snapshot = await readSession(files, listed, 0);
+    const html = render(snapshot);
+    const agora = agoraOf(html);
+    const feito = feitoOf(html);
+    // What the feed derived: two running, one of them waiting; one done.
+    expect(
+      snapshot.stages.map((s) => [s.agent, s.status, s.waiting ?? false]),
+    ).toEqual(
+      expect.arrayContaining([
+        [AG_WORK, "running", false],
+        [AG_WAIT, "running", true],
+        [AG_DONE, "done", false],
+      ]),
+    );
+    // The box: two cards, the two that are in execution.
+    expect(agora.match(/data-ai-work-stage=/g)).toHaveLength(2);
+    expect(agora).toContain(`data-ai-work-stage="${AG_WORK}"`);
+    expect(agora).toContain(`data-ai-work-stage="${AG_WAIT}"`);
+    expect(agora).not.toContain(`data-ai-work-stage="${AG_DONE}"`);
+    expect(feito).toContain(`data-ai-work-stage="${AG_DONE}"`);
+    expect(feito).not.toContain(`data-ai-work-stage="${AG_WAIT}"`);
+    // The drawn name of the roster, the same the panel draws for each.
+    const names = agentNamesFor(snapshot.stages.map((s) => s.agent));
+    for (const agent of [AG_WORK, AG_WAIT]) {
+      const name = names.get(agent) ?? "";
+      expect(AGENT_NAMES).toContain(name);
+      expect(agora).toContain(`data-ai-work-agent-name="${name}"`);
+    }
+    expect(text(agora)).toContain(names.get(AG_WAIT) ?? "@");
+    // What each is doing, and how it stands.
+    expect(agora).toContain('data-ai-work-stage-doing="Leu plano.md"');
+    expect(agora).toContain('data-ai-work-stage-doing="O vigia me acorda."');
+    expect(agora).toMatch(
+      new RegExp(
+        `data-ai-work-stage="${AG_WORK}"[\\s\\S]*?data-ai-work-stage-state="em andamento"`,
+      ),
+    );
+    expect(agora).toMatch(
+      new RegExp(
+        `data-ai-work-stage="${AG_WAIT}"[^>]*data-ai-work-stage-waiting="1"`,
+      ),
+    );
+    expect(agora).toMatch(
+      new RegExp(
+        `data-ai-work-stage="${AG_WAIT}"[\\s\\S]*?data-ai-work-stage-state="em segundo plano"`,
+      ),
+    );
+    expect(text(agora)).toMatch(/aguardando há \d+ min/);
+    // Both cards open the side view, as every card does.
+    expect(agora.match(/<button/g)).toHaveLength(2);
+  });
+
+  it("the harness waking the waiting one ends the wait: it leaves the box once its turn is over", async () => {
+    // After the wake the agent ended its turn again with nothing out.
+    const { files, listed } = threeAgents(
+      `${WOKEN}${line({
+        type: "assistant",
+        timestamp: new Date(Date.now() - 18 * 60_000).toISOString(),
+        message: {
+          role: "assistant",
+          model: "glm-5.3-flash",
+          stop_reason: "end_turn",
+          content: [{ type: "text", text: "Entregue." }],
+        },
+      })}`,
+    );
+    const snapshot = await readSession(files, listed, 0);
+    const html = render(snapshot);
+    const agora = agoraOf(html);
+    expect(snapshot.stages.find((s) => s.agent === AG_WAIT)).toMatchObject({
+      status: "done",
+    });
+    expect(agora).toContain(`data-ai-work-stage="${AG_WORK}"`);
+    expect(agora).not.toContain(`data-ai-work-stage="${AG_WAIT}"`);
+    expect(feitoOf(html)).toContain(`data-ai-work-stage="${AG_WAIT}"`);
+  });
+
+  it("an hour of silence takes the waiting one out of the box, as it does with anything at rest", async () => {
+    const { files, listed } = threeAgents();
+    // The waiting one's last line is 20 minutes old: 65 minutes of silence.
+    const snapshot = await readSession(files, listed, 45);
+    const html = render(snapshot);
+    expect(snapshot.stages.find((s) => s.agent === AG_WAIT)?.status).toBe(
+      "stale",
+    );
+    expect(agoraOf(html)).not.toContain(`data-ai-work-stage="${AG_WAIT}"`);
   });
 });

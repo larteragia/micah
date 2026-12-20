@@ -14,6 +14,7 @@ import {
   basename,
   detailText,
   normalizePath,
+  requestTitle,
   resultText,
   summarizeTool,
   titleText,
@@ -54,6 +55,8 @@ export type WorkItem = {
    * otherwise, even before the agent's stream is read.
    */
   asyncLaunch?: true;
+  /** A delegation whose sub-agent ended its turn and waits for a command it left in the background. */
+  waiting?: true;
   toolUseId?: string;
 };
 
@@ -100,6 +103,12 @@ export type Fold = {
   promptFailed: boolean;
   /** What this stream says: its own interruption, and the ends of the sub-agents launched from it. */
   signals: StreamSignal[];
+  /**
+   * Commands this stream left in the background (`backgroundTaskId` of the
+   * call's result) whose end the harness has not announced yet: the id of the
+   * task, and the call that launched it.
+   */
+  background: Map<string, WorkItem>;
 };
 
 export const DETAIL_MAX = 600;
@@ -122,6 +131,7 @@ export function createFold(stream = "main"): Fold {
     openPrompt: null,
     promptFailed: false,
     signals: [],
+    background: new Map(),
   };
 }
 
@@ -184,6 +194,16 @@ function isCreate(toolUseResult: unknown): boolean {
     ? asRecord(toolUseResult[0])
     : asRecord(toolUseResult);
   return record?.type === "create";
+}
+
+/**
+ * The id the harness gives a command it moved to the background, in the
+ * result of the call that launched it. The end of that command is announced
+ * later under the same id.
+ */
+export function backgroundTaskOf(toolUseResult: unknown): string | null {
+  const id = asRecord(toolUseResult)?.backgroundTaskId;
+  return typeof id === "string" && id !== "" ? id : null;
 }
 
 /** What the call asked for, in a form worth reading. */
@@ -277,6 +297,8 @@ function pushToolResult(
   item.status = block.is_error === true ? "error" : "done";
   fold.pending = fold.pending.filter((call) => call.item !== item);
   item.output = detailText(resultText(block.content), DETAIL_MAX);
+  const backgroundTask = backgroundTaskOf(toolUseResult);
+  if (backgroundTask !== null) fold.background.set(backgroundTask, item);
   if (DELEGATE_TOOLS.has(item.tool ?? "")) {
     const result = asRecord(toolUseResult);
     const agentId = result?.agentId;
@@ -395,7 +417,7 @@ export function pushLine(fold: Fold, line: string): void {
       id: `${fold.stream}:${fold.items.length}`,
       ts: parsed.ts,
       kind: "prompt",
-      title: `Pedido: ${titleText(parsed.text)}`,
+      title: `Pedido: ${requestTitle(parsed.text)}`,
       // Only the person's own requests (the main stream) live with an open
       // state; a sub-agent's replayed prompt keeps the plain shape.
       status: fold.stream === "main" ? "running" : "done",
@@ -419,17 +441,24 @@ export function pushLine(fold: Fold, line: string): void {
         open.status = "interrupted";
       if (atMs !== null)
         fold.signals.push({ kind: "interrupted-notice", atMs });
-    } else if (
-      atMs !== null &&
-      parsed.taskId !== "" &&
-      (parsed.status === "stopped" || parsed.status === "completed")
-    ) {
-      fold.signals.push({
-        kind:
-          parsed.status === "stopped" ? "notice-stopped" : "notice-completed",
-        taskId: parsed.taskId,
-        atMs,
-      });
+    } else {
+      // A command this stream left in the background is over: nothing of it
+      // is out any more.
+      if (parsed.taskId !== "") fold.background.delete(parsed.taskId);
+      // The harness waking the stream over its own command names no agent.
+      if (parsed.background === true) return;
+      if (
+        atMs !== null &&
+        parsed.taskId !== "" &&
+        (parsed.status === "stopped" || parsed.status === "completed")
+      ) {
+        fold.signals.push({
+          kind:
+            parsed.status === "stopped" ? "notice-stopped" : "notice-completed",
+          taskId: parsed.taskId,
+          atMs,
+        });
+      }
     }
     return;
   }
@@ -527,8 +556,13 @@ export function streamIdleSeconds(
 
 export type AgentState = {
   status: "done" | "interrupted" | "running";
-  /** What decided it: the kind of the signal that won, `turn-over`, or `none`. */
-  why: "turn-over" | AgentSignal["kind"] | "none";
+  /**
+   * The agent ended its turn and has a command of its own still out in the
+   * background: it is waiting to be woken, not working. Only with `running`.
+   */
+  waiting?: true;
+  /** What decided it: the kind of the signal that won, `turn-over`, `background`, or `none`. */
+  why: "turn-over" | "background" | AgentSignal["kind"] | "none";
 };
 
 /** A line of the agent written this long after a signal shows it went on: the signal no longer counts. */
@@ -549,18 +583,35 @@ const SIGNAL_RANK: Record<AgentSignal["kind"], number> = {
 };
 
 /**
+ * The agent ended its turn with a command of its own still out in the
+ * background: the harness keeps it to wake it when one of them is over.
+ * Measured 20/12 on a real session: a background agent closed its turn
+ * saying a watcher would wake it, stayed alive 50 minutes, and worked again
+ * when the coordinator wrote to it.
+ */
+const waitingOnBackground = (fold: Fold): boolean =>
+  fold.background.size > 0 && fold.pending.length === 0;
+
+/**
  * Where a sub-agent stands, from its transcript and every signal about it.
  * Never stored: derived again at each publication, so an agent that resumes
  * goes back to running the moment its transcript says so. A signal only
  * counts while the agent has not gone on past it: a line of the model, or a
  * new request, more than a minute after it voids it. A result the harness
  * writes late says nothing about the agent, so it does not.
+ *
+ * `closed` is the harness's own word that it closed the agent (`finished` in
+ * the agent's meta file). A turn that ended over commands still out in the
+ * background is not that: while the harness has not closed the agent, it
+ * reads as running and waiting, whatever notice of a turn's end came before.
  */
 export function deriveAgentState(
   fold: Fold,
   signals: readonly AgentSignal[],
+  closed = false,
 ): AgentState {
-  if (isSettled(fold)) return { status: "done", why: "turn-over" };
+  const waiting = !closed && waitingOnBackground(fold);
+  if (isSettled(fold) && !waiting) return { status: "done", why: "turn-over" };
   const newest = fold.newestSpokenMs;
   let latest: AgentSignal | null = null;
   for (const signal of signals) {
@@ -573,9 +624,13 @@ export function deriveAgentState(
     )
       latest = signal;
   }
-  if (!latest) return { status: "running", why: "none" };
+  const going: AgentState = waiting
+    ? { status: "running", why: "background", waiting: true }
+    : { status: "running", why: "none" };
+  if (!latest) return going;
   if (STOP_KINDS.has(latest.kind))
     return { status: "interrupted", why: latest.kind };
+  if (waiting) return going;
   if (latest.kind === "notice-completed")
     return { status: "done", why: latest.kind };
   return hasInterruptedCall(fold) || fold.interruptions > 0
@@ -630,6 +685,8 @@ export type Stage = {
   status: ItemStatus;
   /** Whole hours without a line in the agent's stream, when `stale`. */
   staleHours?: number;
+  /** Running, with its turn over: it waits for a command it left in the background. */
+  waiting?: true;
   /** Model of the sub-agent's newest row that names one. */
   model?: string;
   /** The agent's rows, in the order they arrived. */
@@ -638,7 +695,12 @@ export type Stage = {
 };
 
 /** What the feed derived for a sub-agent: its state and, when `stale`, for how long. */
-export type AgentView = { status: ItemStatus; staleHours?: number };
+export type AgentView = {
+  status: ItemStatus;
+  staleHours?: number;
+  /** The agent ended its turn and waits for a command of its own in the background. */
+  waiting?: true;
+};
 
 /** `agent-ae0f48925f8d67260` reads as `ae0f4892`. */
 export function shortAgent(agent: string): string {
@@ -666,7 +728,11 @@ export function buildStages(
       const delegation = item.parent ?? null;
       const call = delegation === null ? undefined : byId.get(delegation);
       const view: AgentView = call
-        ? { status: call.status, staleHours: call.staleHours }
+        ? {
+            status: call.status,
+            staleHours: call.staleHours,
+            waiting: call.waiting,
+          }
         : stateOf(agent);
       const status = view.status;
       const staleHours = view.staleHours;
@@ -682,6 +748,7 @@ export function buildStages(
       };
       if (status === "stale" && staleHours !== undefined)
         stage.staleHours = staleHours;
+      if (status === "running" && view.waiting === true) stage.waiting = true;
       stages.set(agent, stage);
     }
     if (item.model !== undefined) stage.model = item.model;
@@ -706,4 +773,24 @@ export function buildStages(
       stage.title = `${stage.title} · ${shortAgent(stage.agent)}`;
   }
   return ordered;
+}
+
+/**
+ * What a sub-agent is doing now, for its card: the call it is still waiting
+ * for, else the newest thing it did or said. Never a request: that is what
+ * it was asked, not what it does. An agent that ended its turn shows what it
+ * said last (measured 20/12: "o vigia me acorda"), which is where it says
+ * what it is waiting for.
+ */
+export function stageAction(stage: Pick<Stage, "items">): WorkItem | undefined {
+  const { items } = stage;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "tool" && item.status === "running") return item;
+  }
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind !== "prompt") return item;
+  }
+  return undefined;
 }

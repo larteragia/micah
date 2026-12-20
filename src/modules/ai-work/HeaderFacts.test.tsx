@@ -5,9 +5,11 @@ import type { LastRequest } from "./lib/header";
 import { paletteFor } from "./lib/palette";
 
 /**
- * The second line of the header, rendered for real (server render, no DOM):
- * what comes out is what the person reads. The words come from
- * lib/header.ts (header.test.ts); this locks that they reach the screen.
+ * The last two layers of the header, rendered for real (server render, no
+ * DOM): what comes out is what the person reads. The words come from
+ * lib/header.ts (header.test.ts); this locks that they reach the screen, in
+ * the order the owner fixed (20/12 00:06: "A última requisição se aberto ou
+ * fechado, Nome do modelo").
  */
 
 const palette = paletteFor(null, "dark");
@@ -37,42 +39,67 @@ const request = (o: Partial<LastRequest> = {}): LastRequest => ({
   ...o,
 });
 
-describe("a segunda linha do cabeçalho: modelo e última requisição", () => {
-  it("o nome do modelo sai na tela, como texto e como gancho de prova", () => {
+/** Where each layer opens in the markup. */
+const layerAt = (out: string, layer: string) =>
+  out.indexOf(`data-ai-work-layer="${layer}"`);
+
+describe("as duas últimas camadas do cabeçalho: a última requisição e, abaixo dela, o modelo", () => {
+  it("camada 4: o nome do modelo sai na tela, como texto e como gancho de prova", () => {
     const out = html({ model: "glm-5.3-flash", lastRequest: null });
     expect(out).toContain('data-ai-work-model-name="glm-5.3-flash"');
     expect(text(out)).toBe("glm-5.3-flash");
+    expect(layerAt(out, "model")).toBeGreaterThan(-1);
     const opus = html({ model: "claude-opus-5-5", lastRequest: null });
     expect(text(opus)).toBe("claude-opus-5-5");
   });
 
-  it("a última requisição sai com a etiqueta, o pedido inteiro e o seu estado", () => {
+  it("camada 3: a última requisição sai com a etiqueta, o pedido inteiro e o seu estado", () => {
     const out = html({ model: null, lastRequest: request() });
     expect(out).toContain(
       'data-ai-work-last-request="conserta o cabeçalho do painel"',
     );
     expect(out).toContain('data-ai-work-last-request-status="running"');
+    expect(layerAt(out, "request")).toBeGreaterThan(-1);
+    // A etiqueta e o estado numa linha, o pedido na de baixo, com a linha inteira para si.
     expect(text(out)).toBe(
-      "Última requisição: conserta o cabeçalho do painel em andamento",
+      "Última requisição: em andamento conserta o cabeçalho do painel",
     );
   });
 
-  it("os dois juntos, cada um no seu lugar: modelo, depois o pedido", () => {
+  it("aberta ou fechada, o pedido está na tela, e é o estado que os difere", () => {
+    // Owner, 20/12 00:06: "A última requisição se aberto ou fechado".
+    const open = html({ model: null, lastRequest: request() });
+    const closed = html({
+      model: null,
+      lastRequest: request({ status: "done", state: "respondido" }),
+    });
+    for (const out of [open, closed]) {
+      expect(out).toContain(
+        'data-ai-work-last-request="conserta o cabeçalho do painel"',
+      );
+      expect(out).toContain("Última requisição:");
+    }
+    expect(text(open)).toBe(
+      "Última requisição: em andamento conserta o cabeçalho do painel",
+    );
+    expect(text(closed)).toBe(
+      "Última requisição: respondido conserta o cabeçalho do painel",
+    );
+  });
+
+  it("os dois juntos, cada um na sua camada: o pedido em cima, o modelo embaixo", () => {
     const out = html({
       model: "glm-5.3-flash",
       lastRequest: request(),
     });
-    // Read as a person reads, left to right: what the tooltips say comes
-    // before, in the markup, and is not looked at here.
+    expect(layerAt(out, "request")).toBeLessThan(layerAt(out, "model"));
     const words = text(out);
-    const model = words.indexOf("glm-5.3-flash");
     const label = words.indexOf("Última requisição:");
     const ask = words.indexOf("conserta o cabeçalho");
-    const state = words.indexOf("em andamento");
-    expect(model).toBeGreaterThan(-1);
-    expect(label).toBeGreaterThan(model);
+    const model = words.indexOf("glm-5.3-flash");
+    expect(label).toBeGreaterThan(-1);
     expect(ask).toBeGreaterThan(label);
-    expect(state).toBeGreaterThan(ask);
+    expect(model).toBeGreaterThan(ask);
   });
 
   it("o estado do pedido é dito com a palavra do painel", () => {
@@ -88,18 +115,29 @@ describe("a segunda linha do cabeçalho: modelo e última requisição", () => {
         lastRequest: request({ status, state }),
       });
       expect(out).toContain(`data-ai-work-last-request-status="${status}"`);
-      expect(text(out).endsWith(state)).toBe(true);
+      expect(out).toContain(`data-ai-work-last-request-state="${state}"`);
+      expect(text(out)).toBe(
+        `Última requisição: ${state} conserta o cabeçalho do painel`,
+      );
     }
   });
 
-  it("enquanto a sessão não tem modelo nem pedido, a linha não existe", () => {
-    expect(html({ model: null, lastRequest: null })).toBe("");
+  it("enquanto a sessão não tem modelo nem pedido, as duas camadas existem vazias", () => {
+    // The header keeps its height: nothing moves when the first line of the
+    // model or the first request arrives.
+    const out = html({ model: null, lastRequest: null });
+    expect(text(out)).toBe("");
+    expect(out).not.toContain("data-ai-work-facts");
+    expect(out).not.toContain("data-ai-work-model-name");
+    expect(out).not.toContain("data-ai-work-last-request");
+    expect(layerAt(out, "request")).toBeLessThan(layerAt(out, "model"));
   });
 
   it("um pedido sem linha do modelo ainda: só o pedido", () => {
     const out = html({ model: null, lastRequest: request() });
     expect(out).not.toContain("data-ai-work-model-name");
     expect(text(out)).toContain("conserta o cabeçalho do painel");
+    expect(out).toContain("data-ai-work-facts");
   });
 
   it("o pedido vai inteiro para o atributo: quem corta é a tela, não o dado", () => {
