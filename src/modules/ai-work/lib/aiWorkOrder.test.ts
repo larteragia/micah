@@ -6,6 +6,7 @@ import { buildStages, changedFiles, type WorkItem } from "./fold";
 import {
   clipDone,
   epochOf,
+  newestAskedFirst,
   newestOnTop,
   newestTouchedFirst,
   splitZones,
@@ -16,8 +17,9 @@ import { onStageRows } from "./stageCard";
 
 /**
  * The order of the AI at Work panel, locked. Every list reads top to bottom
- * from the newest to the oldest: the two zones, the rows of a card and the
- * files of "Modificações". It is the order the owner fixed, twice on 19/12,
+ * from the newest to the oldest: the two zones, the rows of a card, the
+ * asks of "Requisições" and the files of "Modificações". It is the order the
+ * owner fixed, twice on 19/12,
  * each time over a list that read the other way: "CONTINUA INVERTIA AO
  * FORMATO QUE EU ORDENEI" (08:42, the "Feito" list) and "a ordem aqui dos
  * acontecimentos está invertida" (16:45, the rows of a card). Turning any of
@@ -142,6 +144,52 @@ describe("the order of the panel: newest on top, in every list", () => {
     ]);
   });
 
+  it('"Requisições": the newest ask is the first one', () => {
+    next = 0;
+    // The feed holds the asks oldest first, the way they happened.
+    const feed = [
+      row({ id: "main:1", kind: "prompt", title: "Pedido: 15:38" }),
+      row({ id: "main:2", kind: "prompt", title: "Pedido: 15:53" }),
+      row({ id: "main:3", kind: "prompt", title: "Pedido: 16:02" }),
+      row({ id: "main:4", kind: "prompt", title: "Pedido: 16:36" }),
+      row({ id: "main:5", kind: "prompt", title: "Pedido: 16:45" }),
+    ];
+    const before = feed.map((i) => i.title);
+    const box = newestAskedFirst(feed);
+    expect(box.map((i) => i.title)).toEqual([
+      "Pedido: 16:45",
+      "Pedido: 16:36",
+      "Pedido: 16:02",
+      "Pedido: 15:53",
+      "Pedido: 15:38",
+    ]);
+    // The feed is left as it happened and the box is a list of its own.
+    expect(feed.map((i) => i.title)).toEqual(before);
+    expect(box).not.toBe(feed);
+    expect(newestAskedFirst([])).toEqual([]);
+    // An ask the time of which is not the one it arrived at is read by its
+    // time; one without a usable time stays where it arrived.
+    next = 0;
+    const odd = [
+      row({ id: "main:1", kind: "prompt", ts: T(10), title: "Pedido: dez" }),
+      row({ id: "main:2", kind: "prompt", ts: T(30), title: "Pedido: trinta" }),
+      row({ id: "main:3", kind: "prompt", ts: T(20), title: "Pedido: vinte" }),
+      row({ id: "main:4", kind: "prompt", ts: undefined, title: "Pedido: sem hora" }),
+    ];
+    const read = newestAskedFirst(odd);
+    expect(read.map((i) => i.title)).toEqual([
+      "Pedido: trinta",
+      "Pedido: vinte",
+      "Pedido: sem hora",
+      "Pedido: dez",
+    ]);
+    const times = read
+      .filter((i) => i.ts !== undefined)
+      .map((i) => epochOf(i.ts) ?? 0);
+    for (let i = 1; i < times.length; i++)
+      expect(times[i]).toBeLessThanOrEqual(times[i - 1]);
+  });
+
   it("the cut of a long zone hides the oldest and never the newest", () => {
     next = 0;
     const zones = splitZones([1, 2, 3, 4, 5].map((n) => row({ ts: T(n) })));
@@ -167,6 +215,22 @@ describe("the order is pinned where it is decided", () => {
     expect(layout).not.toMatch(/pick\("(now|done)", byArrival\)/);
     // The newest is the larger epoch: turning the subtraction turns the panel.
     expect(layout).toMatch(/b\.epoch - a\.epoch \|\| byArrival\(a, b\)/);
+    // "Requisições" reads by the time of each ask, newest first.
+    expect(layout).toMatch(
+      /export function newestAskedFirst\(/,
+    );
+    expect(layout).toMatch(
+      /\.sort\(\(a, b\) => b\.epoch - a\.epoch \|\| a\.order - b\.order\)/,
+    );
+  });
+
+  it('"Requisições" reads through the turned list, not from the feed', () => {
+    const area = source("AiWorkArea.tsx");
+    expect(area).toContain("newestAskedFirst(items.filter((i) => i.kind === \"prompt\"))");
+    // Filtering the feed alone puts the oldest ask back on top.
+    expect(area).not.toMatch(
+      /useMemo\(\(\) => items\.filter\(\(i\) => i\.kind === "prompt"\)/,
+    );
   });
 
   it("the card body and the modifications read through the turned lists", () => {
