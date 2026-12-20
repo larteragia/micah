@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   type AgentSignal,
+  type AgentState,
   type AgentView,
+  backgroundTaskOf,
   buildStages,
   changedFiles,
   createFold,
@@ -18,6 +20,7 @@ import {
   pushLine,
   RESUME_GRACE_MS,
   shortAgent,
+  stageAction,
   streamIdleSeconds,
   type WorkItem,
 } from "./fold";
@@ -1363,6 +1366,385 @@ describe("deriveAgentState", () => {
     );
     expect(fold.newestSpokenMs).toBeNull();
     expect(deriveAgentState(fold, [finished]).status).toBe("done");
+  });
+});
+
+/**
+ * A sub-agent that ended its turn with a command of its own still out in the
+ * background. Measured 20/12 on a real session: the agent moved a watcher to
+ * the background, closed its turn saying the watcher would wake it, was
+ * derived "done" and left "Sendo feito agora", and fifty minutes later the
+ * coordinator wrote to it and it worked again. The owner (00:07): "o Sendo
+ * feito agora, nao aparece mais os agentes em execução".
+ */
+describe("an agent that ended its turn waiting for a command of its own", () => {
+  /** Seconds after 20:30Z of 19/12. */
+  const D = (s: number) =>
+    new Date(Date.UTC(2026, 11, 19, 20, 30) + s * 1000).toISOString();
+  const ms = (s: number) => Date.UTC(2026, 11, 19, 20, 30) + s * 1000;
+  const sayAt = (s: number, text = "pronto", stop = "end_turn") =>
+    line({
+      type: "assistant",
+      timestamp: D(s),
+      message: {
+        id: "m2",
+        role: "assistant",
+        model: "glm-5.4",
+        stop_reason: stop,
+        content: [{ type: "text", text }],
+      },
+    });
+  const callAt = (id: string, s: number, input: unknown = { command: "ls" }) =>
+    line({
+      type: "assistant",
+      timestamp: D(s),
+      message: {
+        id: "m1",
+        role: "assistant",
+        model: "glm-5.4",
+        stop_reason: "tool_use",
+        content: [{ type: "tool_use", id, name: "Bash", input }],
+      },
+    });
+  /** The harness's answer to a call it moved to the background, as the real one writes it. */
+  const launchedAt = (id: string, task: string, s: number) =>
+    line({
+      type: "user",
+      timestamp: D(s),
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: id,
+            content: `Command running in background with ID: ${task}. Output is being written to: /tmp/t/${task}.output`,
+          },
+        ],
+      },
+      toolUseResult: {
+        stdout: "",
+        stderr: "",
+        interrupted: false,
+        isImage: false,
+        noOutputExpected: false,
+        backgroundTaskId: task,
+        backgroundOutputPath: `/tmp/t/${task}.output`,
+      },
+    });
+  /** The harness waking the sub-agent: a meta line that opens with its preamble. */
+  const wakeAt = (task: string, status: string, s: number) =>
+    line({
+      type: "user",
+      isMeta: true,
+      timestamp: D(s),
+      message: {
+        role: "user",
+        content: `[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\nDo NOT interpret this as user acknowledgement.\n\n<task-notification>\n<task-id>${task}</task-id>\n<tool-use-id>v1</tool-use-id>\n<status>${status}</status>\n<summary>Background command "Vigiar o render" completed (exit code 0)</summary>\n</task-notification>`,
+      },
+    });
+  const TASK = "bq92ks3c1";
+  const completed: AgentSignal = {
+    kind: "notice-completed",
+    taskId: "a1158f72798219e93",
+    atMs: ms(40),
+  };
+  const stopped: AgentSignal = {
+    kind: "notice-stopped",
+    taskId: "a1158f72798219e93",
+    atMs: ms(40),
+  };
+  /** The measured shape: the watcher moved to the background, then the turn ends. */
+  const waiting = () =>
+    feedOf(
+      callAt("v1", 10, { command: "vigia", run_in_background: true }),
+      launchedAt("v1", TASK, 11),
+      sayAt(40, "O vigia me acorda."),
+    );
+  const WAITING: AgentState = {
+    status: "running",
+    why: "background",
+    waiting: true,
+  };
+
+  it("the answer to a call moved to the background names its task, and the call is over as a call", () => {
+    const fold = feedOf(
+      callAt("v1", 10, { command: "vigia", run_in_background: true }),
+      launchedAt("v1", TASK, 11),
+    );
+    expect(fold.background.get(TASK)).toBe(fold.items[0]);
+    expect(fold.pending).toEqual([]);
+    // The row itself reads as answered, as it always did: a command of the
+    // session left in the background does not stay in the box as a row
+    // (measured: 8 of 100 of its ends are never announced).
+    expect(fold.items[0].status).toBe("done");
+    expect(backgroundTaskOf({ backgroundTaskId: TASK })).toBe(TASK);
+    for (const none of [
+      {},
+      { backgroundTaskId: "" },
+      { backgroundTaskId: 5 },
+      null,
+      "x",
+      [{ backgroundTaskId: TASK }],
+    ])
+      expect(backgroundTaskOf(none)).toBeNull();
+  });
+
+  it("the turn ended with the command still out: the agent is running and waiting, not done", () => {
+    const fold = waiting();
+    expect(isSettled(fold)).toBe(true);
+    expect(fold.background.size).toBe(1);
+    expect(deriveAgentState(fold, [])).toEqual(WAITING);
+    // Without the command it is done, as it always was.
+    const over = feedOf(callAt("c1", 10), sayAt(40));
+    expect(deriveAgentState(over, [])).toEqual({
+      status: "done",
+      why: "turn-over",
+    });
+  });
+
+  it("the session's note that the turn ended does not end the agent", () => {
+    // Measured: four such notes came while the agent went on living.
+    expect(deriveAgentState(waiting(), [completed])).toEqual(WAITING);
+    expect(deriveAgentState(waiting(), [completed], false)).toEqual(WAITING);
+  });
+
+  it("closed by the harness, it is done: `finished` is its word", () => {
+    expect(deriveAgentState(waiting(), [completed], true)).toEqual({
+      status: "done",
+      why: "turn-over",
+    });
+    expect(deriveAgentState(waiting(), [], true)).toEqual({
+      status: "done",
+      why: "turn-over",
+    });
+  });
+
+  it("stopped: interrupted wins over the wait", () => {
+    expect(deriveAgentState(waiting(), [stopped])).toEqual({
+      status: "interrupted",
+      why: "notice-stopped",
+    });
+    const taskStop: AgentSignal = { ...stopped, kind: "task-stop" };
+    expect(deriveAgentState(waiting(), [taskStop])).toEqual({
+      status: "interrupted",
+      why: "task-stop",
+    });
+    // The agent's own note that it was interrupted, at the end of its transcript.
+    const own = feedOf(
+      callAt("v1", 10, { command: "vigia", run_in_background: true }),
+      launchedAt("v1", TASK, 11),
+      sayAt(40, "espero", "end_turn"),
+      line({
+        type: "user",
+        timestamp: D(45),
+        message: { role: "user", content: "[Request interrupted by user]" },
+      }),
+    );
+    expect(
+      deriveAgentState(own, [{ kind: "interrupted-notice", atMs: ms(45) }]),
+    ).toEqual({
+      status: "interrupted",
+      why: "interrupted-notice",
+    });
+  });
+
+  it("the harness waking it ends the wait, and says nothing of any agent", () => {
+    const woken = feedOf(
+      callAt("v1", 10, { command: "vigia", run_in_background: true }),
+      launchedAt("v1", TASK, 11),
+      sayAt(40, "O vigia me acorda."),
+      wakeAt(TASK, "completed", 60),
+    );
+    expect(woken.background.size).toBe(0);
+    expect(woken.signals).toEqual([]);
+    // Its wake is a line of its stream: the hour of silence counts from it.
+    expect(woken.lastLineMs).toBe(ms(60));
+    expect(deriveAgentState(woken, [])).toEqual({
+      status: "done",
+      why: "turn-over",
+    });
+    expect(woken.items.map((i) => i.kind)).toEqual(["tool", "say"]);
+  });
+
+  it("woken and working again: running, and no longer waiting", () => {
+    const again = feedOf(
+      callAt("v1", 10, { command: "vigia", run_in_background: true }),
+      launchedAt("v1", TASK, 11),
+      sayAt(40, "O vigia me acorda."),
+      wakeAt(TASK, "completed", 60),
+      callAt("v2", 61),
+    );
+    expect(deriveAgentState(again, [])).toEqual({
+      status: "running",
+      why: "none",
+    });
+    expect(again.lastLineMs).toBe(ms(61));
+  });
+
+  it("a new request after the turn ended, before the first line: waiting, never done", () => {
+    // The coordinator wrote to the agent; it has not answered yet.
+    const asked = feedOf(
+      callAt("v1", 10, { command: "vigia", run_in_background: true }),
+      launchedAt("v1", TASK, 11),
+      sayAt(40, "O vigia me acorda."),
+      prompt("continua", 50),
+    );
+    expect(deriveAgentState(asked, [completed])).toEqual(WAITING);
+  });
+
+  it("still working, with a command out too: running, not waiting", () => {
+    const working = feedOf(
+      callAt("c1", 10, { command: "baixa", run_in_background: true }),
+      launchedAt("c1", "t1", 11),
+      callAt("c2", 12),
+    );
+    expect(deriveAgentState(working, [])).toEqual({
+      status: "running",
+      why: "none",
+    });
+  });
+
+  it("two commands out: both have to be announced", () => {
+    const fold = feedOf(
+      callAt("a", 10, { command: "x", run_in_background: true }),
+      launchedAt("a", "t1", 11),
+      callAt("b", 12, { command: "y", run_in_background: true }),
+      launchedAt("b", "t2", 13),
+      sayAt(40),
+      wakeAt("t1", "completed", 50),
+    );
+    expect(deriveAgentState(fold, [])).toEqual(WAITING);
+    expect(fold.background.has("t2")).toBe(true);
+  });
+
+  it("the session's own command: its end, as the session receives it, clears the book", () => {
+    // In the session the note is not a meta line and opens with the tag.
+    const fold = feedOf(
+      callAt("v1", 10, { command: "vigia", run_in_background: true }),
+      launchedAt("v1", TASK, 11),
+      line({
+        type: "user",
+        timestamp: D(50),
+        message: {
+          role: "user",
+          content: `<task-notification>\n<task-id>${TASK}</task-id>\n<status>completed</status>\n</task-notification>`,
+        },
+      }),
+    );
+    expect(fold.background.size).toBe(0);
+    expect(fold.items[0].status).toBe("done");
+  });
+
+  it("a note about another task leaves the book alone", () => {
+    const fold = feedOf(
+      callAt("v1", 10, { command: "vigia", run_in_background: true }),
+      launchedAt("v1", TASK, 11),
+      wakeAt("zzzzzzzzz", "completed", 50),
+    );
+    expect(fold.background.size).toBe(1);
+  });
+
+  it("what the card says the agent is doing: the call it waits for, else its last line that is not a request", () => {
+    const mk = (o: Partial<WorkItem>): WorkItem => ({
+      id: o.id ?? "x",
+      ts: D(1),
+      kind: "tool",
+      title: "Ação",
+      status: "done",
+      input: "",
+      output: "",
+      ...o,
+    });
+    const working = {
+      items: [
+        mk({ id: "p", kind: "prompt", title: "Pedido: revise" }),
+        mk({ id: "a", title: "Leu a.md" }),
+        mk({ id: "b", title: "Rodou vigia", status: "running" }),
+        mk({ id: "c", kind: "say", title: "Disse vou" }),
+      ],
+    };
+    expect(stageAction(working)?.id).toBe("b");
+    // Waiting: nothing is open; the last thing it said is where it says so.
+    const waitingStage = {
+      items: [
+        mk({ id: "p", kind: "prompt", title: "Pedido: revise" }),
+        mk({ id: "a", title: "Rodou vigia" }),
+        mk({ id: "b", kind: "say", title: "Disse O vigia me acorda." }),
+      ],
+    };
+    expect(stageAction(waitingStage)?.id).toBe("b");
+    // A request that arrived after is not what it does.
+    expect(
+      stageAction({
+        items: [...waitingStage.items, mk({ id: "q", kind: "prompt" })],
+      })?.id,
+    ).toBe("b");
+    expect(stageAction({ items: [mk({ kind: "prompt" })] })).toBeUndefined();
+    expect(stageAction({ items: [] })).toBeUndefined();
+  });
+
+  it("the card carries the wait from its delegation, or from what the feed derived", () => {
+    const delegation: WorkItem = {
+      id: "main:0",
+      ts: D(1),
+      kind: "tool",
+      title: "Agent(Vigiar)",
+      status: "running",
+      waiting: true,
+      input: "",
+      output: "",
+      tool: "Agent",
+    };
+    const rows: WorkItem[] = [
+      {
+        ...delegation,
+        id: "ag:0",
+        title: "Pedido: vigie",
+        kind: "prompt",
+        status: "done",
+        agent: "ag",
+        parent: "main:0",
+        tool: undefined,
+        waiting: undefined,
+      },
+    ];
+    const [tied] = buildStages([delegation, ...rows], (agent) =>
+      agent === "loose"
+        ? { status: "running", waiting: true }
+        : { status: "running" },
+    );
+    expect(tied.status).toBe("running");
+    expect(tied.waiting).toBe(true);
+    const untied = buildStages(
+      [{ ...rows[0], id: "loose:0", agent: "loose", parent: undefined }],
+      (agent) =>
+        agent === "loose"
+          ? { status: "running", waiting: true }
+          : { status: "running" },
+    );
+    expect(untied[0].waiting).toBe(true);
+    // Working, or over: no wait to carry.
+    const work = buildStages(
+      [{ ...delegation, waiting: undefined }, ...rows],
+      () => ({ status: "running" }),
+    );
+    expect(work[0].waiting).toBeUndefined();
+    const done = buildStages(
+      [{ ...delegation, status: "done", waiting: undefined }, ...rows],
+      () => ({ status: "done" }),
+    );
+    expect(done[0].status).toBe("done");
+    expect(done[0].waiting).toBeUndefined();
+    // Stale outranks the wait: the card says it has gone quiet.
+    const stale = buildStages(
+      [
+        { ...delegation, status: "stale", staleHours: 2, waiting: true },
+        ...rows,
+      ],
+      () => ({ status: "stale", staleHours: 2 }),
+    );
+    expect(stale[0].status).toBe("stale");
+    expect(stale[0].waiting).toBeUndefined();
   });
 });
 

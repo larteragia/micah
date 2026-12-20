@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { splitZones } from "./layout";
 import {
   AGENTS_PER_TICK,
   type FeedSnapshot,
@@ -1586,5 +1587,235 @@ describe("WorkFeed with sub-agents", () => {
       staleHours: 1,
     });
     expect(snap.backgroundAgents).toBe(0);
+  });
+
+  // -----------------------------------------------------------------------
+  // An agent that ended its turn with a command of its own still out in the
+  // background (owner, 20/12 00:07: "o Sendo feito agora, nao aparece mais os
+  // agentes em execução e o que eles estao fazendo")
+  // -----------------------------------------------------------------------
+
+  /** A call the harness moved to the background, and its answer, as the real ones write them. */
+  const bgCall = (id: string, n: number) =>
+    `${toolUse(id, "Bash", { command: "vigia", description: "Vigiar o render", run_in_background: true }, n)}${toolResult(
+      id,
+      `Command running in background with ID: bq92ks3c1. Output is being written to: /tmp/t/bq92ks3c1.output`,
+      {
+        toolUseResult: {
+          stdout: "",
+          stderr: "",
+          interrupted: false,
+          isImage: false,
+          noOutputExpected: false,
+          backgroundTaskId: "bq92ks3c1",
+        },
+      },
+      n,
+    )}`;
+  /** The harness waking the sub-agent over its own command: a meta line that opens with its preamble. */
+  const wake = (n: number) =>
+    line({
+      type: "user",
+      isMeta: true,
+      timestamp: ts(n),
+      message: {
+        role: "user",
+        content: `[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\n\n<task-notification>\n<task-id>bq92ks3c1</task-id>\n<status>completed</status>\n<summary>Background command "Vigiar o render" completed (exit code 0)</summary>\n</task-notification>`,
+      },
+    });
+  /** The measured shape: the agent moved its watcher to the background and ended its turn. */
+  const waitingAgent = `${line({ type: "user", timestamp: ts(1), message: { role: "user", content: "revise o plano" } })}${bgCall("c9", 2)}${line(
+    {
+      type: "assistant",
+      timestamp: ts(4),
+      message: {
+        role: "assistant",
+        model: "glm-5.4",
+        stop_reason: "end_turn",
+        content: [{ type: "text", text: "O vigia me acorda." }],
+      },
+    },
+  )}`;
+  /** What the session's panel puts in "Sendo feito agora". */
+  const nowOf = (snap: FeedSnapshot) =>
+    splitZones(
+      snap.items.filter((i) => !i.agent),
+      snap.stages,
+    ).now.map((t) =>
+      t.kind === "stage" ? `stage:${t.stage.agent}` : `row:${t.item.id}`,
+    );
+
+  it("an agent that ended its turn with a command of its own still out stays in the box, waiting", async () => {
+    // The session already said the turn ended; the harness did not close the agent.
+    const h = harness(
+      new Map<string, File>([
+        [`${SESSION}/main`, { data: `${parent}${notice("completed", 5)}` }],
+        [`${SESSION}/${AGENT}`, { data: waitingAgent }],
+      ]),
+      [info(AGENT, waitingAgent.length)],
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(snap.stages[0]).toMatchObject({
+      agent: AGENT,
+      status: "running",
+      waiting: true,
+    });
+    expect(row(snap, "main:0")).toMatchObject({
+      status: "running",
+      waiting: true,
+    });
+    expect(snap.backgroundAgents).toBe(1);
+    expect(nowOf(snap)).toEqual([`stage:${AGENT}`]);
+  });
+
+  it("closed by the harness, it is done and out of the box", async () => {
+    const h = harness(
+      new Map<string, File>([
+        [`${SESSION}/main`, { data: `${parent}${notice("completed", 5)}` }],
+        [`${SESSION}/${AGENT}`, { data: waitingAgent }],
+      ]),
+      [
+        info(AGENT, waitingAgent.length, null, {
+          finished: true,
+          meta_mtime_ms: at(5),
+        }),
+      ],
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(snap.stages[0]).toMatchObject({ agent: AGENT, status: "done" });
+    expect(snap.stages[0]).not.toHaveProperty("waiting");
+    expect(snap.backgroundAgents).toBe(0);
+    expect(nowOf(snap)).toEqual([]);
+  });
+
+  it("stopped by the coordinator: interrupted, and out of the box", async () => {
+    const h = harness(
+      new Map<string, File>([
+        [
+          `${SESSION}/main`,
+          { data: `${parent}${stopCall(6)}${stopWorked(6)}` },
+        ],
+        [`${SESSION}/${AGENT}`, { data: waitingAgent }],
+      ]),
+      [info(AGENT, waitingAgent.length)],
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(snap.stages[0]).toMatchObject({
+      agent: AGENT,
+      status: "interrupted",
+    });
+    expect(row(snap, "main:0")).toMatchObject({ status: "interrupted" });
+    expect(nowOf(snap)).toEqual([]);
+  });
+
+  it("the harness waking it ends the wait; its turn over again, it is done and out", async () => {
+    const h = harness(
+      new Map<string, File>([
+        [`${SESSION}/main`, { data: `${parent}${notice("completed", 5)}` }],
+        [
+          `${SESSION}/${AGENT}`,
+          { data: `${waitingAgent}${wake(6)}${endTurn(7)}` },
+        ],
+      ]),
+      [info(AGENT, waitingAgent.length)],
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(snap.stages[0]).toMatchObject({ agent: AGENT, status: "done" });
+    expect(snap.stages[0]).not.toHaveProperty("waiting");
+    expect(nowOf(snap)).toEqual([]);
+  });
+
+  it("woken and working: it is running, and no longer waiting", async () => {
+    const h = harness(
+      new Map<string, File>([
+        [`${SESSION}/main`, { data: `${parent}${notice("completed", 5)}` }],
+        [
+          `${SESSION}/${AGENT}`,
+          {
+            // Woken, and working again two minutes after the session's note
+            // (a note holds for a minute, by an older rule that is not this one's).
+            data: `${waitingAgent}${wake(6)}${callAt("c10", "Read", { file_path: "/r/p.ts" }, later(7, 2))}`,
+          },
+        ],
+      ]),
+      [info(AGENT, 10)],
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(snap.stages[0]).toMatchObject({ agent: AGENT, status: "running" });
+    expect(snap.stages[0]).not.toHaveProperty("waiting");
+    expect(nowOf(snap)).toEqual([`stage:${AGENT}`]);
+  });
+
+  it("an hour of silence takes it out of the box, like anything at rest", async () => {
+    const h = harness(
+      new Map<string, File>([
+        [`${SESSION}/main`, { data: `${parent}${notice("completed", 5)}` }],
+        [`${SESSION}/${AGENT}`, { data: waitingAgent }],
+      ]),
+      [info(AGENT, waitingAgent.length)],
+      at(4) + 61 * MIN,
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(snap.stages[0]).toMatchObject({
+      agent: AGENT,
+      status: "stale",
+      staleHours: 1,
+    });
+    expect(snap.backgroundAgents).toBe(0);
+    expect(nowOf(snap)).toEqual([]);
+  });
+
+  it("the session's own command left in the background reads done at its answer, as before: it is not a row of the box", async () => {
+    // Measured 20/12: 8 of 100 of those ends are never announced (lost when
+    // the claude restarts); a row that waited for them would never leave.
+    const h = harness(
+      new Map<string, File>([
+        [`${SESSION}/main`, { data: `${parent}${bgCall("m9", 4)}` }],
+      ]),
+      [],
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(row(snap, "main:1")).toMatchObject({
+      title: "Rodou Vigiar o render",
+      status: "done",
+    });
+    expect(nowOf(snap)).toEqual([`row:main:0`]);
+  });
+
+  it("a wake that names another task leaves the wait where it is", async () => {
+    const h = harness(
+      new Map<string, File>([
+        [`${SESSION}/main`, { data: parent }],
+        [
+          `${SESSION}/${AGENT}`,
+          {
+            data: `${waitingAgent}${wake(6).split("bq92ks3c1").join("zzzzzzzzz")}`,
+          },
+        ],
+      ]),
+      [info(AGENT, 10)],
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    // Its own command is still out: it keeps waiting.
+    expect(h.feed.getSnapshot().stages[0]).toMatchObject({
+      status: "running",
+      waiting: true,
+    });
+    expect(nowOf(h.feed.getSnapshot())).toEqual([`stage:${AGENT}`]);
   });
 });

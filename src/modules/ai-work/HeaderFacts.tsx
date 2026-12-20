@@ -1,11 +1,16 @@
 /**
- * The second line of the header: the model of the tab's session and the last
- * request the person made, with how it stands. What it says is decided
- * outside React (lib/header.ts); this only puts it on screen, and says
- * nothing while the session has neither yet.
+ * The last two layers of the header, in the order the owner fixed on 20/12
+ * at 00:06 ("AI at Work, nome da aba exato, a última requisição se aberto ou
+ * fechado, nome do modelo; tudo em 200px de altura"): the last request of the
+ * person, with how it stands, and then the model. The two layers above (the
+ * title and the tab's name) are AiWorkArea's; the four fill the header's
+ * fixed height together.
  *
- * The label of the request hides in a narrow panel (a container query), where
- * it would leave the request itself no room; the tooltip keeps it.
+ * What the layers say is decided outside React (lib/header.ts); this only
+ * puts it on screen. Both layers always exist, empty or not, so nothing moves
+ * when the session's first line of the model or first request arrives. The
+ * request is shown closed (respondido) as well as open (em andamento): the
+ * state is what tells them apart.
  */
 import { cn } from "@/lib/utils";
 import { UserIcon } from "@hugeicons/core-free-icons";
@@ -34,58 +39,72 @@ export function HeaderFacts({
   lastRequest: LastRequest | null;
   palette: Palette;
 }) {
-  if (model === null && lastRequest === null) return null;
   const running = lastRequest?.status === "running";
   return (
-    <div
-      data-ai-work-facts=""
-      className="@container flex min-w-0 shrink-0 items-center gap-2 px-1 pb-0.5"
-    >
-      {model !== null ? (
-        <span
-          data-ai-work-model-name={model}
-          title={`Modelo da sessão: ${model}`}
-          className={cn(
-            "max-w-[45%] shrink-0 truncate rounded-full border px-2 py-px font-mono text-[11px]",
-            palette.pill,
-          )}
-        >
-          {model}
-        </span>
-      ) : null}
-      {lastRequest !== null ? (
-        <span
-          data-ai-work-last-request={lastRequest.title}
-          data-ai-work-last-request-status={lastRequest.status}
-          title={`Última requisição: ${lastRequest.title}`}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px]"
-        >
-          <HugeiconsIcon
-            icon={UserIcon}
-            size={12}
-            className={cn("shrink-0", palette.metaSurface)}
-          />
-          <span className={cn("@max-md:hidden shrink-0", palette.metaSurface)}>
-            Última requisição:
-          </span>
+    <>
+      <div
+        data-ai-work-layer="request"
+        data-ai-work-facts={
+          model !== null || lastRequest !== null ? "" : undefined
+        }
+        title={
+          lastRequest === null
+            ? undefined
+            : `Última requisição: ${lastRequest.title}`
+        }
+        className="flex min-h-0 flex-1 flex-col justify-center gap-0.5 overflow-hidden px-1"
+      >
+        {lastRequest !== null ? (
+          <>
+            <span className="flex min-w-0 items-center gap-1.5 text-[11px]">
+              <HugeiconsIcon
+                icon={UserIcon}
+                size={12}
+                className={cn("shrink-0", palette.metaSurface)}
+              />
+              <span className={cn("shrink-0", palette.metaSurface)}>
+                Última requisição:
+              </span>
+              <span
+                data-ai-work-last-request-state={lastRequest.state}
+                className={cn(
+                  "ml-auto shrink-0 rounded-full px-2 py-px font-medium whitespace-nowrap",
+                  stateTone(palette)[lastRequest.status],
+                )}
+              >
+                {lastRequest.state}
+              </span>
+            </span>
+            <span
+              data-ai-work-last-request={lastRequest.title}
+              data-ai-work-last-request-status={lastRequest.status}
+              className={cn(
+                "line-clamp-2 min-w-0 break-words text-xs",
+                running ? "font-medium text-foreground" : palette.title,
+              )}
+            >
+              {lastRequest.title}
+            </span>
+          </>
+        ) : null}
+      </div>
+      <div
+        data-ai-work-layer="model"
+        className="flex h-8 shrink-0 items-center overflow-hidden px-1"
+      >
+        {model !== null ? (
           <span
+            data-ai-work-model-name={model}
+            title={`Modelo da sessão: ${model}`}
             className={cn(
-              "min-w-0 truncate",
-              running ? "font-medium text-foreground" : palette.title,
+              "max-w-full shrink-0 truncate rounded-full border px-2 py-px font-mono text-[11px]",
+              palette.pill,
             )}
           >
-            {lastRequest.title}
+            {model}
           </span>
-          <span
-            className={cn(
-              "shrink-0 rounded-full px-2 py-px font-medium whitespace-nowrap",
-              stateTone(palette)[lastRequest.status],
-            )}
-          >
-            {lastRequest.state}
-          </span>
-        </span>
-      ) : null}
-    </div>
+        ) : null}
+      </div>
+    </>
   );
 }

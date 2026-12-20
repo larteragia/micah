@@ -4,8 +4,10 @@ import {
   maskSecrets,
   firstLine,
   normalizePath,
+  requestTitle,
   resultText,
   summarizeTool,
+  titleText,
   truncate,
 } from "./titles";
 
@@ -131,5 +133,47 @@ describe("helpers", () => {
       "a\nb",
     );
     expect(resultText(42)).toBe("");
+  });
+});
+
+describe("requestTitle", () => {
+  it("a request is titled by its first line, as titleText would", () => {
+    expect(requestTitle("conserta a aba\ne mais")).toBe("conserta a aba");
+    expect(requestTitle("  \n\nconserta a aba")).toBe("conserta a aba");
+    expect(requestTitle("x".repeat(300))).toHaveLength(120);
+    expect(requestTitle("")).toBe("");
+  });
+
+  it("the wrapper of pasted text is skipped: the request is the line after it", () => {
+    // Measured 20/12 on a real session: read as it came, the box and the
+    // header said the wrapper was the request.
+    const text =
+      '<pasted_content id="9a">\nMensagem de outra aba: combina a instalação.\n</pasted_content>';
+    expect(titleText(text)).toBe('<pasted_content id="9a">');
+    expect(requestTitle(text)).toBe(
+      "Mensagem de outra aba: combina a instalação.",
+    );
+  });
+
+  it("a wrapper that is not alone on its line is text, and wrappers are skipped only a few times", () => {
+    expect(requestTitle("<b>negrito</b> na linha")).toBe(
+      "<b>negrito</b> na linha",
+    );
+    expect(requestTitle("<x>\n<y>\npedido")).toBe("pedido");
+    const many = `${"<x>\n".repeat(20)}pedido`;
+    expect(requestTitle(many)).toBe("<x>");
+    // Only a wrapper: there is no request to title.
+    expect(requestTitle('<pasted_content id="9a">')).toBe("");
+  });
+
+  it("a key is masked whole before anything is cut, as in every title", () => {
+    const key = `sk-ant-${"k".repeat(40)}`;
+    const lead = "x ".repeat(55);
+    expect(requestTitle(`${lead}${key}${"y".repeat(143)}`)).not.toContain(
+      "sk-ant-",
+    );
+    expect(
+      requestTitle(`<pasted_content id="9a">\n${lead}${key}${"q".repeat(200)}`),
+    ).toContain("<REDACTED");
   });
 });

@@ -68,6 +68,29 @@ export function detailText(text: string, max: number): string {
   return truncate(maskSecrets(text), max);
 }
 
+/** A line that is only a tag: a wrapper, never the request. */
+const TAG_ONLY_LINE = /^<[^<>]*>$/;
+
+/**
+ * A request as a title: its first line, past the wrapper lines that come in
+ * front of it. Measured 20/12 on a real session: a request carrying text the
+ * person pasted opens with `<pasted_content id="...">` on a line of its own,
+ * and the request is the next line; read as it came, the box and the header
+ * said the wrapper was the request.
+ */
+export function requestTitle(text: string): string {
+  // Masked whole before anything is cut, like every title: a key that a cut
+  // would leave too short must not show its prefix.
+  let rest = maskSecrets(text);
+  for (let skipped = 0; ; skipped++) {
+    const line = firstLine(rest);
+    if (skipped >= 8 || !TAG_ONLY_LINE.test(line)) return line;
+    const cut = rest.indexOf("\n");
+    if (cut === -1) return "";
+    rest = rest.slice(cut + 1);
+  }
+}
+
 function str(input: Record<string, unknown>, ...keys: string[]): string {
   for (const key of keys) {
     const value = input[key];
