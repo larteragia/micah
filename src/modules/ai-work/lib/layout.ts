@@ -3,9 +3,10 @@
  * the feed has: "now" holds what is running and "done" everything that
  * already happened.
  *
- * Every list of the panel, these two zones as much as the rows of a card and
- * the files of "Modificações", reads top to bottom from the newest to the
- * oldest. That is the order the owner fixed, twice on 19/12, each time over
+ * Every list of the panel, these two zones as much as the rows of a card,
+ * the asks of "Requisições" and the files of "Modificações", reads top to
+ * bottom from the newest to the oldest. That is the order the owner fixed,
+ * twice on 19/12, each time over
  * a list that read the other way: "CONTINUA INVERTIA AO FORMATO QUE EU
  * ORDENEI" (08:42, the "Feito" list) and "a ordem aqui dos acontecimentos
  * está invertida" (16:45, the rows of a card). Turning any of them means
@@ -125,6 +126,24 @@ export function newestOnTop<T>(items: readonly T[]): T[] {
   const out: T[] = [];
   for (let i = items.length - 1; i >= 0; i--) out.push(items[i]);
   return out;
+}
+
+/**
+ * "Requisições": the person's own asks, the newest on top. The feed lists
+ * them in the order they happened; this list of the panel reads from the
+ * newest, by the time of each ask, the same reading as the zones (an ask
+ * without a usable time stays where it arrived). Measured 19/12 21:13, on
+ * the installed 0.8.28 with a real session: the box read from the oldest,
+ * 15:38:26 on top of 27.
+ */
+export function newestAskedFirst(
+  items: readonly WorkItem[],
+): WorkItem[] {
+  const epochs = placedEpochs(items);
+  return items
+    .map((item, order) => ({ item, order, epoch: epochs[order].epoch }))
+    .sort((a, b) => b.epoch - a.epoch || a.order - b.order)
+    .map(({ item }) => item);
 }
 
 /**

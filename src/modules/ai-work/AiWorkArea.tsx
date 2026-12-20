@@ -74,6 +74,7 @@ import {
   clipDone,
   displayTitle,
   epochOf,
+  newestAskedFirst,
   newestOnTop,
   newestTouchedFirst,
   splitZones,
@@ -873,9 +874,13 @@ export function AiWorkArea({
     [stages],
   );
   const zones = useMemo(() => splitZones(items, stages), [items, stages]);
-  // The owner's own asks, in the order they were made (newest on top by the
-  // split of the feed): each with its honest state in the Requisicoes box.
-  const reqs = useMemo(() => items.filter((i) => i.kind === "prompt"), [items]);
+  // The owner's own asks, the newest on top like every list of the panel
+  // (the feed holds them oldest first): each with its honest state in the
+  // Requisicoes box.
+  const reqs = useMemo(
+    () => newestAskedFirst(items.filter((i) => i.kind === "prompt")),
+    [items],
+  );
   const done = useMemo(
     () =>
       showAll
