@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -884,10 +885,17 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain("data-ai-work-tz={SAO_PAULO_TZ}");
     expect(area).toContain("data-ai-work-clock");
     // The owner removed the live pill, the loose timezone label and the
-    // running-Claude origin: none of the three texts may come back.
-    expect(area).not.toContain("Horário de Brasília");
-    expect(area).not.toContain("ao vivo");
-    expect(area).not.toContain("do Claude rodando no painel");
+    // running-Claude origin: none of the three texts may come back, in the
+    // file the header lives in as in the one it used to.
+    for (const { file, text } of files) {
+      expect(text, `${file}: Horário de Brasília`).not.toContain(
+        "Horário de Brasília",
+      );
+      expect(text, `${file}: ao vivo`).not.toContain("ao vivo");
+      expect(text, `${file}: origem`).not.toContain(
+        "do Claude rodando no painel",
+      );
+    }
     expect(area).toContain("Precisa de você");
     expect(area).toContain("data-ai-work-last-action");
     expect(area).toContain("Sessão trocada para");
@@ -913,5 +921,47 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain("Nada em andamento");
     expect(area).toContain('zone="now"');
     expect(area).toContain('zone="done"');
+  });
+
+  it("the header is about ONE tab: no strip of every tab anywhere in the module", () => {
+    // The strip of the other tabs (A2 of the redesign, 19/12 13:29) is what
+    // the owner rejected at 21:2x: "o nome da aba respectiva apenas e não de
+    // todas" (print of the chips under the header, on the installed 0.8.28).
+    // It left with everything only it used; none of it may come back under
+    // another name.
+    expect(files.map((f) => f.file)).not.toContain("TabStrip.tsx");
+    expect(existsSync(join(MODULE, "TabStrip.tsx"))).toBe(false);
+    for (const { file, text } of files) {
+      expect(text, `${file}: strip`).not.toMatch(
+        /TabStrip|otherTabs|onSelectTab|data-ai-work-strip/,
+      );
+      // The per-pty carimbo of the last signal had the strip as its only reader.
+      expect(text, `${file}: lastAt`).not.toMatch(/\blastAt\b|\bageText\(/);
+    }
+    const app = readFileSync(
+      join(MODULE, "..", "..", "app", "App.tsx"),
+      "utf8",
+    );
+    expect(app).not.toMatch(/aiWorkOtherTabs|otherTabs=|onSelectTab=/);
+    // The panel is told of one tab only: its scope. Nothing else comes in.
+    const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
+    expect(area).toMatch(
+      /export type AiWorkAreaProps = \{\s+active: boolean;\s+scope: TabScope;\s+onOpenFile: \(path: string, line\?: number\) => void;\s+\};/,
+    );
+    // ...and says of it: the name (the scope's own), and from the session the
+    // model and the last request, both decided by lib/header.ts.
+    expect(area).toContain('data-ai-work-tab-name={scope.tabTitle ?? ""}');
+    expect(area).toContain('{scope.tabTitle ?? "aba"}');
+    expect(area).toContain("headerFacts({ model: feed.model, items })");
+    expect(area).toMatch(
+      /<HeaderFacts\s+model=\{facts\.model\}\s+lastRequest=\{facts\.lastRequest\}/,
+    );
+    const facts = files.find((f) => f.file === "HeaderFacts.tsx")?.text ?? "";
+    expect(facts).toContain("data-ai-work-model-name={model}");
+    expect(facts).toContain("data-ai-work-last-request={lastRequest.title}");
+    expect(facts).toContain(
+      "data-ai-work-last-request-status={lastRequest.status}",
+    );
+    expect(facts).toContain("Última requisição:");
   });
 });

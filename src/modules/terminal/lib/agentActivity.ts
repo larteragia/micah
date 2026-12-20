@@ -7,13 +7,10 @@ type AgentSignal = { id: number; kind: string; agent?: string | null };
 
 type AgentActivityStore = {
   phases: Record<number, AgentPhase>;
-  // pty -> epoch ms of the newest signal of that pty: how old the tab's last
-  // work is (the AI at Work strip says it beside the state).
-  lastAt: Record<number, number>;
   // pty -> agent name, learned from the `started` signal and kept until exit so
   // the tab can show that agent's brand icon while it runs.
   agents: Record<number, string>;
-  setPhase: (id: number, phase: AgentPhase, at?: number) => void;
+  setPhase: (id: number, phase: AgentPhase) => void;
   setAgent: (id: number, agent: string) => void;
   acknowledgeAttention: (ids: readonly number[]) => void;
   clear: (id: number) => void;
@@ -21,19 +18,11 @@ type AgentActivityStore = {
 
 export const useAgentActivityStore = create<AgentActivityStore>((set) => ({
   phases: {},
-  lastAt: {},
   agents: {},
-  setPhase: (id, phase, at) =>
+  setPhase: (id, phase) =>
     set((s) => {
-      const stamp = typeof at === "number" ? at : Date.now();
-      if (s.phases[id] === phase) {
-        if (s.lastAt[id] === stamp) return s;
-        return { lastAt: { ...s.lastAt, [id]: stamp } };
-      }
-      return {
-        phases: { ...s.phases, [id]: phase },
-        lastAt: { ...s.lastAt, [id]: stamp },
-      };
+      if (s.phases[id] === phase) return s;
+      return { phases: { ...s.phases, [id]: phase } };
     }),
   setAgent: (id, agent) =>
     set((s) => {
@@ -52,14 +41,12 @@ export const useAgentActivityStore = create<AgentActivityStore>((set) => ({
     }),
   clear: (id) =>
     set((s) => {
-      if (!(id in s.phases) && !(id in s.agents) && !(id in s.lastAt)) return s;
+      if (!(id in s.phases) && !(id in s.agents)) return s;
       const phases = { ...s.phases };
       const agents = { ...s.agents };
-      const lastAt = { ...s.lastAt };
       delete phases[id];
       delete agents[id];
-      delete lastAt[id];
-      return { phases, agents, lastAt };
+      return { phases, agents };
     }),
 }));
 

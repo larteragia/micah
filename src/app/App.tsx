@@ -40,7 +40,6 @@ import {
 import { FileExplorer, type FileExplorerHandle } from "@/modules/explorer";
 import { openNewWindow } from "@/modules/window/openNewWindow";
 import type { GitHistorySearchHandle } from "@/modules/git-history";
-import type { Tab } from "@/modules/tabs/lib/useTabs";
 import {
   Header,
   type SearchInlineHandle,
@@ -967,20 +966,6 @@ export default function App() {
     bindSessao,
   ]);
 
-  // The strip of the AI at Work: the terminal tabs of this space other than
-  // the one on screen (private tabs carry no agent signal to show).
-  const aiWorkOtherTabs = useMemo(
-    () =>
-      tabs.filter(
-        (t) =>
-          t.kind === "terminal" &&
-          !t.private &&
-          t.spaceId === activeSpaceId &&
-          t.id !== aiWorkTabId,
-      ) as Extract<Tab, { kind: "terminal" }>[],
-    [tabs, activeSpaceId, aiWorkTabId],
-  );
-
   const handleCloseTabOrPane = useCallback(() => {
     const t = tabsRef.current.find((x) => x.id === activeId);
     if (t?.kind === "terminal" && leafIds(t.paneTree).length > 1) {
@@ -1615,8 +1600,6 @@ export default function App() {
                       active={aiWorkPanel.open}
                       scope={aiWorkScope}
                       onOpenFile={openWorkFile}
-                      otherTabs={aiWorkOtherTabs}
-                      onSelectTab={setActiveId}
                     />
                   </div>
                 </ResizablePanel>

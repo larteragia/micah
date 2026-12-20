@@ -10,6 +10,11 @@
  * open (lib/useWorkFeed.ts); nothing crosses the network and nothing is
  * read when the panel is closed.
  *
+ * The header is about that one tab and no other: its name, which model
+ * answers its session and the last request the person made (lib/header.ts
+ * decides what, HeaderFacts shows it). No list of the other tabs: the owner
+ * asked for "o nome da aba respectiva apenas e não de todas" (19/12).
+ *
  * Surfaces are opaque and every color is a theme token or a role of
  * lib/palette.ts: section cards on a recessed panel, so each zone tells from
  * the next by its surface, and color only says what state a thing is in.
@@ -18,7 +23,6 @@
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { setAiWorkSessionTitle } from "@/modules/settings/store";
-import type { TerminalTab } from "@/modules/tabs/lib/useTabs";
 import { ptyIdForLeaf, useAgentActivityStore } from "@/modules/terminal";
 import { useTheme } from "@/modules/theme";
 import {
@@ -70,6 +74,7 @@ import { agentNamesFor } from "./lib/agentNames";
 import { useCavaloMirrorSync } from "./lib/cavaloSync";
 import { formatClock, runningFor, SAO_PAULO_TZ } from "./lib/clock";
 import { type Stage, shortAgent, type WorkItem } from "./lib/fold";
+import { headerFacts, REQUEST_STATE } from "./lib/header";
 import {
   clipDone,
   displayTitle,
@@ -94,16 +99,16 @@ import {
 } from "./lib/useSessionScope";
 import { useWorkFeed } from "./lib/useWorkFeed";
 import { SessionDescription } from "./SessionDescription";
-import { TabStrip } from "./TabStrip";
+import { HeaderFacts } from "./HeaderFacts";
 
+/**
+ * `scope` is the tab the panel is about, and the only tab it is told of: no
+ * other tab of the space reaches the panel, so none can be shown here.
+ */
 export type AiWorkAreaProps = {
   active: boolean;
   scope: TabScope;
   onOpenFile: (path: string, line?: number) => void;
-  /** Terminal tabs of the current space, minus the one on screen. */
-  otherTabs: TerminalTab[];
-  /** Moves the workspace to a sibling tab (the strip clicks). */
-  onSelectTab: (tabId: number) => void;
 };
 
 /** Rows on screen at once; the rest behind one click. A very long session
@@ -675,13 +680,6 @@ function Section({
   );
 }
 
-const REQ_STATUS: Record<string, string> = {
-  running: "em andamento",
-  done: "respondido",
-  interrupted: "interrompido",
-  error: "falhou",
-};
-
 /** One request of the owner, with its honest state and its check. */
 function ReqRow({
   item,
@@ -749,7 +747,7 @@ function ReqRow({
           {displayTitle(item)}
         </span>
         <span className={cn("shrink-0 text-[11px]", palette.meta)}>
-          {REQ_STATUS[item.status] ?? item.status}
+          {REQUEST_STATE[item.status] ?? item.status}
         </span>
         <span className={cn("shrink-0 text-[11px] tabular-nums", palette.meta)}>
           <span data-ai-work-clock>{formatClock(epochOf(item.ts), now)}</span>
@@ -791,13 +789,7 @@ function Empty({
   );
 }
 
-export function AiWorkArea({
-  active,
-  scope,
-  onOpenFile,
-  otherTabs,
-  onSelectTab,
-}: AiWorkAreaProps) {
+export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   const { resolvedMode, activeTheme } = useTheme();
   const palette = useMemo(
     () => paletteFor(activeTheme, resolvedMode),
@@ -880,6 +872,12 @@ export function AiWorkArea({
   const reqs = useMemo(
     () => newestAskedFirst(items.filter((i) => i.kind === "prompt")),
     [items],
+  );
+  // What the header says of the session: its model and its last request,
+  // read off the same rows as the "Requisições" box (lib/header.ts).
+  const facts = useMemo(
+    () => headerFacts({ model: feed.model, items }),
+    [feed.model, items],
   );
   const done = useMemo(
     () =>
@@ -1201,6 +1199,7 @@ export function AiWorkArea({
             AI at Work
           </h1>
           <span
+            data-ai-work-tab-name={scope.tabTitle ?? ""}
             className="max-w-[30%] shrink-0 truncate text-xs font-medium text-foreground"
             title={scope.cwd ?? ""}
           >
@@ -1249,11 +1248,10 @@ export function AiWorkArea({
             (cavalo-painel-central-2026-12-19)
           </p>
         ) : null}
-        <TabStrip
-          tabs={otherTabs}
-          now={clock}
+        <HeaderFacts
+          model={facts.model}
+          lastRequest={facts.lastRequest}
           palette={palette}
-          onSelect={onSelectTab}
         />
       </header>
 

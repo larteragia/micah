@@ -457,6 +457,26 @@ describe("delegations", () => {
       "glm-5.4",
     ]);
   });
+
+  it("a line the harness signs <synthetic> names no model: the last real one stays", () => {
+    // Measured 19/12 in real transcripts: every API error line comes signed
+    // "<synthetic>", and read as a model it replaced the session's own.
+    const apiError = line({
+      type: "assistant",
+      isApiErrorMessage: true,
+      timestamp: T(5),
+      message: {
+        role: "assistant",
+        model: "<synthetic>",
+        stop_reason: "stop_sequence",
+        content: [{ type: "text", text: "API Error: credit balance too low" }],
+      },
+    });
+    expect(feedOf(prompt("oi"), say("vou", "tool_use"), apiError).model).toBe(
+      "glm-5.4",
+    );
+    expect(feedOf(prompt("oi"), apiError).model).toBeUndefined();
+  });
 });
 
 describe("buildStages", () => {
