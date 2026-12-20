@@ -1,14 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { splitZones } from "./layout";
+import { isCavaloSessionId } from "./cavaloTranscript";
 import {
   AGENTS_PER_TICK,
+  defaultReader,
   type FeedSnapshot,
+  type LiveReader,
   MAX_CHAIN,
+  routingReader,
   type SubagentInfo,
   type TailChunk,
   type TailReader,
   WorkFeed,
 } from "./useWorkFeed";
+import type { ExecutorInfo, TaskOutput } from "./workers";
 
 const SESSION = "37d07171-f30c-4c89-bead-defad0085523";
 const OLD = "11111111-2222-3333-4444-555555555555";
@@ -91,9 +96,23 @@ const CHUNK = 256 * 1024;
 /** Stands in for the Rust reader: same offset contract, same 256 KB blocks. */
 type File = { data: string; total?: number; mtime_ms?: number };
 
-function fakeReader(files: Map<string, File>, listed: SubagentInfo[] = []) {
+/**
+ * What the live system says of the session's work in the background: the AI
+ * sessions a tool launched, and what each task printed. Changed between
+ * polls the way a machine changes (an executor that ends, a task that prints).
+ */
+type Live = {
+  executors: ExecutorInfo[] | Error;
+  outputs: Map<string, TaskOutput | null | Error>;
+};
+
+function fakeReader(
+  files: Map<string, File>,
+  listed: SubagentInfo[] = [],
+  live?: Live,
+) {
   const calls: Array<[string, number | null, string | null]> = [];
-  const counted = { lists: 0 };
+  const counted = { lists: 0, executors: 0, outputs: 0 };
   const reader: TailReader = {
     tail: async (sessionId, offset, agent) => {
       calls.push([sessionId, offset, agent]);
@@ -129,6 +148,20 @@ function fakeReader(files: Map<string, File>, listed: SubagentInfo[] = []) {
       return listed;
     },
   };
+  // A reader without `live` is one that cannot see the live system.
+  if (live) {
+    reader.executors = async () => {
+      counted.executors++;
+      if (live.executors instanceof Error) throw live.executors;
+      return live.executors;
+    };
+    reader.taskOutput = async (_sessionId, path) => {
+      counted.outputs++;
+      const output = live.outputs.get(path);
+      if (output instanceof Error) throw output;
+      return output ?? null;
+    };
+  }
   return { reader, calls, counted };
 }
 
@@ -139,8 +172,9 @@ function harness(
   files: Map<string, File>,
   listed: SubagentInfo[] = [],
   now?: number,
+  live?: Live,
 ) {
-  const { reader, calls, counted } = fakeReader(files, listed);
+  const { reader, calls, counted } = fakeReader(files, listed, live);
   let clock = now ?? 1_000_000;
   const snapshots: FeedSnapshot[] = [];
   const feed = new WorkFeed(reader, () => clock);
@@ -152,11 +186,49 @@ function harness(
     /** `tail` calls that read a sub-agent's transcript. */
     agentCalls: () => calls.filter((c) => c[2] !== null).length,
     lists: () => counted.lists,
+    /** How many times the live system was asked. */
+    counted,
+    /** The clock the feed reads. */
+    now: () => clock,
     advance: (ms: number) => {
       clock += ms;
     },
   };
 }
+
+describe("the reader of the panel asks the live system for a session of this machine, never for the Cavalo's", () => {
+  // The Cavalo's session runs on another machine: its executors are no process of
+  // this machine, and its task files are not here. (Measured the wrong way
+  // first, on the proof of 20/12: the box showed the tasks and never an
+  // executor, because the router answered nothing for every session.)
+  const CAVLO = "cavalo-abc123";
+  it("forwards both asks of a Claude session, and answers nothing for the Cavalo's", async () => {
+    expect(isCavaloSessionId(CAVLO)).toBe(true);
+    expect(isCavaloSessionId(SESSION)).toBe(false);
+    const visto: string[] = [];
+    const espiado = vi.spyOn(defaultReader, "executors");
+    const espiadoSaida = vi.spyOn(defaultReader, "taskOutput");
+    espiado.mockImplementation(async (sessionId) => {
+      visto.push(sessionId);
+      return [];
+    });
+    espiadoSaida.mockImplementation(async (sessionId) => {
+      visto.push(`saida:${sessionId}`);
+      return null;
+    });
+    const roteado: LiveReader = routingReader;
+    try {
+      await roteado.executors(SESSION);
+      await roteado.taskOutput(SESSION, "/tmp/claude-1000/x.output");
+      await roteado.executors(CAVLO);
+      await roteado.taskOutput(CAVLO, "/tmp/claude-1000/x.output");
+    } finally {
+      espiado.mockRestore();
+      espiadoSaida.mockRestore();
+    }
+    expect(visto).toEqual([SESSION, `saida:${SESSION}`]);
+  });
+});
 
 describe("WorkFeed", () => {
   it("reads a session from its first byte, however many blocks it takes, in one poll", async () => {
@@ -1777,25 +1849,6 @@ describe("WorkFeed with sub-agents", () => {
     expect(nowOf(snap)).toEqual([]);
   });
 
-  it("the session's own command left in the background reads done at its answer, as before: it is not a row of the box", async () => {
-    // Measured 20/12: 8 of 100 of those ends are never announced (lost when
-    // the claude restarts); a row that waited for them would never leave.
-    const h = harness(
-      new Map<string, File>([
-        [`${SESSION}/main`, { data: `${parent}${bgCall("m9", 4)}` }],
-      ]),
-      [],
-    );
-    h.feed.start(SESSION);
-    await h.feed.tick();
-    const snap = h.feed.getSnapshot();
-    expect(row(snap, "main:1")).toMatchObject({
-      title: "Rodou Vigiar o render",
-      status: "done",
-    });
-    expect(nowOf(snap)).toEqual([`row:main:0`]);
-  });
-
   it("a wake that names another task leaves the wait where it is", async () => {
     const h = harness(
       new Map<string, File>([
@@ -1817,5 +1870,607 @@ describe("WorkFeed with sub-agents", () => {
       waiting: true,
     });
     expect(nowOf(h.feed.getSnapshot())).toEqual([`stage:${AGENT}`]);
+  });
+
+  // -----------------------------------------------------------------------
+  // The work the SESSION left in the background (owner, 20/12 07:2x, over the
+  // installed 0.8.32: box 0 and "Feito 247" with an executor really working;
+  // it takes back what the H3 decided for the session's own command on
+  // 20/12 00:10, by this later order)
+  // -----------------------------------------------------------------------
+
+  const TASK_BG = "bikt9guhh";
+  const OUT = `/tmp/claude-1000/-home-u-proj/${SESSION}/tasks/${TASK_BG}.output`;
+  const ESESSION = "7c1d2e3f-4a5b-4c6d-8e9f-00112233aabb";
+  const EID = `exec-${ESESSION}`;
+  const TASK_ID = `task-${TASK_BG}`;
+  const E_PROMPT =
+    "Leia o brief do Card 1 e execute a missão inteira dele, à risca. Zero perguntas.";
+  /** The session's own request, before it launched anything. */
+  const own = line({
+    type: "user",
+    timestamp: ts(0),
+    message: { role: "user", content: "faça a E01 do Card 1" },
+  });
+  /**
+   * A call that launches something, in the shape the real ones have (20/12
+   * 10:16:51Z): moved to the background, the result is a placeholder with the
+   * task's id and output path; in the foreground, it is the command's answer.
+   */
+  const launch = (
+    id: string,
+    description: string,
+    command: string,
+    taskId: string | null,
+    n: number,
+    answer = "E01 LANÇADA",
+  ) =>
+    `${toolUse(id, "Bash", { command, description, ...(taskId ? { run_in_background: true } : {}) }, n)}${toolResult(
+      id,
+      taskId
+        ? `Command running in background with ID: ${taskId}. Output is being written to: ${OUT}. You will be notified when it completes`
+        : answer,
+      {
+        toolUseResult: {
+          stdout: taskId ? "" : answer,
+          stderr: "",
+          interrupted: false,
+          isImage: false,
+          noOutputExpected: false,
+          ...(taskId
+            ? { backgroundTaskId: taskId, backgroundOutputPath: OUT }
+            : {}),
+        },
+      },
+      n,
+    )}`;
+  const DISP = "Disparar o executor Opus 5.5 para a E01+E02 do Card 1";
+  /** The prompt is written in the command itself: both measured launches of 20/12 do it. */
+  const LAUNCHER = `cd /home/u/micah && claude -p "${E_PROMPT}" > exec.log 2>&1`;
+  /** The executor's own session: its request (the call's prompt), a call it finished, one it is waiting for. */
+  const executorSession = `${line({
+    type: "user",
+    timestamp: later(4, 1),
+    message: { role: "user", content: E_PROMPT },
+  })}${callAt("e1", "Read", { file_path: "/r/brief.md" }, later(4, 2))}${resultAt("e1", later(4, 2))}${callAt(
+    "e2",
+    "Bash",
+    { command: "git status --short", description: "Ver o estado da árvore" },
+    later(4, 3),
+  )}`;
+  const liveOf = (executors: ExecutorInfo[] | Error = []): Live => ({
+    executors,
+    outputs: new Map(),
+  });
+  const executorInfo = (over: Partial<ExecutorInfo> = {}): ExecutorInfo => ({
+    pid: 3452190,
+    started_ms: at(4) + 500,
+    session: ESESSION,
+    config_dir: "/home/u/.claude",
+    cwd: "/home/u/micah",
+    launcher: SESSION,
+    headless: true,
+    ...over,
+  });
+  const cardOf = (snap: FeedSnapshot, id: string) =>
+    snap.stages.find((stage) => stage.agent === id);
+  /** What "Feito" holds, cards and rows, newest on top as it reads. */
+  const doneOf = (snap: FeedSnapshot) =>
+    splitZones(
+      snap.items.filter((i) => !i.agent),
+      snap.stages,
+    ).done.map((t) =>
+      t.kind === "stage" ? `stage:${t.stage.agent}` : `row:${t.item.id}`,
+    );
+  /** A session that launched the executor in the background, with the executor alive and read. */
+  function launched(executors: ExecutorInfo[] = [executorInfo()]) {
+    const live = liveOf(executors);
+    const files = new Map<string, File>([
+      [
+        `${SESSION}/main`,
+        {
+          data: `${own}${launch("m9", DISP, LAUNCHER, TASK_BG, 4)}${endTurn(5)}`,
+        },
+      ],
+      [`${ESESSION}/main`, { data: executorSession }],
+    ]);
+    return { live, files, h: harness(files, [], undefined, live) };
+  }
+
+  it("a command the session left in the background is a card of the box: its task, and what it printed", async () => {
+    // Measured on the real session: "Rodou Vigiar a entrega da E01…" read done at its
+    // placeholder while the command was out. It is work in the background now.
+    const live = liveOf();
+    live.outputs.set(OUT, {
+      tail: "poll 1: E01=nao\npoll 2: E01=nao\n",
+      mtime_ms: at(6),
+    });
+    const h = harness(
+      new Map<string, File>([
+        [
+          `${SESSION}/main`,
+          {
+            data: `${own}${launch("m9", "Vigiar a entrega da E01 pelo executor Opus", "for i in $(seq 1 60); do sleep 60; done", TASK_BG, 4)}${endTurn(5)}`,
+          },
+        ],
+      ]),
+      [],
+      undefined,
+      live,
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    const card = cardOf(snap, TASK_ID);
+    expect(card).toMatchObject({
+      delegation: "main:1",
+      title: "Vigiar a entrega da E01 pelo executor Opus",
+      status: "running",
+      waiting: true,
+      worker: {
+        kind: "task",
+        taskId: TASK_BG,
+        since: ts(4),
+        output: "poll 2: E01=nao",
+      },
+    });
+    expect(card?.items).toHaveLength(1);
+    // The row of the call reads as running, and the card takes its place in the zone.
+    expect(row(snap, "main:1")).toMatchObject({
+      title: "Rodou Vigiar a entrega da E01 pelo executor Opus",
+      status: "running",
+      waiting: true,
+      backgroundTask: { id: TASK_BG, output: OUT },
+    });
+    expect(nowOf(snap)).toEqual([`stage:${TASK_ID}`]);
+    expect(doneOf(snap)).not.toContain("row:main:1");
+    expect(snap.backgroundAgents).toBe(1);
+  });
+
+  it("the harness announcing the end takes the card out of the box, and the row is back in Feito, done", async () => {
+    const files = new Map<string, File>([
+      [
+        `${SESSION}/main`,
+        {
+          data: `${own}${launch("m9", "Vigiar a entrega da E01 pelo executor Opus", "vigia", TASK_BG, 4)}${endTurn(5)}${notice("completed", 8, TASK_BG)}`,
+        },
+      ],
+    ]);
+    const live = liveOf();
+    live.outputs.set(OUT, { tail: "E01 PRONTO\n", mtime_ms: at(8) });
+    const h = harness(files, [], undefined, live);
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(cardOf(snap, TASK_ID)).toBeUndefined();
+    expect(row(snap, "main:1")).toMatchObject({ status: "done" });
+    expect(row(snap, "main:1")).not.toHaveProperty("waiting");
+    expect(nowOf(snap)).toEqual([]);
+    expect(doneOf(snap)).toContain("row:main:1");
+    expect(snap.backgroundAgents).toBe(0);
+  });
+
+  it("an hour with nothing of its own is 'sem atividade' and out of the box, like anything at rest; fifty-nine minutes is still running", async () => {
+    const files = new Map<string, File>([
+      [
+        `${SESSION}/main`,
+        {
+          data: `${own}${launch("m9", "Vigiar a entrega da E01 pelo executor Opus", "vigia", TASK_BG, 4)}${endTurn(5)}`,
+        },
+      ],
+    ]);
+    // Nothing printed: the clock runs from the launch.
+    const quiet = harness(files, [], at(4) + 59 * MIN, liveOf());
+    quiet.feed.start(SESSION);
+    await quiet.feed.tick();
+    expect(cardOf(quiet.feed.getSnapshot(), TASK_ID)).toMatchObject({
+      status: "running",
+    });
+    expect(nowOf(quiet.feed.getSnapshot())).toEqual([`stage:${TASK_ID}`]);
+    const old = harness(files, [], at(4) + 61 * MIN, liveOf());
+    old.feed.start(SESSION);
+    await old.feed.tick();
+    const snap = old.feed.getSnapshot();
+    expect(cardOf(snap, TASK_ID)).toMatchObject({
+      status: "stale",
+      staleHours: 1,
+    });
+    expect(cardOf(snap, TASK_ID)).not.toHaveProperty("waiting");
+    expect(nowOf(snap)).toEqual([]);
+    expect(row(snap, "main:1")).toMatchObject({ status: "stale" });
+    expect(snap.backgroundAgents).toBe(0);
+    // What it printed keeps it at work: written half an hour in, it is an hour old at 1 h 31.
+    const live = liveOf();
+    live.outputs.set(OUT, { tail: "poll 30: E01=nao\n", mtime_ms: at(4) + 30 * MIN });
+    const writing = harness(files, [], at(4) + 90 * MIN, live);
+    writing.feed.start(SESSION);
+    await writing.feed.tick();
+    expect(cardOf(writing.feed.getSnapshot(), TASK_ID)).toMatchObject({
+      status: "running",
+    });
+  });
+
+  it("the state turns stale with the clock alone, and what a task printed is read on the slow cadence; a reader that cannot read it says nothing", async () => {
+    const files = new Map<string, File>([
+      [
+        `${SESSION}/main`,
+        {
+          data: `${own}${launch("m9", "Vigiar a entrega da E01 pelo executor Opus", "vigia", TASK_BG, 4)}${endTurn(5)}`,
+        },
+      ],
+    ]);
+    const live = liveOf();
+    const h = harness(files, [], at(4) + 59 * MIN, live);
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    expect(h.counted.outputs).toBe(1);
+    expect(cardOf(h.feed.getSnapshot(), TASK_ID)?.worker).not.toHaveProperty("output");
+    // The clock alone moves the state: no byte arrived.
+    h.advance(2 * MIN);
+    h.snapshots.length = 0;
+    await h.feed.tick();
+    expect(cardOf(h.feed.getSnapshot(), TASK_ID)?.status).toBe("stale");
+    expect(h.snapshots).toHaveLength(1);
+    // A task that prints: read again four seconds on, and it is back at work.
+    live.outputs.set(OUT, { tail: "poll 60: E01=nao\n", mtime_ms: h.now() });
+    h.advance(4_000);
+    await h.feed.tick();
+    expect(cardOf(h.feed.getSnapshot(), TASK_ID)).toMatchObject({
+      status: "running",
+      worker: { output: "poll 60: E01=nao" },
+    });
+    // The reader failing or answering null changes nothing of what is shown.
+    live.outputs.set(OUT, new Error("io"));
+    h.advance(4_000);
+    await h.feed.tick();
+    expect(h.feed.getSnapshot().phase).toBe("live");
+    expect(cardOf(h.feed.getSnapshot(), TASK_ID)).toMatchObject({
+      worker: { output: "poll 60: E01=nao" },
+    });
+    live.outputs.set(OUT, null);
+    h.advance(4_000);
+    await h.feed.tick();
+    expect(cardOf(h.feed.getSnapshot(), TASK_ID)?.worker).toMatchObject({
+      output: "poll 60: E01=nao",
+    });
+  });
+
+  it("an AI a tool of the session launched is a card of the box: tied to the call that launched it, doing what its own session does now", async () => {
+    // Measured on the real machine: the executor is another session of the harness
+    // (`claude -p`), found by the session its environment names.
+    const { h, files } = launched();
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    const card = cardOf(snap, EID);
+    expect(card).toMatchObject({
+      delegation: "main:1",
+      title: DISP,
+      status: "running",
+      waiting: true,
+      model: "glm-5.4",
+      worker: { kind: "executor", since: ts(4), session: ESESSION },
+    });
+    // Its rows come from ITS session, tied below the launching call, newest last.
+    const ownRows = snap.items.filter((i) => i.agent === EID);
+    expect(ownRows.map((i) => i.title)).toEqual([
+      "Pedido: Leia o brief do Card 1 e execute a missão inteira dele, à risca. Zero perguntas.",
+      "Leu brief.md",
+      "Rodou Ver o estado da árvore",
+    ]);
+    for (const r of ownRows) expect(r.parent).toBe("main:1");
+    expect(ownRows[2]).toMatchObject({ status: "running" });
+    expect(card?.items).toEqual(ownRows);
+    // The executor IS what the task is: one card, and one in the count.
+    expect(snap.stages.map((st) => st.agent)).toEqual([EID]);
+    expect(nowOf(snap)).toEqual([`stage:${EID}`]);
+    expect(snap.backgroundAgents).toBe(1);
+    // Its session is read as a session of its own, from its first byte.
+    expect(h.calls.filter((c) => c[0] === ESESSION).map((c) => c[2])).toEqual([
+      null,
+    ]);
+    expect(files.get(`${ESESSION}/main`)?.data).toContain("git status");
+  });
+
+  it("the executor's process over: its card goes down to Feito with the rows that were read, the call it waited for reads interrupted", async () => {
+    const { h, live } = launched();
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    // The live system no longer lists it.
+    live.executors = [];
+    h.advance(4_000);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(cardOf(snap, EID)).toMatchObject({ status: "done" });
+    expect(cardOf(snap, EID)).not.toHaveProperty("waiting");
+    expect(cardOf(snap, EID)?.worker?.kind).toBe("executor");
+    expect(snap.items.find((i) => i.id === `${EID}:2`)).toMatchObject({
+      status: "interrupted",
+    });
+    expect(nowOf(snap)).not.toContain(`stage:${EID}`);
+    expect(doneOf(snap)[0]).toBe(`stage:${EID}`);
+    // The row of the launching call gives way to the card in the same zone.
+    expect(doneOf(snap)).not.toContain("row:main:1");
+    // The task is still out with no executor alive under it: it has its card now.
+    expect(cardOf(snap, TASK_ID)).toMatchObject({ status: "running" });
+    expect(snap.backgroundAgents).toBe(1);
+  });
+
+  it("an executor launched by a command that answered at once (nothing left in the transcript) is in the box all the same", async () => {
+    // Measured: how every stage of this card is launched (`setsid nohup … &` in a
+    // foreground call, answer "0.8.33 LANÇADA", no task id).
+    const live = liveOf([executorInfo()]);
+    const h = harness(
+      new Map<string, File>([
+        [
+          `${SESSION}/main`,
+          {
+            data: `${own}${launch("m9", "Lançar a E01 do Card 1", `cd /home/u/micah && setsid nohup claude -p "${E_PROMPT}" > /tmp/e1.log 2>&1 < /dev/null & sleep 5; pgrep -f claude`, null, 4)}${endTurn(5)}`,
+          },
+        ],
+        [`${ESESSION}/main`, { data: executorSession }],
+      ]),
+      [],
+      undefined,
+      live,
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(cardOf(snap, EID)).toMatchObject({
+      delegation: "main:1",
+      title: "Lançar a E01 do Card 1",
+      status: "running",
+    });
+    expect(nowOf(snap)).toEqual([`stage:${EID}`]);
+    // The call did its work and said so: its row stays in Feito, done.
+    expect(row(snap, "main:1")).toMatchObject({ status: "done" });
+    expect(doneOf(snap)).toContain("row:main:1");
+    expect(snap.backgroundAgents).toBe(1);
+  });
+
+  it("only the ones THIS session launched: an executor of another session is never a card here", async () => {
+    const { h, live, files } = launched();
+    live.executors = [executorInfo({ launcher: OLD })];
+    files.set(
+      `${SESSION}/main`,
+      { data: `${own}${launch("m9", DISP, LAUNCHER, TASK_BG, 4)}${endTurn(5)}` },
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(snap.stages.map((st) => st.agent)).toEqual([TASK_ID]);
+    expect(snap.items.some((i) => i.agent === EID)).toBe(false);
+    // No executor under the task: its card is the task's own.
+    expect(nowOf(snap)).toEqual([`stage:${TASK_ID}`]);
+  });
+
+  it("an executor the harness has not named a session for yet is in the box just the same; the rows come when it does", async () => {
+    const live = liveOf([executorInfo({ session: null })]);
+    const h = harness(
+      new Map<string, File>([
+        [
+          `${SESSION}/main`,
+          {
+            data: `${own}${launch("m9", DISP, LAUNCHER, TASK_BG, 4)}${endTurn(5)}`,
+          },
+        ],
+        [`${ESESSION}/main`, { data: executorSession }],
+      ]),
+      [],
+      undefined,
+      live,
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const id = "exec-pid-3452190";
+    // Nothing read of it yet: its birth alone ties it to the call before it, so
+    // the task of that call is not a second card of the same work.
+    expect(cardOf(h.feed.getSnapshot(), id)).toMatchObject({
+      delegation: "main:1",
+      title: DISP,
+      status: "running",
+      items: [],
+    });
+    expect(nowOf(h.feed.getSnapshot())).toEqual([`stage:${id}`]);
+    // The registry names it a few seconds later: same process, same card (and name).
+    live.executors = [executorInfo()];
+    h.advance(4_000);
+    await h.feed.tick();
+    const card = cardOf(h.feed.getSnapshot(), id);
+    expect(card).toMatchObject({
+      title: DISP,
+      status: "running",
+      worker: { session: ESESSION },
+    });
+    expect(card?.items.map((i) => i.title)).toContain("Leu brief.md");
+    expect(nowOf(h.feed.getSnapshot())).toEqual([`stage:${id}`]);
+  });
+
+  it("an hour without a line in the executor's own session is 'sem atividade' and out of the box; it is back with its next line", async () => {
+    const live = liveOf([executorInfo()]);
+    const late = harness(
+      new Map<string, File>([
+        [
+          `${SESSION}/main`,
+          {
+            data: `${own}${launch("m9", DISP, LAUNCHER, TASK_BG, 4)}${endTurn(5)}`,
+          },
+        ],
+        // Its last line is three minutes after the launch: an hour old at 1 h 04.
+        [`${ESESSION}/main`, { data: executorSession }],
+      ]),
+      [],
+      at(4) + 64 * MIN,
+      live,
+    );
+    late.feed.start(SESSION);
+    await late.feed.tick();
+    const snap = late.feed.getSnapshot();
+    expect(cardOf(snap, EID)).toMatchObject({ status: "stale", staleHours: 1 });
+    expect(nowOf(snap)).toEqual([]);
+    expect(snap.backgroundAgents).toBe(0);
+  });
+
+  it("without the prompt in the command, the last call before the executor that launches an AI names its card; with none, the executor's own request does", async () => {
+    const live = liveOf([executorInfo()]);
+    const fromFile = launch(
+      "m9",
+      "Lançar a E01 pelo brief",
+      `cd /home/u/micah && claude -p "$(cat /tmp/brief.md)" > /tmp/e1.log 2>&1`,
+      null,
+      4,
+    );
+    const h = harness(
+      new Map<string, File>([
+        [
+          `${SESSION}/main`,
+          {
+            data: `${own}${toolUse("m8", "Bash", { command: "ls -la /tmp/brief.md", description: "Ver o brief" }, 2)}${toolResult("m8", "ok", {}, 2)}${fromFile}${endTurn(5)}`,
+          },
+        ],
+        [`${ESESSION}/main`, { data: executorSession }],
+      ]),
+      [],
+      undefined,
+      live,
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    expect(cardOf(h.feed.getSnapshot(), EID)).toMatchObject({
+      delegation: "main:2",
+      title: "Lançar a E01 pelo brief",
+    });
+    // Born long after every call that launches an AI: nothing names it but its own request.
+    const stray = liveOf([executorInfo({ started_ms: at(4) + 60 * MIN })]);
+    const other = harness(
+      new Map<string, File>([
+        [
+          `${SESSION}/main`,
+          {
+            data: `${own}${toolUse("m8", "Bash", { command: "sleep 1", description: "Esperar" }, 2)}${toolResult("m8", "ok", {}, 2)}`,
+          },
+        ],
+        [`${ESESSION}/main`, { data: executorSession }],
+      ]),
+      [],
+      at(4) + 61 * MIN,
+      stray,
+    );
+    other.feed.start(SESSION);
+    await other.feed.tick();
+    expect(cardOf(other.feed.getSnapshot(), EID)).toMatchObject({
+      delegation: null,
+      title: E_PROMPT,
+    });
+    expect(nowOf(other.feed.getSnapshot())).toEqual([`stage:${EID}`]);
+  });
+
+  it("an executor is never tied to a delegation whose prompt reads like its own request: only its launching call", async () => {
+    // The session asked a sub-agent for something in the background (never
+    // tied by id) and then gave the same text to an executor of its own. The
+    // sub-agent's call is not what launched the executor.
+    const pedidoIgual = "Revise o plano do Card 1 e escreva o relatório na pasta dele.";
+    const files = new Map<string, File>([
+      [
+        `${SESSION}/main`,
+        {
+          data: `${own}${toolUse("a1", "Agent", { description: "Revisa o plano", prompt: pedidoIgual, run_in_background: true }, 1)}${toolResult("a1", "lançado", { toolUseResult: { status: "async_launched" } }, 1)}${launch("m9", "Lançar a revisão num executor", `claude -p "${pedidoIgual}" > /tmp/rev.log 2>&1`, null, 4)}${endTurn(5)}`,
+        },
+      ],
+      [
+        `${ESESSION}/main`,
+        {
+          data: `${line({ type: "user", timestamp: later(4, 1), message: { role: "user", content: pedidoIgual } })}${callAt("e1", "Read", { file_path: "/r/plano.md" }, later(4, 2))}`,
+        },
+      ],
+    ]);
+    const h = harness(files, [], undefined, liveOf([executorInfo()]));
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const card = cardOf(h.feed.getSnapshot(), EID);
+    expect(card).toMatchObject({
+      delegation: "main:2",
+      title: "Lançar a revisão num executor",
+      worker: { kind: "executor" },
+    });
+    // The delegation keeps its own row and learns no agent from the executor.
+    expect(row(h.feed.getSnapshot(), "main:1")).toMatchObject({ title: "Agent(Revisa o plano)" });
+    expect(row(h.feed.getSnapshot(), "main:1")?.agentId).toBeUndefined();
+    expect(
+      h.feed.getSnapshot().items.filter((i) => i.agent === EID).every((i) => i.parent === "main:2"),
+    ).toBe(true);
+  });
+
+  it("the live system is one more source: a listing that fails, or a reader that cannot see it, leaves the panel as it was", async () => {
+    const files = new Map<string, File>([
+      [
+        `${SESSION}/main`,
+        {
+          data: `${own}${launch("m9", DISP, LAUNCHER, TASK_BG, 4)}${endTurn(5)}`,
+        },
+      ],
+    ]);
+    const broken = liveOf(new Error("sem /proc"));
+    const h = harness(files, [], undefined, broken);
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    expect(h.feed.getSnapshot().phase).toBe("live");
+    expect(nowOf(h.feed.getSnapshot())).toEqual([`stage:${TASK_ID}`]);
+    // No such reader at all (the Cavalo's session): the tasks are still cards.
+    const blind = harness(files);
+    blind.feed.start(SESSION);
+    await blind.feed.tick();
+    expect(nowOf(blind.feed.getSnapshot())).toEqual([`stage:${TASK_ID}`]);
+    expect(blind.feed.getSnapshot().backgroundAgents).toBe(1);
+    // A listing with dirt in it: only what names a session and a process counts.
+    const dirty = liveOf([
+      { ...executorInfo(), launcher: "main" },
+      { ...executorInfo(), pid: "x" },
+    ] as unknown as ExecutorInfo[]);
+    const d = harness(files, [], undefined, dirty);
+    d.feed.start(SESSION);
+    await d.feed.tick();
+    expect(d.feed.getSnapshot().stages.map((st) => st.agent)).toEqual([TASK_ID]);
+  });
+
+  it("executors are listed on the slow cadence, and a new one is read within the budget of the poll", async () => {
+    const { h, live } = launched([]);
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    expect(h.counted.executors).toBe(1);
+    expect(nowOf(h.feed.getSnapshot())).toEqual([`stage:${TASK_ID}`]);
+    // Not four seconds yet: the live system is not asked again.
+    await h.feed.tick();
+    expect(h.counted.executors).toBe(1);
+    live.executors = [executorInfo()];
+    h.advance(4_000);
+    await h.feed.tick();
+    expect(h.counted.executors).toBe(2);
+    expect(nowOf(h.feed.getSnapshot())).toEqual([`stage:${EID}`]);
+  });
+
+  it("a sub-agent's own command in the background keeps its card as it was: the agent waiting, not a task card", async () => {
+    // The H3 rule is untouched: an agent that ended its turn over a command of
+    // its own is one card that waits; the session's commands are the cards here.
+    const live = liveOf();
+    const h = harness(
+      new Map<string, File>([
+        [
+          `${SESSION}/main`,
+          { data: `${parent}${launch("m9", "Vigiar a entrega da E01 pelo executor Opus", "vigia", "bq92ks3c1", 4)}` },
+        ],
+        [`${SESSION}/${AGENT}`, { data: waitingAgent }],
+      ]),
+      [info(AGENT, waitingAgent.length)],
+      undefined,
+      live,
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    // Newest on top: the command the session launched later reads first.
+    expect(nowOf(snap)).toEqual(["stage:task-bq92ks3c1", `stage:${AGENT}`]);
+    expect(snap.backgroundAgents).toBe(2);
   });
 });

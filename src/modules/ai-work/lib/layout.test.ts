@@ -420,6 +420,103 @@ describe("splitZones: agent cards", () => {
   });
 });
 
+describe("splitZones: cards of the background", () => {
+  // The work the session left in the background (20/12 07:2x: the box was empty
+  // with an executor working) is a card like a sub-agent's: newest on top.
+  const task = (o: Partial<Stage> = {}) =>
+    stage({
+      agent: "task-bikt9guhh",
+      title: "Vigiar a entrega da E01 pelo executor Opus",
+      status: "running",
+      waiting: true,
+      worker: { kind: "task", taskId: "bikt9guhh", since: T(10) },
+      ...o,
+    });
+
+  it("a task still out is in the box and takes the place of the row that launched it; without activity, both go below", () => {
+    reset();
+    const call = row({
+      id: "m9",
+      ts: T(10),
+      title: "Rodou Vigiar a entrega da E01 pelo executor Opus",
+      status: "running",
+    });
+    const card = task({ delegation: "m9", items: [call] });
+    const live = splitZones([call], [card]);
+    expect(ids(live.now)).toEqual(["[task-bikt9guhh]"]);
+    expect(ids(live.done)).toEqual([]);
+    // An hour with nothing of its own: the card and the row are below.
+    const rest = splitZones(
+      [{ ...call, status: "stale" }],
+      [{ ...card, status: "stale", waiting: undefined }],
+    );
+    expect(ids(rest.now)).toEqual([]);
+    expect(ids(rest.done)).toEqual(["[task-bikt9guhh]"]);
+  });
+
+  it("reads newest on top among the calls still waited for: the latest launch above the earlier one", () => {
+    reset();
+    const waited = row({ id: "m12", ts: T(30), status: "running" });
+    const executor = stage({
+      agent: "exec-7c1d2e3f-4a5b-4c6d-8e9f-00112233aabb",
+      title: "Disparar o executor Opus 5.5 para a E01+E02 do Card 1",
+      status: "running",
+      waiting: true,
+      items: [row({ id: "exec-7c1d2e3f-4a5b-4c6d-8e9f-00112233aabb:0", ts: T(20), kind: "prompt" })],
+      worker: { kind: "executor", since: T(19), session: "7c1d2e3f-4a5b-4c6d-8e9f-00112233aabb" },
+    });
+    // Handed over oldest first and newest first alike: the reading is the same.
+    const zones = splitZones([waited], [task(), executor]);
+    const other = splitZones([waited], [executor, task()]);
+    for (const z of [zones, other]) {
+      expect(ids(z.now)).toEqual(["m12", "[exec-7c1d2e3f-4a5b-4c6d-8e9f-00112233aabb]", "[task-bikt9guhh]"]);
+      expect(ids(z.done)).toEqual([]);
+    }
+  });
+
+  it("a worker whose first row is not read yet is placed by when it was launched", () => {
+    reset();
+    const later = row({ id: "m8", ts: T(8), status: "running" });
+    const notRead = stage({
+      agent: "exec-pid-3452190",
+      status: "running",
+      items: [],
+      worker: { kind: "executor", since: T(5) },
+    });
+    expect(ids(splitZones([later], [notRead]).now)).toEqual(["m8", "[exec-pid-3452190]"]);
+    // Newest on top: a worker launched after the call reads first.
+    const first = stage({
+      agent: "exec-pid-3452191",
+      status: "running",
+      items: [],
+      worker: { kind: "executor", since: T(9) },
+    });
+    expect(ids(splitZones([later], [notRead, first]).now)).toEqual([
+      "[exec-pid-3452191]",
+      "m8",
+      "[exec-pid-3452190]",
+    ]);
+  });
+
+  it("an executor that is over goes down to Feito with its rows, on top of what is older, in place of its launching row", () => {
+    reset();
+    const launch = row({ id: "m9", ts: T(10), title: "Rodou Lançar a E01" });
+    const older = row({ id: "m3", ts: T(3) });
+    const over = stage({
+      agent: "exec-7c1d2e3f-4a5b-4c6d-8e9f-00112233aabb",
+      delegation: "m9",
+      title: "Lançar a E01",
+      status: "done",
+      items: [row({ id: "exec-7c1d2e3f-4a5b-4c6d-8e9f-00112233aabb:0", ts: T(10) })],
+      worker: { kind: "executor", since: T(10) },
+    });
+    const zones = splitZones([older, launch], [over]);
+    expect(zones.now).toEqual([]);
+    expect(ids(zones.done)).toEqual(["[exec-7c1d2e3f-4a5b-4c6d-8e9f-00112233aabb]", "m3"]);
+    expect(linesOf(zones.done[0])).toBe(1);
+  });
+});
+
 describe("displayTitle", () => {
   it("drops the verb of the person's ask and of the model's speech", () => {
     expect(
