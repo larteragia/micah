@@ -1,8 +1,12 @@
+import { hydrateTabs } from "@/modules/spaces/lib/serialize";
+import { labelFor } from "@/modules/tabs/lib/tabLabel";
+import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AiWorkArea } from "./AiWorkArea";
 import { createFold, type WorkItem, pushLine } from "./lib/fold";
+import { scopeTabName } from "./lib/sessionPick";
 import type { TabScope } from "./lib/useSessionScope";
 import type { FeedSnapshot } from "./lib/useWorkFeed";
 
@@ -296,6 +300,93 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
       expect(header).toContain('data-ai-work-last-request="oi"');
     } finally {
       state.scope = before;
+    }
+  });
+});
+
+/**
+ * The owner, 19/12 22:2x, over the 0.8.30: "tem que levar o nome exato da aba
+ * que está conectada". The name in the header is the one the tab lists show
+ * for that tab (the same function reads both), read off tabs restored the way
+ * the app restores them, and never another tab's.
+ */
+describe("the name of the tab in the header is the one the tab lists show", () => {
+  let next = 100;
+  const allocId = () => ++next;
+  const [comNome, derivada, estranha] = hydrateTabs(
+    [
+      {
+        kind: "terminal",
+        tree: { kind: "leaf", cwd: "/home/u/alfa" },
+        customTitle: "Servidor Alfa",
+        sessao: SESSION,
+      },
+      { kind: "terminal", tree: { kind: "leaf", cwd: "/home/u/zurique" } },
+      {
+        kind: "terminal",
+        tree: { kind: "leaf", cwd: "/home/u/gama" },
+        customTitle: "Projeto Gama",
+      },
+    ],
+    "default",
+    allocId,
+  ) as [TerminalTab, TerminalTab, TerminalTab];
+  const abas: Tab[] = [estranha, derivada, comNome];
+
+  /** The panel over the tab the id says, the way App.tsx names it. */
+  function renderDa(id: number, tabs: Tab[] = abas) {
+    const before = state.scope;
+    state.scope = {
+      ...before,
+      tabId: id,
+      tabTitle: scopeTabName(tabs, id),
+    } as unknown as TabScope;
+    try {
+      return renderToStaticMarkup(
+        <AiWorkArea active scope={state.scope} onOpenFile={() => {}} />,
+      );
+    } finally {
+      state.scope = before;
+    }
+  }
+
+  it("a tab with a name of its own: the header says that name", () => {
+    const html = renderDa(comNome.id);
+    const header = headerOf(html);
+    expect(labelFor(comNome)).toBe("Servidor Alfa");
+    expect(header).toContain('data-ai-work-tab-name="Servidor Alfa"');
+    expect(text(header)).toContain("AI at Work Servidor Alfa");
+    expect(html.match(/data-ai-work-tab-name=/g)).toHaveLength(1);
+  });
+
+  it("a tab without one: the header says the name derived from its directory", () => {
+    const html = renderDa(derivada.id);
+    expect(labelFor(derivada)).toBe("zurique");
+    expect(html).toContain('data-ai-work-tab-name="zurique"');
+    expect(headerOf(html)).toContain("zurique");
+  });
+
+  it("a name the person cleared does not stay in the header", () => {
+    // What updateTab does to an empty rename: the name is unset, the title
+    // (the restored name) stays. The lists say the directory again.
+    const limpa = { ...comNome, customTitle: undefined };
+    const html = renderDa(limpa.id, [estranha, derivada, limpa]);
+    expect(limpa.title).toBe("Servidor Alfa");
+    expect(html).toContain('data-ai-work-tab-name="alfa"');
+    expect(html).not.toContain("Servidor Alfa");
+  });
+
+  it("the panel never says a stranger tab's name", () => {
+    for (const host of [comNome, derivada]) {
+      const html = renderDa(host.id);
+      expect(html).toContain(`data-ai-work-tab-name="${labelFor(host)}"`);
+      for (const outra of abas.filter((t) => t.id !== host.id)) {
+        expect(
+          html,
+          `host ${labelFor(host)}: ${labelFor(outra)}`,
+        ).not.toContain(labelFor(outra));
+      }
+      expect(html.match(/data-ai-work-tab-name=/g)).toHaveLength(1);
     }
   });
 });

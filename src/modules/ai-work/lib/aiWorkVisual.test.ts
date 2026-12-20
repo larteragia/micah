@@ -943,6 +943,16 @@ describe("the module outside palette.ts", () => {
       "utf8",
     );
     expect(app).not.toMatch(/aiWorkOtherTabs|otherTabs=|onSelectTab=/);
+    // The name has ONE source: the function that reads the tab lists' own
+    // label (scopeTabName, lib/sessionPick.ts). App.tsx does not read the
+    // tab's `title` for it: that is the name of the day the tab was opened or
+    // restored, which the lists stop showing after a cd or a cleared name, and
+    // the header said it where they said another thing (owner, 19/12 22:2x:
+    // "tem que levar o nome exato da aba que está conectada").
+    expect(app).toContain("tabTitle: scopeTabName(tabs, aiWorkTabId)");
+    expect(app).not.toMatch(/tabTitle: [^\n]*(customTitle|\.title\b)/);
+    const pick = files.find((f) => f.file === "lib/sessionPick.ts")?.text ?? "";
+    expect(pick).toContain("labelFor(tab)");
     // The panel is told of one tab only: its scope. Nothing else comes in.
     const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
     expect(area).toMatch(
