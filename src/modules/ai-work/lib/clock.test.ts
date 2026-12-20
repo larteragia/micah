@@ -3,9 +3,8 @@ import {
   formatClock,
   idleHours,
   partsAtUtc3,
-  SAO_PAULO_TZ,
-  ageText,
   runningFor,
+  SAO_PAULO_TZ,
 } from "./clock";
 
 /** 02:22:02Z is 23:22:02 of the day before in São Paulo: the last carimbo of the agent that was stopped. */
@@ -164,16 +163,7 @@ describe("idleHours", () => {
   });
 });
 
-describe("idades curtas (faixa e cronometro)", () => {
-  it("ageText diz agora, minutos, horas e dias", () => {
-    expect(ageText(null)).toBe("");
-    expect(ageText(0)).toBe("agora");
-    expect(ageText(59_000)).toBe("agora");
-    expect(ageText(120_000)).toBe("há 2 min");
-    expect(ageText(3 * 3_600_000)).toBe("há 3 h");
-    expect(ageText(2 * 24 * 3_600_000)).toBe("há 2 d");
-    expect(ageText(-5)).toBe("");
-  });
+describe("o cronometro da linha rodando", () => {
   it("runningFor cronometra sem minuto zero", () => {
     expect(runningFor(30_000)).toBe("agora");
     expect(runningFor(12 * 60_000)).toBe("12 min");

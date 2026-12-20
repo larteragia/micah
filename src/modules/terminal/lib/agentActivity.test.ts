@@ -36,10 +36,12 @@ describe("tabAgentStatus", () => {
       state: "attention",
       agent: null,
     });
-    expect(tabAgentStatus({ 1: "working", 2: "finished" }, {}, [1, 2])).toEqual({
-      state: "working",
-      agent: null,
-    });
+    expect(tabAgentStatus({ 1: "working", 2: "finished" }, {}, [1, 2])).toEqual(
+      {
+        state: "working",
+        agent: null,
+      },
+    );
     expect(tabAgentStatus({ 1: "finished" }, {}, [1])).toEqual({
       state: "finished",
       agent: null,
@@ -69,10 +71,21 @@ describe("useAgentActivityStore", () => {
   it("keeps a stable reference when the phase is unchanged", () => {
     const { setPhase } = useAgentActivityStore.getState();
     setPhase(1, "working");
-    const first = useAgentActivityStore.getState().phases;
+    const first = useAgentActivityStore.getState();
     setPhase(1, "working");
-    // No churn on repeated identical signals, so subscribers do not re-render.
-    expect(useAgentActivityStore.getState().phases).toBe(first);
+    setPhase(1, "working");
+    // No churn on repeated identical signals, so subscribers do not re-render:
+    // the WHOLE state is the same object. A per-pty carimbo of the last signal
+    // used to move it on every signal, for a reader that no longer exists.
+    expect(useAgentActivityStore.getState()).toBe(first);
+    expect(Object.keys(first).sort()).toEqual([
+      "acknowledgeAttention",
+      "agents",
+      "clear",
+      "phases",
+      "setAgent",
+      "setPhase",
+    ]);
   });
 
   it("drops a pty's phase and agent on clear", () => {

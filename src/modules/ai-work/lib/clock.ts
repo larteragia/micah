@@ -104,26 +104,6 @@ export function idleHours(ageMs: number): number {
 }
 
 /**
- * A short age, said the way the panel speaks: "agora", "há 2 min", "há 3 h",
- * "há 2 d". Unknown (nothing was ever heard) is empty.
- */
-export function ageText(ageMs: number | null | undefined): string {
-  if (
-    ageMs === null ||
-    ageMs === undefined ||
-    !Number.isFinite(ageMs) ||
-    ageMs < 0
-  )
-    return "";
-  if (ageMs < 60_000) return "agora";
-  const minutes = Math.floor(ageMs / 60_000);
-  if (minutes < 60) return `há ${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `há ${hours} h`;
-  return `há ${Math.floor(hours / 24)} d`;
-}
-
-/**
  * A running timer, said briefly: "12 min", "1 h 05", never "0 min" for
  * something that just started ("agora" until the first minute closes).
  */

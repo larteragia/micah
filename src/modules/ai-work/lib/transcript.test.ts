@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  HARNESS_MODEL,
   isHarnessNotice,
   normalizeTs,
   parseTranscriptLine,
@@ -71,6 +72,47 @@ describe("parseTranscriptLine", () => {
         },
       ],
     });
+  });
+
+  it("a line the harness signs <synthetic> carries no model", () => {
+    const synthetic = {
+      type: "assistant",
+      isApiErrorMessage: true,
+      timestamp: TS,
+      message: {
+        role: "assistant",
+        model: "<synthetic>",
+        stop_reason: "stop_sequence",
+        content: [{ type: "text", text: "API Error: credit balance too low" }],
+      },
+    };
+    const parsed = parseTranscriptLine(JSON.stringify(synthetic));
+    expect(parsed).toMatchObject({
+      kind: "turn",
+      role: "assistant",
+      apiError: true,
+      stopReason: "stop_sequence",
+      ts: TS,
+    });
+    expect((parsed as { model?: string }).model).toBeUndefined();
+    // The same signature on a line that is not an API error (a notice the
+    // harness writes as if the model had said it).
+    const { isApiErrorMessage: _flag, ...notice } = synthetic;
+    const asNotice = parseTranscriptLine(JSON.stringify(notice));
+    expect(asNotice).toMatchObject({ kind: "turn", role: "assistant" });
+    expect((asNotice as { model?: string }).model).toBeUndefined();
+    // The signature is the one the harness writes; nothing else is dropped.
+    expect(HARNESS_MODEL).toBe("<synthetic>");
+    expect(
+      (
+        parseTranscriptLine(
+          JSON.stringify({
+            ...notice,
+            message: { ...notice.message, model: "Synthetic" },
+          }),
+        ) as { model?: string }
+      ).model,
+    ).toBe("Synthetic");
   });
 
   it("a tool result is a user turn, with or without is_error, content string or array", () => {

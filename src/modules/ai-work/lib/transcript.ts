@@ -52,6 +52,15 @@ export type ParsedLine =
 
 export type RawRecord = Record<string, unknown>;
 
+/**
+ * How the harness signs a line of its own (an API error, a notice it writes
+ * as if the model had said it). No model produced it, so it names none: read
+ * as a model, it would replace the name of the one that answers the session
+ * with a placeholder (measured 19/12 in real transcripts, after every API
+ * error).
+ */
+export const HARNESS_MODEL = "<synthetic>";
+
 export function asRecord(value: unknown): RawRecord | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as RawRecord)
@@ -200,7 +209,11 @@ export function parseTranscriptLine(line: string): ParsedLine {
   if (root.isApiErrorMessage === true)
     (turn as { apiError?: true }).apiError = true;
   if (role === "assistant") {
-    if (typeof message.model === "string" && message.model) {
+    if (
+      typeof message.model === "string" &&
+      message.model !== "" &&
+      message.model !== HARNESS_MODEL
+    ) {
       (turn as { model?: string }).model = message.model;
     }
     if (typeof message.stop_reason === "string") {
