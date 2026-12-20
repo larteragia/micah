@@ -64,7 +64,10 @@ import {
   type TabScope,
   useAiWorkPanel,
 } from "@/modules/ai-work";
-import { scopeTabId as pickScopeTabId } from "@/modules/ai-work/lib/sessionPick";
+import {
+  scopeTabId as pickScopeTabId,
+  scopeTabName,
+} from "@/modules/ai-work/lib/sessionPick";
 import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -942,7 +945,7 @@ export default function App() {
     const terminal = tab?.kind === "terminal" ? tab : null;
     return {
       tabId: terminal?.id ?? null,
-      tabTitle: terminal?.customTitle ?? terminal?.title ?? null,
+      tabTitle: scopeTabName(tabs, aiWorkTabId),
       activeLeafId: terminal?.activeLeafId ?? null,
       cwd:
         (terminal &&

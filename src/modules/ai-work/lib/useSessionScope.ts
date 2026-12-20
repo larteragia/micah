@@ -57,6 +57,7 @@ export async function recentTuiSession(): Promise<string | null> {
 
 export type TabScope = {
   tabId: number | null;
+  /** The tab's name as the tab lists show it (lib/sessionPick.ts: scopeTabName). */
   tabTitle: string | null;
   activeLeafId: number | null;
   /** Directory of the focused pane, else of the tab. */

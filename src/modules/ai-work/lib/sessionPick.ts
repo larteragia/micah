@@ -9,6 +9,7 @@
  * fallback ("the freshest session anywhere"): the panel is about the open
  * tab or it is about nothing.
  */
+import { labelFor } from "@/modules/tabs/lib/tabLabel";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 
 export type SessionPick = {
@@ -129,6 +130,28 @@ export function scopeTabId(
 ): number | null {
   if (activeTab?.kind === "terminal") return activeTab.id;
   return lastTerminalTabId;
+}
+
+/**
+ * The name the header of the panel carries for the tab the panel is about
+ * (`scopeTabId` says which): the one the tab lists show for that same tab,
+ * read through their own function (`labelFor`). The name the person gave the
+ * tab when there is one, else the directory the tab is in now.
+ *
+ * A terminal tab's `title` is what it was called when it was opened or
+ * restored (that moment's directory, or a name the person cleared since) and
+ * never follows a cd: the lists show it only for a tab without a directory,
+ * so neither can the header (owner, 19/12 22:2x: "tem que levar o nome exato
+ * da aba que está conectada"). A tab that is not a terminal, or that is not
+ * in the list anymore, names nothing.
+ */
+export function scopeTabName(
+  tabs: readonly Tab[],
+  tabId: number | null,
+): string | null {
+  if (tabId === null) return null;
+  const tab = tabs.find((t) => t.id === tabId);
+  return tab?.kind === "terminal" ? labelFor(tab) : null;
 }
 
 /**
