@@ -9,6 +9,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { idleHours } from "./clock";
 import { isCavaloSessionId } from "./cavaloTranscript";
+import { toEpochMs } from "./transcript";
 import { cavaloReader } from "./cavaloReader";
 import {
   type AgentSignal,
@@ -21,12 +22,25 @@ import {
   deriveAgentState,
   type Fold,
   IDLE_SECONDS,
+  type ItemStatus,
   isSettled,
   pushLine,
   type Stage,
   streamIdleSeconds,
   type WorkItem,
 } from "./fold";
+import {
+  callForExecutor,
+  type ExecutorInfo,
+  executorId,
+  executorTitle,
+  isUuid,
+  type LaunchCall,
+  outputLine,
+  type TaskOutput,
+  taskWorkerId,
+  workerTitle,
+} from "./workers";
 
 export type TailChunk = {
   found: boolean;
@@ -58,20 +72,40 @@ export type TailReader = {
     agent: string | null,
   ): Promise<TailChunk>;
   subagents(sessionId: string): Promise<SubagentInfo[]>;
+  /**
+   * Every AI session a tool launched, alive now, for the session the panel
+   * reads. Absent on a reader that cannot see the live system: no executor
+   * is known then, and the tasks still are.
+   */
+  executors?(sessionId: string): Promise<ExecutorInfo[]>;
+  /**
+   * The end of the output file of a background task of the harness; null
+   * when the path is not one the harness wrote.
+   */
+  taskOutput?(sessionId: string, path: string): Promise<TaskOutput | null>;
 };
 
-export const defaultReader: TailReader = {
+/** A reader that sees the live system: the default one's type, where the asks are forwarded. */
+export type LiveReader = Required<Pick<TailReader, "executors" | "taskOutput">>;
+
+export const defaultReader: TailReader & LiveReader = {
   tail: (sessionId, offset, agent) =>
     invoke("claude_session_tail", { sessionId, offset, agent }),
   subagents: (sessionId) => invoke("claude_session_subagents", { sessionId }),
+  executors: () => invoke("claude_executors"),
+  taskOutput: (_sessionId, path) =>
+    invoke("claude_task_output", { path }),
 };
+
+/** The default reader's word on the live system: what a session of this machine is answered with. */
+const local: LiveReader = defaultReader;
 
 /**
  * One reader for both sources: a TUI session id (a slug, never a uuid) is
  * the Cavalo mirror's, everything else stays on the Claude Code path
  * untouched.
  */
-export const routingReader: TailReader = {
+export const routingReader: TailReader & LiveReader = {
   tail: (sessionId, offset, agent) =>
     isCavaloSessionId(sessionId)
       ? cavaloReader.tail(sessionId, offset, agent)
@@ -80,6 +114,15 @@ export const routingReader: TailReader = {
     isCavaloSessionId(sessionId)
       ? cavaloReader.subagents(sessionId)
       : defaultReader.subagents(sessionId),
+  // A session of this machine asks the live system. The Cavalo's executors run
+  // on another machine: none is a process of this one, and nothing here is
+  // one of its task files.
+  executors: (sessionId) =>
+    isCavaloSessionId(sessionId) ? Promise.resolve([]) : local.executors(sessionId),
+  taskOutput: (sessionId, path) =>
+    isCavaloSessionId(sessionId)
+      ? Promise.resolve(null)
+      : local.taskOutput(sessionId, path),
 };
 
 /** How often the transcript is asked for new bytes while the panel is open. */
@@ -123,7 +166,7 @@ export type FeedSnapshot = {
   lastActionMs: number | null;
   truncated: boolean;
   error: string | null;
-  /** Sub-agents whose transcript is being read. */
+  /** Sub-agents still working, plus the work of the session still out in the background. */
   backgroundAgents: number;
 };
 
@@ -140,6 +183,27 @@ type Stream = {
   fileMtimeMs: number | null;
   /** What the meta file said at the last listing. */
   meta: { finished: boolean | null; mtimeMs: number | null };
+  /**
+   * An executor's stream: the session whose transcript it reads is not the
+   * panel's but the executor's own (null while the harness has not said
+   * which). Never a sub-agent of the panel's session: tied below the call
+   * that launched it, and read as the executor's.
+   */
+  foreign?: string | null;
+  /** The executor's process, and when it was born: what the listings match on. */
+  pid?: number;
+  startedMs?: number;
+  /** The live system stopped listing the executor: its process is over. */
+  ended?: boolean;
+  /** Until when a stream is read on after the executor ended, for its last lines. */
+  readUntilMs?: number;
+  /**
+   * The call that launched the executor was tied for good, by its first
+   * request. Before that the tie is by the birth alone, and is looked for
+   * again whenever the session makes another call.
+   */
+  linked?: boolean;
+  tiedCalls?: number;
 };
 
 type Listener = () => void;
@@ -188,9 +252,18 @@ export class WorkFeed {
    * longer there, so the launch does not count as running any more.
    */
   private readonly vanished = new Set<string>();
+  /**
+   * The AI sessions a tool of this session launched, by the id of their
+   * cards. They stay after the process ends: the card of one that is over
+   * goes down to "Feito" with the rows that were read, like a sub-agent's.
+   */
+  private readonly executors = new Map<string, Stream>();
+  /** What each background task printed last, by task id: its action on the card. */
+  private readonly outputs = new Map<string, TaskOutput>();
   private generation = 0;
   private inFlight = false;
   private lastSubagentsAt = 0;
+  private lastExecutorsAt = 0;
   private agentTurn = 0;
   /** Sub-agent blocks read in the poll being run. */
   private agentBlocks = 0;
@@ -239,9 +312,12 @@ export class WorkFeed {
     this.sessionId = null;
     this.main = null;
     this.agents.clear();
+    this.executors.clear();
+    this.outputs.clear();
     this.vanished.clear();
     this.inFlight = false;
     this.lastSubagentsAt = 0;
+    this.lastExecutorsAt = 0;
     this.agentTurn = 0;
     this.agentBlocks = 0;
     this.phase = "idle";
@@ -269,7 +345,11 @@ export class WorkFeed {
       if (this.dirty) this.publish();
       await this.readWorkingAgents(generation);
       if (generation !== this.generation) return;
+      await this.readLiveExecutors(generation);
+      if (generation !== this.generation) return;
       await this.refreshSubagents(generation);
+      if (generation !== this.generation) return;
+      await this.refreshExecutors(generation);
       if (generation !== this.generation) return;
       await this.readSettledAgents(generation);
     } catch (e) {
@@ -296,19 +376,26 @@ export class WorkFeed {
   }
 
   private async readStream(stream: Stream): Promise<void> {
-    const sessionId = this.sessionId;
-    if (!sessionId) return;
+    if (!this.sessionId) return;
     const generation = this.generation;
+    // An executor's stream reads the executor's own session, as a session of
+    // its own: never as a sub-agent of the one the panel shows.
+    const foreign = stream.foreign !== undefined;
+    const file = foreign ? stream.foreign : this.sessionId;
+    if (!file) return;
     let chain = 0;
     for (;;) {
       if (stream.agentId !== null && this.agentBlocks >= MAX_CHAIN) return;
       let chunk = await this.reader.tail(
-        sessionId,
+        file,
         stream.offset,
-        stream.agentId,
+        foreign ? null : stream.agentId,
       );
       if (generation !== this.generation) return;
       if (!chunk.found) {
+        // The executor's transcript is not there (yet, or at all): nothing
+        // to read, and nothing of the panel's own state to change.
+        if (foreign) return;
         if (stream.agentId !== null) {
           this.agents.delete(stream.agentId);
           this.vanished.add(stream.agentId.replace(/^agent-/, ""));
@@ -330,7 +417,11 @@ export class WorkFeed {
             this.truncated = true;
             skipPartial = true;
           }
-          chunk = await this.reader.tail(sessionId, start, stream.agentId);
+          chunk = await this.reader.tail(
+            file,
+            start,
+            foreign ? null : stream.agentId,
+          );
           if (generation !== this.generation) return;
           if (!chunk.found) return;
         }
@@ -421,6 +512,113 @@ export class WorkFeed {
     }
   }
 
+  /**
+   * The executors still alive, or just over, are read on every poll inside
+   * the same budget as the sub-agents: an executor works like one.
+   */
+  private async readLiveExecutors(generation: number): Promise<void> {
+    for (const stream of this.executors.values()) {
+      if (stream.ended === true && (stream.readUntilMs ?? 0) < this.now())
+        continue;
+      await this.readStream(stream);
+      if (generation !== this.generation) return;
+    }
+  }
+
+  /** The calls of the session that run a shell: where an executor's launching call can be. */
+  private launchCalls(): LaunchCall[] {
+    const fold = this.main?.fold;
+    if (!fold) return [];
+    const calls: LaunchCall[] = [];
+    for (const item of fold.items) {
+      const command = fold.commands.get(item.id);
+      if (command !== undefined)
+        calls.push({ id: item.id, command, ts: item.ts, status: item.status });
+    }
+    return calls;
+  }
+
+  /**
+   * The AI sessions a tool of THIS session launched, from the live system,
+   * on the slow cadence: what the panel shows is the ones whose launcher is
+   * the session it reads. The live system is one more source, not the panel's
+   * own state: a listing that fails changes nothing here. An executor the
+   * listing no longer brings is over; its stream stays for the card it
+   * becomes, and is read a few seconds more for its last lines.
+   */
+  private async refreshExecutors(generation: number): Promise<void> {
+    const sessionId = this.sessionId;
+    const reader = this.reader.executors;
+    if (!sessionId || !this.main || !this.synced || !reader) return;
+    if (this.now() - this.lastExecutorsAt < SUBAGENTS_POLL_MS) return;
+    this.lastExecutorsAt = this.now();
+    let listed: ExecutorInfo[] = [];
+    try {
+      listed = (await reader.call(this.reader, sessionId)) ?? [];
+    } catch {
+      return;
+    }
+    if (generation !== this.generation) return;
+    const shown = sessionId.toLowerCase();
+    const listedPids = new Set<number>();
+    for (const info of listed) {
+      if (
+        typeof info?.pid !== "number" ||
+        !isUuid(info.launcher) ||
+        info.launcher.toLowerCase() !== shown
+      )
+        continue;
+      const session = isUuid(info.session) ? info.session.toLowerCase() : null;
+      let stream: Stream | undefined;
+      for (const known of this.executors.values())
+        if (known.pid === info.pid && known.startedMs === info.started_ms)
+          stream = known;
+      if (!stream) {
+        stream = createStream(executorId(session, info.pid));
+        stream.pid = info.pid;
+        stream.startedMs = info.started_ms;
+        stream.foreign = session;
+        this.executors.set(stream.agentId ?? "", stream);
+      } else if (stream.foreign === null && session !== null) {
+        // The harness named the session after the process was first seen.
+        stream.foreign = session;
+      }
+      listedPids.add(info.pid);
+      if (!stream.ended) {
+        await this.readStream(stream);
+        if (generation !== this.generation) return;
+      }
+    }
+    for (const stream of this.executors.values()) {
+      if (stream.ended || listedPids.has(stream.pid ?? -1)) continue;
+      stream.ended = true;
+      stream.readUntilMs = this.now() + 10_000;
+      this.dirty = true;
+    }
+    await this.readTaskOutputs(generation);
+  }
+
+  /** What each background task printed last, when the reader can read it. */
+  private async readTaskOutputs(generation: number): Promise<void> {
+    const sessionId = this.sessionId;
+    const read = this.reader.taskOutput;
+    if (!sessionId || !read) return;
+    for (const [taskId, call] of this.main?.fold.background ?? []) {
+      const path = call.backgroundTask?.output;
+      if (!path) continue;
+      let output: TaskOutput | null = null;
+      try {
+        output = await read.call(this.reader, sessionId, path);
+      } catch {
+        continue;
+      }
+      if (generation !== this.generation) return;
+      if (output === null) continue;
+      if (this.outputs.get(taskId)?.tail !== output.tail) this.dirty = true;
+      this.outputs.set(taskId, output);
+    }
+  }
+
   private async refreshSubagents(generation: number): Promise<void> {
     const sessionId = this.sessionId;
     if (!sessionId || !this.main || !this.synced) return;
@@ -497,6 +695,9 @@ export class WorkFeed {
   ): void {
     const agentId = stream.agentId;
     if (agentId === null || stream.parent !== null) return;
+    // An executor is tied by its launching call (publishWorkers), never by
+    // a delegation's prompt that happens to read like its first request.
+    if (stream.foreign !== undefined) return;
     const byAgent = delegations.find((item) => item.agentId === agentId);
     const byPrompt =
       stream.fold.firstPrompt === null
@@ -530,11 +731,179 @@ export class WorkFeed {
     return this.main ? [this.main, ...this.agents.values()] : [];
   }
 
-  /** Per stream, how long it has been without a line or a write, in seconds. */
+  /**
+   * Per stream, how long it has been without a line or a write, in seconds.
+   * A worker's silence is its own and comes after the streams': an
+   * executor's session, a task's output.
+   */
   private idleSeconds(now: number): number[] {
-    return this.streams().map((stream) =>
+    const idle = this.streams().map((stream) =>
       streamIdleSeconds(stream.fold.lastLineMs, stream.fileMtimeMs, now),
     );
+    for (const stream of this.executors.values())
+      idle.push(
+        streamIdleSeconds(stream.fold.lastLineMs, stream.fileMtimeMs, now),
+      );
+    for (const taskId of this.main?.fold.background.keys() ?? [])
+      idle.push(this.taskIdleSeconds(taskId, now));
+    return idle;
+  }
+
+  /** Seconds since a background task last wrote its output, counted from its launch when it wrote nothing. */
+  private taskIdleSeconds(taskId: string, now: number): number {
+    const call = this.main?.fold.background.get(taskId);
+    const since = Math.max(
+      this.outputs.get(taskId)?.mtime_ms ?? 0,
+      call?.ts ? toEpochMs(call.ts) ?? 0 : 0,
+    );
+    return since === 0 ? 0 : Math.max(0, (now - since) / 1000);
+  }
+
+  /**
+   * The row of a call whose command is still out in the background: it reads
+   * as running (its card takes its place in the zone), or as without activity
+   * once an hour went by with nothing of its own. The call's answer was a
+   * placeholder, not the command's work.
+   */
+  private liveTask(
+    source: WorkItem,
+    tasks: ReadonlyMap<string, { status: ItemStatus; staleHours?: number }>,
+  ): WorkItem | undefined {
+    const state =
+      source.backgroundTask === undefined
+        ? undefined
+        : tasks.get(source.backgroundTask.id);
+    if (!state) return undefined;
+    return state.status === "running"
+      ? { ...source, status: "running", waiting: true }
+      : { ...source, status: "stale", staleHours: state.staleHours ?? 1 };
+  }
+
+  /**
+   * The cards of the work the session left in the background, built again at
+   * each publication (nothing is stored): one per executor the live system
+   * knows of this session, one per task no live executor stands for.
+   */
+  private publishWorkers(
+    now: number,
+    endedByTask: ReadonlyMap<string, "completed" | "stopped">,
+  ): {
+    stages: Stage[];
+    rows: WorkItem[];
+    tasks: Map<string, { status: ItemStatus; staleHours?: number }>;
+    alive: number;
+  } {
+    const main = this.main?.fold;
+    const byId = new Map<string, WorkItem>(
+      main?.items.map((item) => [item.id, item] as const) ?? [],
+    );
+    const stateOf = (idle: number): { status: ItemStatus; staleHours?: number } =>
+      idle > IDLE_SECONDS
+        ? { status: "stale", staleHours: idleHours(idle * 1000) }
+        : { status: "running" };
+    const stages: Stage[] = [];
+    const rows: WorkItem[] = [];
+    let alive = 0;
+    for (const stream of this.executors.values()) {
+      // Once its first request is read, the executor is tied for good to the
+      // call that launched it. Before that (a session the harness has not
+      // named yet) the birth alone ties it to the last call before it that
+      // launches an AI, so the task of that call is not shown twice; that tie
+      // is looked for again whenever the session makes another call.
+      if (!stream.linked) {
+        if (stream.fold.firstPrompt !== null) stream.linked = true;
+        const calls = main?.items.length ?? 0;
+        if (stream.linked || stream.tiedCalls !== calls) {
+          stream.tiedCalls = calls;
+          const call = callForExecutor(
+            {
+              started_ms: stream.startedMs ?? 0,
+              first_prompt: stream.fold.firstPrompt,
+            },
+            this.launchCalls(),
+          );
+          if (call !== null) {
+            stream.parent = call;
+            for (const item of stream.fold.items) item.parent = call;
+          }
+        }
+      }
+      const state = stream.ended
+        ? { status: "done" as const }
+        : stateOf(
+            streamIdleSeconds(stream.fold.lastLineMs, stream.fileMtimeMs, now),
+          );
+      const own: WorkItem[] = [];
+      for (const source of stream.fold.items) {
+        // A call the executor was waiting for when its process ended never got its result.
+        const row =
+          stream.ended && source.status === "running"
+            ? ({ ...source, status: "interrupted" } as WorkItem)
+            : this.derive(source, state.staleHours, endedByTask);
+        own.push(row);
+        rows.push(row);
+      }
+      if (state.status === "running") alive++;
+      const call = stream.parent === null ? undefined : byId.get(stream.parent);
+      const stage: Stage = {
+        agent: stream.agentId ?? "",
+        delegation: stream.parent,
+        title: call
+          ? workerTitle(call)
+          : executorTitle(stream.agentId ?? "", stream.fold.firstPrompt),
+        status: state.status,
+        items: own,
+        changes: changedFiles(own),
+        worker: {
+          kind: "executor",
+          since:
+            call?.ts ??
+            stream.fold.items[0]?.ts ??
+            new Date(stream.startedMs ?? 0).toISOString(),
+          ...(stream.foreign ? { session: stream.foreign } : {}),
+        },
+      };
+      for (const row of own) if (row.model !== undefined) stage.model = row.model;
+      if (state.status === "stale") stage.staleHours = state.staleHours ?? 1;
+      if (state.status === "running") stage.waiting = true;
+      stages.push(stage);
+    }
+    const tasks = new Map<string, { status: ItemStatus; staleHours?: number }>();
+    for (const [taskId, call] of main?.background ?? []) {
+      // An executor alive under the same call is what the task is: one card.
+      const covered = [...this.executors.values()].some(
+        (stream) => !stream.ended && stream.parent === call.id,
+      );
+      const state = stateOf(this.taskIdleSeconds(taskId, now));
+      tasks.set(taskId, state);
+      if (covered) continue;
+      if (state.status === "running") alive++;
+      const source = this.liveTask(call, tasks) ?? call;
+      const member: WorkItem = {
+        ...source,
+        agent: taskWorkerId(taskId),
+        parent: call.id,
+      };
+      const output = outputLine(this.outputs.get(taskId)?.tail);
+      const stage: Stage = {
+        agent: member.agent ?? "",
+        delegation: call.id,
+        title: workerTitle(call),
+        status: state.status,
+        items: [member],
+        changes: [],
+        worker: {
+          kind: "task",
+          taskId,
+          ...(call.ts ? { since: call.ts } : {}),
+          ...(output !== "" ? { output } : {}),
+        },
+      };
+      if (state.status === "stale") stage.staleHours = state.staleHours ?? 1;
+      if (state.status === "running") stage.waiting = true;
+      stages.push(stage);
+    }
+    return { stages, rows, tasks, alive };
   }
 
   /**
@@ -623,6 +992,9 @@ export class WorkFeed {
     let lastActionMs: number | null = null;
     this.views.clear();
     for (const [agent, view] of views) this.views.set(agent, view);
+    // The work in the background: its cards, its rows, and what each task
+    // still out makes of the row that launched it.
+    const workers = this.publishWorkers(now, endedByTask);
     // A TUI transcript has no per-message timestamps (every row carries the
     // session's createdAt), so its "at work" clock is the mirror file's own
     // last write, which rsync keeps equal to the source's.
@@ -632,8 +1004,12 @@ export class WorkFeed {
       const stream = streams[i];
       const staleHours =
         idle[i] > IDLE_SECONDS ? idleHours(idle[i] * 1000) : undefined;
-      for (const source of stream.fold.items)
-        items.push(this.derive(source, staleHours, endedByTask));
+      for (const source of stream.fold.items) {
+        const live = this.liveTask(source, workers.tasks);
+        items.push(
+          this.derive(live ?? source, live ? undefined : staleHours, endedByTask),
+        );
+      }
       const last = byWrite ? stream.fileMtimeMs : stream.fold.lastLineMs;
       if (
         last !== null &&
@@ -642,6 +1018,7 @@ export class WorkFeed {
       )
         lastActionMs = last;
     }
+    items.push(...workers.rows);
     // Who is working: the agents with a stream (tied by id) plus the launches
     // the transcript alone proves, both named by the task id, so one agent
     // known by two names counts once.
@@ -668,17 +1045,22 @@ export class WorkFeed {
       model: this.main?.fold.model,
       firstPrompt: this.main?.fold.firstPrompt ?? null,
       items,
-      stages: buildStages(
-        items,
-        (agent) => this.views.get(agent) ?? { status: "running" },
-      ),
+      stages: [
+        // An executor's rows have their card, built with the worker's: to
+        // the sub-agents' grouping go the rows of sub-agents only.
+        ...buildStages(
+          items.filter((item) => !this.executors.has(item.agent ?? "")),
+          (agent) => this.views.get(agent) ?? { status: "running" },
+        ),
+        ...workers.stages,
+      ],
       changes: changedFiles(items),
       lastActivityAt: this.lastActivityAt,
       lastActionMs,
       truncated: this.truncated,
       error: this.error,
-      /** Delegations whose sub-agent is still working. */
-      backgroundAgents: working,
+      /** Sub-agents still working, and work of the session still out in the background. */
+      backgroundAgents: working + workers.alive,
     };
     for (const listener of this.listeners) listener();
   }

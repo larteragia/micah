@@ -1473,10 +1473,15 @@ describe("an agent that ended its turn waiting for a command of its own", () => 
     );
     expect(fold.background.get(TASK)).toBe(fold.items[0]);
     expect(fold.pending).toEqual([]);
-    // The row itself reads as answered, as it always did: a command of the
-    // session left in the background does not stay in the box as a row
-    // (measured: 8 of 100 of its ends are never announced).
+    // The row itself reads as answered in the fold, as it always did: the
+    // feed is what reads a task still out as work in the background (20/12
+    // 07:2x, owner: the box was empty with an executor working), by the task
+    // the row now carries.
     expect(fold.items[0].status).toBe("done");
+    expect(fold.items[0].backgroundTask).toEqual({
+      id: TASK,
+      output: `/tmp/t/${TASK}.output`,
+    });
     expect(backgroundTaskOf({ backgroundTaskId: TASK })).toBe(TASK);
     for (const none of [
       {},
@@ -1487,6 +1492,39 @@ describe("an agent that ended its turn waiting for a command of its own", () => 
       [{ backgroundTaskId: TASK }],
     ])
       expect(backgroundTaskOf(none)).toBeNull();
+  });
+
+  it("a task without an output path, or with one of another kind, is still a task; the raw command is kept apart, for ties only", () => {
+    // The real answer of 20/12 names the output file; an older harness may not.
+    const noPath = feedOf(
+      callAt("v1", 10, { command: "vigia", run_in_background: true }),
+      toolResult(
+        "v1",
+        "Command running in background with ID: bq92ks3c1",
+        {
+          toolUseResult: {
+            backgroundTaskId: TASK,
+            backgroundOutputPath: 42,
+          },
+        },
+        11,
+      ),
+    );
+    expect(noPath.items[0].backgroundTask).toEqual({ id: TASK });
+    expect(noPath.background.has(TASK)).toBe(true);
+    // The raw command: whole and unmasked, never what a title is made of.
+    const long = `claude -p "faça a E01"; curl "https://x.test/v1?api_key=abc123def456" # ${"x".repeat(2000)}`;
+    const launch = feedOf(
+      toolUse("m9", "Bash", { command: long, description: "Disparar o executor" }, 10),
+      toolUse("r1", "Read", { file_path: "/r/a.ts" }, 10),
+      toolUse("w1", "Write", { file_path: "/r/a.ts", content: "corpo" }, 10),
+    );
+    expect(launch.commands.get("main:0")).toBe(long);
+    expect(launch.commands.size).toBe(1);
+    expect(launch.items[0].input).not.toBe(long);
+    expect(launch.items[0].input).toContain("<REDACTED>");
+    // A stream starts with no command and loses none.
+    expect(createFold().commands.size).toBe(0);
   });
 
   it("the turn ended with the command still out: the agent is running and waiting, not done", () => {

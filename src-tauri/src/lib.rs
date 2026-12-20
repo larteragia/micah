@@ -356,6 +356,8 @@ pub fn run() {
             fs::grep::fs_grep_interactive,
             fs::grep::fs_glob,
             fs::claude_session::claude_session_tail,
+            fs::claude_session::claude_executors,
+            fs::claude_session::claude_task_output,
             fs::claude_session::claude_sessions_recent,
             fs::claude_session::claude_session_subagents,
             fs::claude_session::claude_sessions_probe,

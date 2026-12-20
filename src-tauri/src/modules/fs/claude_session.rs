@@ -660,6 +660,91 @@ pub async fn claude_session_subagents(
 }
 
 // ---------------------------------------------------------------------------
+// Work the session left in the background: the AI sessions one of its tools
+// launched, and the output of the commands the harness moved to the
+// background. What "Sendo feito agora" shows of them (20/12).
+// ---------------------------------------------------------------------------
+
+/// Every AI session a tool of some session launched, alive now. Which are
+/// the panel's is the caller's to say: it keeps the ones whose `launcher` is
+/// the session it shows.
+#[tauri::command]
+pub async fn claude_executors() -> Vec<crate::modules::pty::claude_proc::ClaudeExecutor> {
+    tauri::async_runtime::spawn_blocking(crate::modules::pty::claude_proc::executors)
+        .await
+        .unwrap_or_default()
+}
+
+/// Bytes of a background task's output read back per ask: what it is doing
+/// now is in the last lines.
+const TASK_OUTPUT_TAIL: u64 = 4096;
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct TaskOutput {
+    /// The end of the file, starting at a whole line. The caller masks it
+    /// before any of it is shown.
+    pub tail: String,
+    /// Last write of the file, in ms since the epoch.
+    pub mtime_ms: Option<u64>,
+}
+
+/// The end of the output file of a background task. The path arrives over
+/// IPC from a transcript, so it is trusted with nothing: only the harness's
+/// own file, under `<tmp>/claude-*`, named `*.output`, reached without `..`,
+/// and a regular file (a link is refused). `tmp` is injected so the rule is
+/// tested without a `/tmp` of its own.
+pub(crate) fn task_output_tail(path: &str, tmp: &Path) -> Option<TaskOutput> {
+    let file = Path::new(path);
+    if !file.is_absolute() {
+        return None;
+    }
+    for part in file.components() {
+        if !matches!(part, std::path::Component::RootDir | std::path::Component::Normal(_)) {
+            return None;
+        }
+    }
+    let root = format!("{}{}", tmp.to_string_lossy().trim_end_matches('/'), "/claude-");
+    if !path.starts_with(&root) {
+        return None;
+    }
+    if !file.file_name()?.to_str()?.ends_with(".output") {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(file).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let mut handle = File::open(file).ok()?;
+    let len = meta.len();
+    let start = len.saturating_sub(TASK_OUTPUT_TAIL);
+    handle.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = vec![0u8; (len - start) as usize];
+    handle.read_exact(&mut buf).ok()?;
+    let (text, _) = take_utf8(buf);
+    // What was read from the middle of the file opens with half a line.
+    let tail = if start > 0 {
+        text.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_string())
+    } else {
+        text
+    };
+    Some(TaskOutput {
+        tail,
+        mtime_ms: modified_ms(&meta),
+    })
+}
+
+/// The end of the output of a background task of the harness, when the path
+/// is one the harness wrote.
+#[tauri::command]
+pub async fn claude_task_output(path: String) -> Option<TaskOutput> {
+    tauri::async_runtime::spawn_blocking(move || {
+        task_output_tail(&path, &std::env::temp_dir())
+    })
+    .await
+    .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
 // Recent sessions of a repository (auto-connect + manual picker).
 // ---------------------------------------------------------------------------
 
@@ -1629,6 +1714,80 @@ mod tests {
         let (data, consumed) = take_utf8(vec![0xff, 0xfe, b'o', b'k']);
         assert_eq!(consumed, 4);
         assert!(data.ends_with("ok"));
+    }
+
+    // ------------------------------------------------------------------
+    // The output of a background task
+    // ------------------------------------------------------------------
+
+    fn task_file(tmp: &Path, name: &str, body: &str) -> PathBuf {
+        let dir = tmp
+            .join("claude-1000")
+            .join("-home-u-proj")
+            .join(SESSION)
+            .join("tasks");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_output_of_a_background_task_is_read_from_its_end_at_a_whole_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = task_file(
+            tmp.path(),
+            "bikt9guhh.output",
+            "poll 1: E01=nao\npoll 2: E01=nao\n",
+        );
+        let got = task_output_tail(small.to_str().unwrap(), tmp.path()).unwrap();
+        assert_eq!(got.tail, "poll 1: E01=nao\npoll 2: E01=nao\n");
+        assert!(got.mtime_ms.is_some());
+        // Empty: nothing to say, and still the file's.
+        let empty = task_file(tmp.path(), "btkvl1gbd.output", "");
+        let got = task_output_tail(empty.to_str().unwrap(), tmp.path()).unwrap();
+        assert_eq!(got.tail, "");
+        // Past the bound: only the end comes back, from the first whole line.
+        let long: String = (0..2000).map(|i| format!("poll {i}: E01=nao\n")).collect();
+        let big = task_file(tmp.path(), "bofp4qeyp.output", &long);
+        let got = task_output_tail(big.to_str().unwrap(), tmp.path()).unwrap();
+        assert!(got.tail.len() <= TASK_OUTPUT_TAIL as usize);
+        assert!(long.ends_with(&got.tail));
+        assert!(got.tail.starts_with("poll "), "read from a whole line");
+    }
+
+    #[test]
+    fn only_the_harness_output_file_is_read_never_another_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("claude-1000").join("tasks");
+        std::fs::create_dir_all(&dir).unwrap();
+        let outside = tmp.path().join("segredo.output");
+        // Longer than the link's own path: a read that followed the link
+        // would have bytes to answer with.
+        std::fs::write(&outside, "chave=nao-mostrar\n".repeat(400)).unwrap();
+        let inside = dir.join("bikt9guhh.output");
+        std::fs::write(&inside, "ok\n").unwrap();
+        let ask = |p: &Path| task_output_tail(p.to_str().unwrap(), tmp.path());
+        // Outside `claude-*`: not the harness's, whatever it is called.
+        assert_eq!(ask(&outside), None);
+        // A link inside the tree that leads out of it.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, dir.join("bqwevoxq9.output")).unwrap();
+            assert_eq!(ask(&dir.join("bqwevoxq9.output")), None);
+        }
+        // Reaching out with `..`, a relative path, another suffix, a
+        // directory, a missing file.
+        assert_eq!(ask(&dir.join("..").join("tasks").join("bikt9guhh.output")), None);
+        assert_eq!(
+            task_output_tail("claude-1000/tasks/bikt9guhh.output", tmp.path()),
+            None
+        );
+        assert_eq!(ask(&dir.join("bikt9guhh.json")), None);
+        assert_eq!(ask(&dir), None);
+        assert_eq!(ask(&dir.join("nenhum.output")), None);
+        // The harness's own file, under this tmp: read.
+        assert_eq!(ask(&inside).map(|o| o.tail), Some("ok\n".to_string()));
     }
 
     // ------------------------------------------------------------------

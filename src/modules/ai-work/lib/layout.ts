@@ -28,7 +28,12 @@ export function epochOf(ts: string | undefined): number | null {
   return toEpochMs(ts);
 }
 
-const stageTs = (stage: Stage): string | undefined => stage.items[0]?.ts;
+/**
+ * Carimbo of a card: the one of its first row, else (a worker whose first
+ * row is not read yet) when it was launched, so it lands where it belongs.
+ */
+const stageTs = (stage: Stage): string | undefined =>
+  stage.items[0]?.ts ?? stage.worker?.since;
 
 type Placed = { top: TopItem; zone: Zone; epoch: number; order: number };
 

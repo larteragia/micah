@@ -16,6 +16,7 @@ import {
   normalizePath,
   requestTitle,
   resultText,
+  RUN_TOOLS,
   summarizeTool,
   titleText,
 } from "./titles";
@@ -58,6 +59,12 @@ export type WorkItem = {
   /** A delegation whose sub-agent ended its turn and waits for a command it left in the background. */
   waiting?: true;
   toolUseId?: string;
+  /**
+   * The harness moved this call's command to the background: its id, and
+   * where what the command prints is written. The call's result is a
+   * placeholder, not the command's work.
+   */
+  backgroundTask?: { id: string; output?: string };
 };
 
 /** A tool call still waiting for its result, and the message that made it. */
@@ -109,6 +116,11 @@ export type Fold = {
    * task, and the call that launched it.
    */
   background: Map<string, WorkItem>;
+  /**
+   * The raw command of each call that runs a shell, by item id. Never shown:
+   * it is what ties an AI the command launched to the call that launched it.
+   */
+  commands: Map<string, string>;
 };
 
 export const DETAIL_MAX = 600;
@@ -132,6 +144,7 @@ export function createFold(stream = "main"): Fold {
     promptFailed: false,
     signals: [],
     background: new Map(),
+    commands: new Map(),
   };
 }
 
@@ -275,6 +288,8 @@ function pushToolUse(
   fold.items.push(item);
   if (DELEGATE_TOOLS.has(name) && typeof input.prompt === "string")
     item.delegation = input.prompt;
+  if (RUN_TOOLS.has(name) && typeof input.command === "string")
+    fold.commands.set(item.id, input.command);
   if (typeof block.id === "string") {
     item.toolUseId = block.id;
     fold.byToolUseId.set(block.id, item);
@@ -298,7 +313,14 @@ function pushToolResult(
   fold.pending = fold.pending.filter((call) => call.item !== item);
   item.output = detailText(resultText(block.content), DETAIL_MAX);
   const backgroundTask = backgroundTaskOf(toolUseResult);
-  if (backgroundTask !== null) fold.background.set(backgroundTask, item);
+  if (backgroundTask !== null) {
+    fold.background.set(backgroundTask, item);
+    const output = asRecord(toolUseResult)?.backgroundOutputPath;
+    item.backgroundTask = {
+      id: backgroundTask,
+      ...(typeof output === "string" && output !== "" ? { output } : {}),
+    };
+  }
   if (DELEGATE_TOOLS.has(item.tool ?? "")) {
     const result = asRecord(toolUseResult);
     const agentId = result?.agentId;
@@ -692,6 +714,33 @@ export type Stage = {
   /** The agent's rows, in the order they arrived. */
   items: WorkItem[];
   changes: ChangedFile[];
+  /**
+   * Set when the card is not a sub-agent's but a worker's: work the SESSION
+   * left running outside its turn (lib/workers.ts builds these).
+   */
+  worker?: Worker;
+};
+
+/**
+ * A worker: what the session's own work in the background is called on its
+ * card. Owner, 20/12 07:2x: "o Sendo feito agora não aparece mais os agentes
+ * em execução e o que eles estão fazendo e seus nomes aleatórios".
+ */
+export type Worker = {
+  /**
+   * `task`: a command of the session the harness still has in the background.
+   * `executor`: an AI session of its own that a tool of the session launched,
+   * alive now (or alive earlier in this reading, once it is over).
+   */
+  kind: "task" | "executor";
+  /** The harness's id of the background task (`task`). */
+  taskId?: string;
+  /** Carimbo of the call that launched it: the card's clock runs from there. */
+  since?: string;
+  /** The last line the task printed, live (`task`, when it printed one). */
+  output?: string;
+  /** The executor's own session, when the harness says which (`executor`). */
+  session?: string;
 };
 
 /** What the feed derived for a sub-agent: its state and, when `stale`, for how long. */
@@ -702,9 +751,9 @@ export type AgentView = {
   waiting?: true;
 };
 
-/** `agent-ae0f48925f8d67260` reads as `ae0f4892`. */
+/** `agent-ae0f48925f8d67260` and `exec-ae0f4892-…` read as `ae0f4892`. */
 export function shortAgent(agent: string): string {
-  return agent.replace(/^agent-/, "").slice(0, 8);
+  return agent.replace(/^(?:agent|exec)-/, "").slice(0, 8);
 }
 
 /**

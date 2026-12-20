@@ -104,7 +104,11 @@ function filePath(input: Record<string, unknown>): string | undefined {
   return raw === "" ? undefined : normalizePath(raw);
 }
 
-const RUN_TOOLS = new Set([
+/**
+ * The tools that run a shell command of the model's: what can leave a task
+ * in the background, and what can launch an AI to work on its own.
+ */
+export const RUN_TOOLS = new Set([
   "Bash",
   "run_command",
   "shell_session_run",

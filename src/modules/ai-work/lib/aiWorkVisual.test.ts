@@ -994,6 +994,46 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain("data-ai-work-stage-waiting={waiting");
   });
 
+  it("'Sendo feito agora' holds every agent in execution, the ones in the background included: a card with its name, what it was asked and what it is doing", () => {
+    // Owner, 20/12 07:2x, over the installed 0.8.32: "o Sendo feito agora não
+    // aparece mais os agentes em execução e o que eles estão fazendo e seus
+    // nomes aleatórios" (measured: box 0 and "Feito 247" with an executor
+    // really working). The lock on what puts them back.
+    const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
+    const feed = files.find((f) => f.file === "lib/useWorkFeed.ts")?.text ?? "";
+    const workers = files.find((f) => f.file === "lib/workers.ts")?.text ?? "";
+    // The card of a worker (a command still out, an AI a tool launched) is
+    // the sub-agent's own: the name of the roster, the title, the action.
+    expect(area).toContain("const worker = stage.worker;");
+    expect(area).toContain('data-ai-work-stage-kind={worker?.kind ?? "agent"}');
+    expect(area).toContain("data-ai-work-stage-task-id={worker?.taskId}");
+    expect(area).toContain("data-ai-work-stage-session={worker?.session}");
+    expect(area).toContain("`há ${" + "since}`");
+    // A worker running says "em segundo plano", whatever it waits for, and
+    // its clock counts from the call that launched it.
+    expect(area).toContain("worker?.since ??");
+    expect(area).toContain("worker?.kind === \"task\" ? undefined : stageAction(stage)");
+    // The card of every worker goes by the same drawn names as a sub-agent's.
+    expect(area).toContain("agentNamesFor(stages.map((st) => st.agent))");
+    // The sources the measurement found: the task the harness still has out
+    // (the transcript's own record), the AI sessions a tool launched (the
+    // live system), and what the task printed (the harness's output file).
+    expect(feed).toContain('invoke("claude_executors")');
+    expect(feed).toContain('invoke("claude_task_output", { path })');
+    expect(workers).toContain("CLAUDE_CODE_SESSION_ID");
+    // Only what THIS session launched is a card here.
+    expect(feed).toContain("info.launcher.toLowerCase() !== shown");
+    // The row of a command still out is not left reading done at its placeholder.
+    expect(feed).toContain("this.liveTask(source, workers.tasks)");
+    expect(feed).toContain("this.publishWorkers(now, endedByTask)");
+    // The card is in the count of what is in the background.
+    expect(feed).toContain("backgroundAgents: working + workers.alive");
+    // A task ends at the harness's notice; an executor when its process ends.
+    expect(feed).toContain("stream.ended = true");
+    // The tie of an executor to its call is by the executor's own request.
+    expect(workers).toContain("export function callForExecutor(");
+  });
+
   it("the header is about ONE tab: no strip of every tab anywhere in the module", () => {
     // The strip of the other tabs (A2 of the redesign, 19/12 13:29) is what
     // the owner rejected at 21:2x: "o nome da aba respectiva apenas e não de

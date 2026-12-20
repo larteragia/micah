@@ -18,10 +18,12 @@
  * de todas" (19/12).
  *
  * "Sendo feito agora" is 300 px tall, empty or full (owner, 20/12 00:10),
- * and holds what is in execution: the calls still waiting, and the
- * sub-agents that are working or that ended their turn waiting for a command
- * of their own in the background, each under its name and with what it is
- * doing.
+ * and holds what is in execution: the calls still waiting, the sub-agents
+ * that are working or that ended their turn waiting for a command of their
+ * own in the background, and the work the session itself left in the
+ * background (lib/workers.ts: a command the harness still has out, an AI
+ * session a tool launched), each under its name, with what it is doing and
+ * what it was asked (owner, 20/12 07:2x).
  *
  * Surfaces are opaque and every color is a theme token or a role of
  * lib/palette.ts: section cards on a recessed panel, so each zone tells from
@@ -442,20 +444,33 @@ function StageCard({
   palette: Palette;
 }) {
   const running = stage.status === "running";
-  /** The turn is over and a command of its own is still out: it waits. */
+  const worker = stage.worker;
+  /**
+   * The turn is over and a command of its own is still out: it waits. A
+   * worker in execution is marked the same way by the feed: it is in the
+   * background by what it is.
+   */
   const waiting = running && stage.waiting === true;
   const last = stage.items[stage.items.length - 1];
-  // What it is doing now: the call it waits for, else the last thing it did
-  // or said.
-  const action = stageAction(stage);
-  const doing = action === undefined ? "" : displayTitle(action);
+  // What it is doing now: a task, the last line it printed; an agent, the
+  // call it waits for, else the last thing it did or said.
+  const action = worker?.kind === "task" ? undefined : stageAction(stage);
+  const doing =
+    worker?.kind === "task"
+      ? (worker.output ?? "")
+      : action === undefined
+        ? ""
+        : displayTitle(action);
   const added = stage.changes.reduce((sum, file) => sum + file.added, 0);
   const removed = stage.changes.reduce((sum, file) => sum + file.removed, 0);
   // Working, since it started; waiting, since its last line, which is when
-  // the wait began.
+  // the wait began. A worker counts from the call that launched it.
   const since = running
     ? runningFor(
-        now - (epochOf(waiting ? last?.ts : stage.items[0]?.ts) ?? now),
+        now -
+          (epochOf(
+            worker?.since ?? (waiting ? last?.ts : stage.items[0]?.ts),
+          ) ?? now),
       )
     : "";
 
@@ -463,6 +478,9 @@ function StageCard({
     <div
       data-ai-work-stage={stage.agent}
       data-ai-work-stage-name={name ?? ""}
+      data-ai-work-stage-kind={worker?.kind ?? "agent"}
+      data-ai-work-stage-task-id={worker?.taskId}
+      data-ai-work-stage-session={worker?.session}
       data-ai-work-stage-model={stage.model ?? ""}
       data-ai-work-stage-status={stage.status}
       data-ai-work-stage-waiting={waiting ? "1" : undefined}
@@ -482,7 +500,11 @@ function StageCard({
         className="flex w-full cursor-pointer items-start gap-2 px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
       >
         <span className="mt-px">
-          <Badge tone={palette.agent.badge} icon={Robot01Icon} />
+          {/* A task is a command at work; an agent, a sub-agent or an executor, wears the robot. */}
+          <Badge
+            tone={palette.agent.badge}
+            icon={worker?.kind === "task" ? TerminalIcon : Robot01Icon}
+          />
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
@@ -546,11 +568,20 @@ function StageCard({
               palette.meta,
             )}
           >
-            <span>{stage.items.length} ações</span>
+            {worker?.kind === "task" ? null : (
+              <span>{stage.items.length} ações</span>
+            )}
             {since !== "" ? (
               <>
-                <span aria-hidden="true">·</span>
-                {waiting ? (
+                {worker?.kind === "task" ? null : (
+                  <span aria-hidden="true">·</span>
+                )}
+                {worker !== undefined ? (
+                  // "há 12 min": since the call that launched it.
+                  <span data-ai-work-timer={since}>
+                    {since === "agora" ? "agora" : `há ${since}`}
+                  </span>
+                ) : waiting ? (
                   <span data-ai-work-timer={since}>
                     {since === "agora"
                       ? "aguardando"

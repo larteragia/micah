@@ -11,6 +11,8 @@
 //! else whatever it has written since it started, under its own config dir.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Read;
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -67,20 +69,101 @@ fn is_brief(args: &[String]) -> bool {
         })
 }
 
-/// The interactive Claude Code CLI: the `claude` program, or node running
-/// its `cli.js`. PTY output is untrusted, and so is a command line: this
-/// only decides whether to read further, never what reaches a shell.
-pub(crate) fn is_claude_cmdline(args: &[String]) -> bool {
+/// The Claude Code CLI as a program: the `claude` binary, or node running its
+/// `cli.js`, in any mode.
+fn is_cli_program(args: &[String]) -> bool {
     let Some(first) = args.first() else {
         return false;
     };
     let name = program_name(first);
-    let is_cli = name == "claude"
+    name == "claude"
         || (name.starts_with("node")
             && args.iter().skip(1).any(|a| {
                 a.contains("claude-code") && (a.ends_with("cli.js") || a.ends_with("cli.mjs"))
-            }));
-    is_cli && !is_headless(args) && !is_brief(args)
+            }))
+}
+
+/// The interactive Claude Code CLI: the `claude` program, or node running
+/// its `cli.js`. PTY output is untrusted, and so is a command line: this
+/// only decides whether to read further, never what reaches a shell.
+pub(crate) fn is_claude_cmdline(args: &[String]) -> bool {
+    is_cli_program(args) && !is_headless(args) && !is_brief(args)
+}
+
+/// A Claude Code CLI that could be an executor: the headless `-p` run counts
+/// here, since that is how a tool launches one. Subcommands that answer and
+/// exit are still not one.
+pub(crate) fn is_executor_cmdline(args: &[String]) -> bool {
+    is_cli_program(args) && !is_brief(args)
+}
+
+/// An AI session a tool of some session launched to work on its own: the
+/// Claude Code CLI (headless or not) born under a tool of another session.
+/// Found by the harness's own marks, never by a guess over directories and
+/// clocks: every process a tool spawns carries the session it came from in
+/// its environment, and the harness keeps a registry of the session each live
+/// CLI drives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClaudeExecutor {
+    pub pid: u32,
+    /// When the process started, in epoch milliseconds.
+    pub started_ms: u64,
+    /// The session it drives: named on its command line, else read from the
+    /// harness's registry. None when neither says.
+    pub session: Option<String>,
+    /// `CLAUDE_CONFIG_DIR` of the process; None is the default `~/.claude`.
+    pub config_dir: Option<String>,
+    /// cwd from `/proc/<pid>/cwd`; None when the read fails.
+    pub cwd: Option<String>,
+    /// The session whose tool launched it: `CLAUDE_CODE_SESSION_ID` in the
+    /// environment of the process or of an ancestor. Always Some: a CLI
+    /// without it is a pane's own, not an executor.
+    pub launcher: String,
+    /// `-p` / `--print`: one answer and exit.
+    pub headless: bool,
+}
+
+/// The session a tool's environment says it came from: `CLAUDE_CODE_SESSION_ID`,
+/// when it names a session. The harness writes it into every process a tool
+/// spawns (measured 20/12 in the environment of a shell of the Bash tool and
+/// of an executor two levels below it).
+pub(crate) fn launcher_in(env: &[Vec<u8>]) -> Option<String> {
+    env.iter()
+        .find_map(|word| word.strip_prefix(b"CLAUDE_CODE_SESSION_ID="))
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+        .filter(|value| is_uuid(value))
+        .map(|value| value.to_ascii_lowercase())
+}
+
+/// How many ancestors are read looking for the session that launched a
+/// process: a launcher that wipes its own environment is still under the
+/// tool's shell, a few levels up.
+const MAX_ANCESTORS: usize = 24;
+/// Bound of a registry line: it is a few hundred bytes.
+const REGISTRY_SNIFF: u64 = 8192;
+
+/// `sessionId` of a line of the harness's registry, `<config>/sessions/<pid>.json`,
+/// when it names a session.
+pub(crate) fn registry_session(bytes: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    value
+        .get("sessionId")
+        .and_then(|s| s.as_str())
+        .filter(|s| is_uuid(s))
+        .map(|s| s.to_ascii_lowercase())
+}
+
+fn registry_session_of(config_dir: &Path, pid: u32) -> Option<String> {
+    let mut file = std::fs::File::open(config_dir.join("sessions").join(format!("{pid}.json"))).ok()?;
+    let mut buf = Vec::new();
+    (&mut file)
+        .take(REGISTRY_SNIFF + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > REGISTRY_SNIFF {
+        return None;
+    }
+    registry_session(&buf)
 }
 
 /// The session the command line names. `--resume` and `--session-id` take
@@ -196,11 +279,14 @@ fn claude_in_tree(
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
-    use super::{ClaudeProcess, ProcessFacts, ProcRow, claude_in_tree, parse_stat};
+    use super::{
+        ClaudeExecutor, ClaudeProcess, MAX_ANCESTORS, ProcessFacts, ProcRow, claude_in_tree,
+        is_executor_cmdline, is_headless, launcher_in, parse_stat, registry_session_of, session_arg,
+    };
     use crate::modules::pty::aba;
 
     /// Every process of this user: nobody else's command line can be read.
@@ -241,21 +327,82 @@ mod linux {
             .collect()
     }
 
-    fn facts(pid: u32) -> Option<ProcessFacts> {
-        let dir = Path::new("/proc").join(pid.to_string());
-        let args: Vec<String> = words(&dir.join("cmdline"))
+    fn cmdline_of(pid: u32) -> Option<Vec<String>> {
+        let args: Vec<String> = words(&Path::new("/proc").join(pid.to_string()).join("cmdline"))
             .iter()
             .map(|w| String::from_utf8_lossy(w).into_owned())
             .collect();
-        if args.is_empty() {
-            return None;
-        }
-        let config_dir = words(&dir.join("environ"))
+        (!args.is_empty()).then_some(args)
+    }
+
+    fn config_dir_of(pid: u32) -> Option<String> {
+        words(&Path::new("/proc").join(pid.to_string()).join("environ"))
             .iter()
             .find_map(|w| w.strip_prefix(b"CLAUDE_CONFIG_DIR="))
             .filter(|v| !v.is_empty())
-            .map(|v| String::from_utf8_lossy(v).into_owned());
-        Some(ProcessFacts { args, config_dir })
+            .map(|v| String::from_utf8_lossy(v).into_owned())
+    }
+
+    fn facts(pid: u32) -> Option<ProcessFacts> {
+        let args = cmdline_of(pid)?;
+        Some(ProcessFacts {
+            args,
+            config_dir: config_dir_of(pid),
+        })
+    }
+
+    /// The session whose tool the process was born under: the mark in its own
+    /// environment, else in the nearest ancestor that carries it. A launcher
+    /// may wipe its own environment (`env -i`); the tool's shell above it
+    /// never does. The walk ends at a process that is not this user's.
+    fn launcher_of(by_pid: &HashMap<u32, ProcRow>, mut pid: u32) -> Option<String> {
+        for _ in 0..MAX_ANCESTORS {
+            let found = launcher_in(&words(&Path::new("/proc").join(pid.to_string()).join("environ")));
+            if found.is_some() {
+                return found;
+            }
+            let parent = by_pid.get(&pid)?.ppid;
+            if parent == 0 {
+                return None;
+            }
+            pid = parent;
+        }
+        None
+    }
+
+    /// Every AI session a tool launched, alive right now, over one `/proc`
+    /// walk: each Claude Code CLI of this user that carries a launching
+    /// session in its ancestry.
+    pub(crate) fn executors() -> Vec<ClaudeExecutor> {
+        let table = proc_table();
+        let (boot_ms, tick_ms) = clock();
+        let by_pid: HashMap<u32, ProcRow> =
+            table.iter().map(|row| (row.pid, *row)).collect();
+        table
+            .iter()
+            .filter_map(|row| {
+                // The command line is read first: only a CLI is worth an environment.
+                let args = cmdline_of(row.pid)?;
+                if !is_executor_cmdline(&args) {
+                    return None;
+                }
+                let launcher = launcher_of(&by_pid, row.pid)?;
+                let config_dir = config_dir_of(row.pid).or_else(|| {
+                    dirs::home_dir().map(|h| h.join(".claude").to_string_lossy().into_owned())
+                });
+                let session = session_arg(&args)
+                    .or_else(|| config_dir.as_deref().and_then(|dir| registry_session_of(Path::new(dir), row.pid)));
+                Some(ClaudeExecutor {
+                    pid: row.pid,
+                    started_ms: boot_ms + row.start_ticks * tick_ms,
+                    session,
+                    config_dir,
+                    cwd: cwd_of(row.pid),
+                    launcher,
+                    headless: is_headless(&args),
+                })
+            })
+            .collect()
     }
 
     /// Boot time is known to the second; the start time in ticks.
@@ -388,9 +535,17 @@ pub(crate) use linux::proc_args;
 pub(crate) use linux::claude_in_aba;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::live_claudes_jobs;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::executors;
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn live_claudes_jobs(_jobs: &[(u32, Option<String>)]) -> Vec<LiveClaude> {
+    Vec::new()
+}
+
+/// No `/proc` to read: nowhere but Linux are executors known.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn executors() -> Vec<ClaudeExecutor> {
     Vec::new()
 }
 
@@ -529,6 +684,166 @@ mod tests {
         // A job with no CLI in it (pid 14: a leaf of its own).
         assert_eq!(claude_in_tree(&table, 14, 0, 10, facts), None);
         assert_eq!(claude_in_tree(&table, 99, 0, 10, facts), None);
+    }
+
+    // ---- executors: AI sessions a tool launched --------------------------
+
+    #[test]
+    fn an_executor_is_the_cli_in_any_mode_but_never_a_brief_subcommand() {
+        // The headless run a tool launches, and an interactive one: both count.
+        assert!(is_executor_cmdline(&args(&["claude", "-p", "faça a E01"])));
+        assert!(is_executor_cmdline(&args(&[
+            "/home/u/.local/bin/claude",
+            "-p",
+            "--model",
+            "claude-opus-5-5",
+            "--dangerously-skip-permissions",
+            "Leia o brief e execute"
+        ])));
+        assert!(is_executor_cmdline(&args(&["claude", "--resume", SESSION])));
+        assert!(is_executor_cmdline(&args(&[
+            "node",
+            "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+            "-p",
+            "x"
+        ])));
+        // A wrapper script is not the CLI yet, and a subcommand that answers and exits is no session.
+        assert!(!is_executor_cmdline(&args(&["/bin/bash", "-c", "claude -p x"])));
+        assert!(!is_executor_cmdline(&args(&["bash", "/home/u/.claude-micah-wrapper.sh", "-p", "x"])));
+        assert!(!is_executor_cmdline(&args(&["claude", "--version"])));
+        assert!(!is_executor_cmdline(&args(&["claude", "mcp", "list"])));
+        assert!(!is_executor_cmdline(&args(&[])));
+    }
+
+    #[test]
+    fn the_launching_session_is_the_uuid_the_environment_names() {
+        let session = Some(SESSION.to_string());
+        let env = |words: &[&str]| words.iter().map(|w| w.as_bytes().to_vec()).collect::<Vec<_>>();
+        assert_eq!(
+            launcher_in(&env(&["HOME=/home/u", "CLAUDE_CODE_SESSION_ID=3F8A1C2E-9B4D-4F6A-8E2C-1A5D7B9C0E42", "CLAUDE_CODE_CHILD_SESSION=1"])),
+            session,
+            "lower cased like every session id the app handles"
+        );
+        // Not a session, absent, another variable of the harness: nothing.
+        assert_eq!(launcher_in(&env(&["CLAUDE_CODE_SESSION_ID="])), None);
+        assert_eq!(launcher_in(&env(&["CLAUDE_CODE_SESSION_ID=main"])), None);
+        assert_eq!(launcher_in(&env(&["CLAUDE_CODE_CHILD_SESSION=1"])), None);
+        assert_eq!(launcher_in(&env(&["PATH=/usr/bin"])), None);
+        assert_eq!(launcher_in(&[]), None);
+    }
+
+    #[test]
+    fn the_registry_line_gives_the_session_when_it_names_one() {
+        let line = format!(
+            r#"{{"pid":3481453,"sessionId":"{}","cwd":"/home/u/proj","startedAt":1797761966781,"kind":"interactive","status":"busy","name":"x"}}"#,
+            SESSION
+        );
+        assert_eq!(registry_session(line.as_bytes()), Some(SESSION.to_string()));
+        // Upper case, no session, not an object, not JSON, past the bound.
+        let upper = line.replace(SESSION, &SESSION.to_uppercase());
+        assert_eq!(registry_session(upper.as_bytes()), Some(SESSION.to_string()));
+        assert_eq!(registry_session(br#"{"pid":1,"cwd":"/x"}"#), None);
+        assert_eq!(registry_session(br#"{"sessionId":"not-a-session"}"#), None);
+        assert_eq!(registry_session(br#"["3f8a1c2e-9b4d-4f6a-8e2c-1a5d7b9c0e42"]"#), None);
+        assert_eq!(registry_session(b"{not json"), None);
+        assert_eq!(registry_session(b""), None);
+    }
+
+    /// A registry line is read only under its own bound, and by pid.
+    #[test]
+    fn the_registry_file_is_read_by_pid_under_the_config_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".claude");
+        std::fs::create_dir_all(config.join("sessions")).unwrap();
+        assert_eq!(registry_session_of(&config, 7), None);
+        std::fs::write(
+            config.join("sessions").join("7.json"),
+            format!(r#"{{"pid":7,"sessionId":"{SESSION}"}}"#),
+        )
+        .unwrap();
+        assert_eq!(registry_session_of(&config, 7), Some(SESSION.to_string()));
+        // Another pid has no line of its own.
+        assert_eq!(registry_session_of(&config, 8), None);
+        // Past the bound: the line is not the registry's.
+        let big = format!(
+            r#"{{"pid":9,"sessionId":"{SESSION}","pad":"{}"}}"#,
+            "x".repeat(REGISTRY_SNIFF as usize)
+        );
+        std::fs::write(config.join("sessions").join("9.json"), big).unwrap();
+        assert_eq!(registry_session_of(&config, 9), None);
+    }
+
+    /// Two executors ALIVE in the real /proc, as the two measured launches
+    /// shape them: one carrying the launching session in its own environment
+    /// (detached: adopted by the user manager), one with its environment
+    /// wiped, under a shell that carries it. Each is found with its launcher,
+    /// and the one the registry knows of gets its session.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn two_live_executors_are_found_by_the_session_that_launched_them() {
+        use std::os::unix::process::CommandExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".claude-wiped");
+        let fake = tmp.path().join("claude");
+        let detached_session = "11111111-2222-3333-4444-555555555555";
+        let launcher_a = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let launcher_b = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+        // argv[0] is what the detection reads; /bin/sh keeps it and stays
+        // alive on a child sleep. No single quote in it: the wiped one gets it
+        // quoted inside another shell's command line.
+        let hold = "sleep 30 & p=$!; trap \"kill $p\" TERM INT; wait $p";
+        let mut detached = std::process::Command::new("/bin/sh");
+        detached
+            .arg0(&fake)
+            .args(["-c", hold, "-p", "faça a E01"])
+            .env("CLAUDE_CODE_SESSION_ID", launcher_a)
+            .env("CLAUDE_CONFIG_DIR", tmp.path().join(".claude-detached"));
+        let mut detached = detached.spawn().unwrap();
+        // The wiped one: `env -i` leaves its environment with no mark; the
+        // shell above it keeps its own. argv[0] is the fake CLI again.
+        let wiped = format!(
+            "env -i CLAUDE_CONFIG_DIR={} /bin/bash -c 'exec -a \"$1\" /bin/bash -p -c \"$2\" & wait' _ {} '{}' & wait",
+            config.display(),
+            fake.display(),
+            hold
+        );
+        let mut shell = std::process::Command::new("/bin/bash");
+        shell
+            .args(["-c", &wiped])
+            .env("CLAUDE_CODE_SESSION_ID", launcher_b);
+        let mut shell = shell.spawn().unwrap();
+        let registry = tmp.path().join(".claude-detached").join("sessions");
+        std::fs::create_dir_all(&registry).unwrap();
+        std::fs::write(
+            registry.join(format!("{}.json", detached.id())),
+            format!(r#"{{"pid":{},"sessionId":"{detached_session}"}}"#, detached.id()),
+        )
+        .unwrap();
+        // The scan is retried within a deadline, never spun forever. Executors
+        // of other sessions on this machine are not this test's.
+        let ours = |e: &ClaudeExecutor| e.launcher == launcher_a || e.launcher == launcher_b;
+        let mut found: Vec<ClaudeExecutor> = Vec::new();
+        for _ in 0..40 {
+            found = executors().into_iter().filter(ours).collect();
+            if found.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let of = |launcher: &str| found.iter().find(|e| e.launcher == launcher).cloned();
+        let a = of(launcher_a).expect("the detached executor is found by its own environment");
+        assert_eq!(a.pid, detached.id());
+        assert!(a.headless);
+        assert_eq!(a.session.as_deref(), Some(detached_session));
+        assert!(a.started_ms > 0);
+        let b = of(launcher_b).expect("the wiped executor is found by its shell's environment");
+        assert!(b.headless);
+        // The registry has no line for it under its config dir: the session is unknown, not guessed.
+        assert_eq!(b.session, None);
+        for child in [&mut detached, &mut shell] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     #[test]
