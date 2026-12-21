@@ -9,7 +9,10 @@ import { requestProgress } from "./lib/progress";
  * The bar under the last request, rendered for real (server render, no DOM):
  * what comes out is what is drawn and what is read. The numbers are
  * lib/progress.ts's (progress.test.ts); this locks that they reach the bar,
- * at 0%, at 50% and at 100%, the way the card asks.
+ * at 0%, at 50% and at 100%, the way the card asks — and that the percent
+ * the owner asked for on 21/12 ("Acima da barra ... o indicador de % ...
+ * junto com a barra que pode ter 1 px de altura") is written above the bar,
+ * as visible text, and stays out of the way when there is no request.
  */
 
 const palette = paletteFor(null, "dark");
@@ -32,6 +35,8 @@ const html = (req: LastRequest | null, at = T0) =>
   );
 const fillOf = (out: string) => /data-ai-work-progress-fill="true" style="([^"]*)"/.exec(out)?.[1] ?? "";
 const valueNow = (out: string) => /aria-valuenow="(\d+)"/.exec(out)?.[1];
+/** What a person reads between the tags, with the markup gone. */
+const visible = (out: string) => out.replace(/<[^>]+>/g, "").trim();
 
 /** The first moment (in ms) the estimate reads `percent`. */
 const momentOf = (percent: number) => {
@@ -45,7 +50,7 @@ describe("the bar of the last request", () => {
     ["0%", 0],
     ["50%", 50],
     ["100%", 100],
-  ])("reads %s on the bar, in the accessibility value and in the width", (_, percent) => {
+  ])("reads %s on the bar, in the accessibility value, in the width and as the visible number", (_, percent) => {
     const startedMs = percent === 100 ? T0 - 20_000 : T0 - momentOf(percent);
     const out = html(
       percent === 100
@@ -55,6 +60,8 @@ describe("the bar of the last request", () => {
     expect(valueNow(out)).toBe(String(percent));
     expect(out).toContain(`data-ai-work-progress-percent={${percent}}`.replace("{", '"').replace("}", '"'));
     expect(fillOf(out)).toBe(`width:${percent}%`);
+    // The percent above the bar is written as text, the bar's own number.
+    expect(visible(out)).toBe(`${percent}%`);
   });
 
   it("is a progress bar with a name, from 0 to 100, with or without a request", () => {
@@ -67,13 +74,40 @@ describe("the bar of the last request", () => {
     }
   });
 
-  it("with no request at all the value is indeterminate: no aria-valuenow, nothing drawn", () => {
+  it("with no request at all the value is indeterminate: no aria-valuenow, nothing drawn, no number written", () => {
     const out = html(null);
     expect(out).not.toContain("aria-valuenow");
     expect(out).toContain('data-ai-work-progress="none"');
     expect(out).toContain('data-ai-work-progress-percent="0"');
     expect(fillOf(out)).toBe("width:0%");
     expect(out).not.toContain("aria-valuetext");
+    // No request, no number: the layer stays empty, as it was before 21/12.
+    expect(visible(out)).toBe("");
+    expect(out).not.toContain("data-ai-work-progress-text");
+  });
+
+  it("the number sits above the bar, in the meta tone of the surface, and the bar is 1 px", () => {
+    // Owner, 21/12: "Acima da barra de progresso em laranja quero o
+    // indicador de % de todo o progresso junto com a barra que pode ter
+    // 1 px de altura".
+    const out = html(request({ startedMs: T0 - momentOf(50) }));
+    const number = out.indexOf(">50%<");
+    expect(number).toBeGreaterThan(-1);
+    // Above the fill: the number's line comes first in the column.
+    expect(number).toBeLessThan(out.indexOf("data-ai-work-progress-fill"));
+    const tag =
+      /data-ai-work-progress-text="true"[^>]*class="([^"]*)"/.exec(out)?.[1]?.split(/\s+/) ??
+      [];
+    expect(tag).toEqual(
+      expect.arrayContaining(["text-[11px]", "leading-none", "tabular-nums"]),
+    );
+    expect(tag.join(" ")).toContain(palette.metaSurface);
+    // The bar itself: 1 px, the width still the percent's.
+    const fill =
+      /data-ai-work-progress-fill="true"[^>]*class="([^"]*)"/.exec(out)?.[1]?.split(/\s+/) ??
+      [];
+    expect(fill).toContain("h-px");
+    expect(fillOf(out)).toBe("width:50%");
   });
 
   it("says in words how the request stands, for whoever hears the bar", () => {

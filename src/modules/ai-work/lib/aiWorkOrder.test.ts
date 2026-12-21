@@ -65,7 +65,7 @@ const readsNewestOnTop = (tops: TopItem[]) => {
 };
 
 describe("the order of the panel: newest on top, in every list", () => {
-  it('both zones, "Sendo feito agora" as much as "Feito"', () => {
+  it('both zones, "Em segundo plano" as much as "Feito"', () => {
     next = 0;
     const zones = splitZones([
       row({ ts: T(1), status: "done" }),

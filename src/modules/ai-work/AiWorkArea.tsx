@@ -1424,7 +1424,7 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
       ) : null}
 
       <Section
-        title="Sendo feito agora"
+        title="Em segundo plano"
         name="agora"
         count={zones.now.length}
         live={zones.now.length > 0}

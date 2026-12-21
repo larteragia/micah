@@ -1030,7 +1030,7 @@ describe("the module outside palette.ts", () => {
     );
   });
 
-  it("the header is five layers in the owner's order, in a block of 200 px; 'Sendo feito agora' is a box of 300 px that never folds", () => {
+  it("the header is five layers in the owner's order, in a block of 200 px; 'Em segundo plano' is a box of 300 px that never folds", () => {
     // Owner, 20/12 00:06: "Entao na ordem: AI at Work, Nome da aba exato, A
     // última requisição se aberto ou fechado, Nome do modelo. Tudo em 200px de
     // altura"; 00:10: "tamanho fixo de 300px também mesmo que fique vazio a
@@ -1080,9 +1080,9 @@ describe("the module outside palette.ts", () => {
     expect(header).toContain('{scope.tabTitle ?? "aba"}');
     expect(facts).toContain("Última requisição:");
     expect(facts).toContain("{model}");
-    // "Sendo feito agora": one fixed height, no fold of its own, a body that
+    // "Em segundo plano": one fixed height, no fold of its own, a body that
     // scrolls inside (Section's).
-    const boxAt = area.indexOf('title="Sendo feito agora"');
+    const boxAt = area.indexOf('title="Em segundo plano"');
     expect(boxAt).toBeGreaterThan(-1);
     const start = area.lastIndexOf("<Section", boxAt);
     const box = area.slice(start, area.indexOf("</Section>", boxAt));
@@ -1100,7 +1100,7 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain("data-ai-work-stage-waiting={waiting");
   });
 
-  it("'Sendo feito agora' holds every agent in execution, the ones in the background included: a card with its name, what it was asked and what it is doing", () => {
+  it("'Em segundo plano' holds every agent in execution, the ones in the background included: a card with its name, what it was asked and what it is doing", () => {
     // Owner, 20/12 07:2x, over the installed 0.8.32: "o Sendo feito agora não
     // aparece mais os agentes em execução e o que eles estão fazendo e seus
     // nomes aleatórios" (measured: box 0 and "Feito 247" with an executor

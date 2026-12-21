@@ -3,10 +3,13 @@
  * 00:06 and 11:2x: "AI at Work, nome da aba exato, a última requisição se
  * aberto ou fechado"; "Abaixo disso uma barra laranja de 2px de altura ... com
  * a estimativa de 0 a 100% o tempo para finalizar a última task"; "Nome do
- * modelo; tudo em 200px de altura"): the last request of the person, with how
- * it stands; the bar of the time estimate, right under the field; and then
- * the model. The two layers above (the title and the tab's name) are
- * AiWorkArea's; the five fill the header's fixed height together.
+ * modelo; tudo em 200px de altura"; 21/12: "Acima da barra de progresso em
+ * laranja quero o indicador de % de todo o progresso junto com a barra que
+ * pode ter 1 px de altura"): the last request of the person, with how it
+ * stands; the percent of the time estimate above its 1 px bar, right under
+ * the field; and then the model. The two layers above (the title and the
+ * tab's name) are AiWorkArea's; the five fill the header's fixed height
+ * together.
  *
  * What the layers say is decided outside React (lib/header.ts); this only
  * puts it on screen. Both layers always exist, empty or not, so nothing moves
@@ -100,11 +103,11 @@ export function HeaderFacts({
           </>
         ) : null}
       </div>
-      {/* 2 px tall, the whole width: the orange bar the owner asked for, one
-          per request, so the next one starts from 0. */}
+      {/* The percent above the 1 px bar, one unit (owner, 21/12), the whole
+          width, one per request, so the next one starts from 0. */}
       <div
         data-ai-work-layer="progress"
-        className="h-0.5 w-full shrink-0 overflow-hidden"
+        className="h-3.5 w-full shrink-0 overflow-hidden"
       >
         <RequestProgress
           key={lastRequest?.id ?? "none"}

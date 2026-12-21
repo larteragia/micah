@@ -174,7 +174,7 @@ const layerOf = (html: string, layer: string) => {
 /** The order the layers come in the markup, which is the order top to bottom. */
 const layersOf = (html: string) =>
   [...html.matchAll(/data-ai-work-layer="([a-z]+)"/g)].map((m) => m[1]);
-/** The box "Sendo feito agora", from its opening tag to the box that follows it. */
+/** The box "Em segundo plano", from its opening tag to the box that follows it. */
 const agoraOf = (html: string) => {
   const at = html.indexOf('data-ai-work-section="agora"');
   if (at === -1) return "";
@@ -694,12 +694,12 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
  * barra de rolagem". A class string is all a server render can show; the
  * measured height, empty and full, is the proof's (Playwright).
  */
-describe('"Sendo feito agora": 300 px, empty or full, scrolling inside, never collapsing', () => {
+describe('"Em segundo plano": 300 px, empty or full, scrolling inside, never collapsing', () => {
   const expectsTheBox = (html: string) => {
     const box = agoraOf(html);
     expect(box).not.toBe("");
     expect(box).toContain('data-ai-work-section="agora"');
-    expect(box).toContain("Sendo feito agora");
+    expect(box).toContain("Em segundo plano");
     const classes = classesOf(box);
     // Fixed: one height, never a maximum that follows the content, and never
     // squeezed by the rest of the panel.
@@ -715,8 +715,8 @@ describe('"Sendo feito agora": 300 px, empty or full, scrolling inside, never co
     );
     // This box does not fold: the owner fixed its size.
     expect(box).not.toContain("data-ai-work-collapsed");
-    expect(box).not.toContain("Recolher Sendo feito agora");
-    expect(box).not.toContain("Abrir Sendo feito agora");
+    expect(box).not.toContain("Recolher Em segundo plano");
+    expect(box).not.toContain("Abrir Em segundo plano");
     return box;
   };
 
@@ -971,7 +971,7 @@ const WOKEN = line({
   },
 });
 
-describe("the agents in execution are in 'Sendo feito agora', each under its name and with what it is doing", () => {
+describe("the agents in execution are in 'Em segundo plano', each under its name and with what it is doing", () => {
   it("one working and one waiting are in the box; the one that ended with nothing out is not", async () => {
     const { files, listed } = threeAgents();
     const snapshot = await readSession(files, listed, 0);
@@ -1174,7 +1174,7 @@ function backgroundWork() {
   return { files, live, background, ago };
 }
 
-describe("every agent in execution is in 'Sendo feito agora', the ones in the background included", () => {
+describe("every agent in execution is in 'Em segundo plano', the ones in the background included", () => {
   it("an executor and a command still out are each a card: name of the roster, what it was asked, what it is doing", async () => {
     const { files, live } = backgroundWork();
     const snapshot = await readSession(files, [], 0, live);
