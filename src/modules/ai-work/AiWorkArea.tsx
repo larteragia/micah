@@ -11,11 +11,14 @@
  * read when the panel is closed.
  *
  * The header is about that one tab and no other, in a block 200 px tall with
- * four layers, top to bottom (owner, 20/12 00:06): the title, the tab's
- * name, the person's last request with how it stands, and the model
- * (lib/header.ts decides what, HeaderFacts shows the last two). No list of
- * the other tabs: the owner asked for "o nome da aba respectiva apenas e não
- * de todas" (19/12).
+ * five layers, top to bottom (owner, 20/12 00:06 and 11:2x): the title, alone
+ * on its line in a weak gray ("AI at Work de cinza fraquinho regular, e nada
+ * escrito do lado disso como está ali"); the tab's name, in orange; the
+ * person's last request with how it stands; the orange bar, 2 px tall, of the
+ * estimate of that request's time (lib/progress.ts, RequestProgress draws
+ * it); and the model, with the call for attention at its right end
+ * (lib/header.ts decides what, HeaderFacts shows the last three). No list of the other tabs: the owner asked for "o nome da
+ * aba respectiva apenas e não de todas" (19/12).
  *
  * "Sendo feito agora" is 300 px tall, empty or full (owner, 20/12 00:10),
  * and holds what is in execution: the calls still waiting, the sub-agents
@@ -32,7 +35,6 @@
 
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { setAiWorkSessionTitle } from "@/modules/settings/store";
 import { ptyIdForLeaf, useAgentActivityStore } from "@/modules/terminal";
 import { useTheme } from "@/modules/theme";
 import {
@@ -52,7 +54,6 @@ import {
   HourglassIcon,
   Link01Icon,
   Loading03Icon,
-  Message02Icon,
   Notebook01Icon,
   PencilEdit01Icon,
   Robot01Icon,
@@ -108,7 +109,6 @@ import {
   useSessionScope,
 } from "./lib/useSessionScope";
 import { useWorkFeed } from "./lib/useWorkFeed";
-import { SessionDescription } from "./SessionDescription";
 import { HeaderFacts } from "./HeaderFacts";
 
 /**
@@ -891,7 +891,6 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   // The mirror of the Cavalo's TUI is refreshed while the panel is open, and
   // only if the user turned it on; off by default, nothing runs otherwise.
   const mirror = usePreferencesStore((s) => s.aiWorkTuiMirror);
-  const sessionTitles = usePreferencesStore((s) => s.aiWorkSessionTitles);
 
   // Precisa de você: the same source the tab icon reads (agent-signal), so
   // the header says one truth about the tab's agents.
@@ -962,10 +961,13 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
     [items],
   );
   // What the header says of the session: its model and its last request,
-  // read off the same rows as the "Requisições" box (lib/header.ts).
+  // read off the same rows as the "Requisições" box (lib/header.ts). Decided
+  // here, once per change of the rows: nothing in the header sweeps them again
+  // (the bar of the estimate reads the clock on its own, O(1) per tick).
   const facts = useMemo(
-    () => headerFacts({ model: feed.model, items }),
-    [feed.model, items],
+    () =>
+      headerFacts({ model: feed.model, items, sessionId: feed.sessionId }),
+    [feed.model, feed.sessionId, items],
   );
   const done = useMemo(
     () =>
@@ -1174,10 +1176,6 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
     }
   }, [scope.cwd]);
 
-  const saveTitle = useCallback((session: string, title: string | null) => {
-    void setAiWorkSessionTitle(session, title);
-  }, []);
-
   const bindCandidate = useCallback(
     (session: string) => {
       suppressAviso.current = true;
@@ -1191,7 +1189,6 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   );
 
   const hidden = done.hidden;
-  const lastAction = formatClock(feed.lastActionMs, clock) || "--:--:--";
   // Only the empty state centers in the body; with rows, the body is a plain
   // block, or a flex line would squeeze an agent card below its rows.
   const emptyList =
@@ -1284,44 +1281,16 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
       >
         <div
           data-ai-work-layer="title"
-          className="flex h-8 shrink-0 items-center gap-2 overflow-hidden"
+          className="flex h-8 shrink-0 items-center overflow-hidden"
         >
-          <h1 className="shrink-0 text-[13px] font-semibold text-foreground">
+          <h1
+            className={cn(
+              "shrink-0 text-[13px] font-normal",
+              palette.titleSoft,
+            )}
+          >
             AI at Work
           </h1>
-          <SessionDescription
-            session={feed.sessionId}
-            firstPrompt={feed.firstPrompt}
-            namedTitle={
-              feed.sessionId === null
-                ? null
-                : (sessionTitles[feed.sessionId] ?? null)
-            }
-            palette={palette}
-            onSave={saveTitle}
-          />
-          {attention ? (
-            <span
-              data-ai-work-attention="1"
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-px text-[11px] font-medium whitespace-nowrap",
-                palette.attention.pill,
-              )}
-              title="O agente desta aba pediu sua atenção"
-            >
-              <HugeiconsIcon icon={Message02Icon} size={12} />
-              Precisa de você
-            </span>
-          ) : null}
-          <span
-            className={cn(
-              "ml-auto flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums",
-              palette.metaSurface,
-            )}
-            title={`Último trabalho desta sessão · horários de ${SAO_PAULO_TZ}`}
-          >
-            <span data-ai-work-last-action>{lastAction}</span>
-          </span>
         </div>
         <div
           data-ai-work-layer="tab"
@@ -1329,7 +1298,10 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
         >
           <span
             data-ai-work-tab-name={scope.tabTitle ?? ""}
-            className="truncate text-[13px] font-medium text-foreground"
+            className={cn(
+              "truncate text-[13px] font-medium",
+              palette.accent.text,
+            )}
             title={scope.cwd ?? ""}
           >
             {scope.tabTitle ?? "aba"}
@@ -1347,6 +1319,7 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
         <HeaderFacts
           model={facts.model}
           lastRequest={facts.lastRequest}
+          attention={attention}
           palette={palette}
         />
       </header>

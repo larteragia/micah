@@ -11,6 +11,7 @@
  * deliberately no list of tabs in here: a chip for every other tab of the
  * space was what the owner rejected in that same word.
  */
+import { isCavaloSessionId } from "./cavaloTranscript";
 import type { ItemStatus, WorkItem } from "./fold";
 import { displayTitle, epochOf } from "./layout";
 import { truncate } from "./titles";
@@ -30,11 +31,22 @@ const STALE_STATE = "sem atividade";
 const REQUEST_MAX = 90;
 
 export type LastRequest = {
+  /** `<stream>:<n>` of the request's row: what tells one request from the next. */
+  id: string;
   /** The ask without its "Pedido:" verb, cut to fit a line. */
   title: string;
   /** How it stands. */
   state: string;
   status: ItemStatus;
+  /** Epoch milliseconds of the request's carimbo; null when the row has none that can be read. */
+  startedMs: number | null;
+  /**
+   * False when the session's carimbos cannot time a request. The mirror of
+   * the Cavalo's TUI gives every line the session's own creation time
+   * (lib/cavaloTranscript.ts): there the bar of the estimate counts from the
+   * moment the panel first saw the request instead.
+   */
+  timed: boolean;
 };
 
 export type HeaderFacts = {
@@ -90,10 +102,14 @@ export function lastRequestOf(
   return last;
 }
 
-/** `items` are what the feed read, in any order. */
+/**
+ * `items` are what the feed read, in any order. `sessionId` is the session
+ * the panel reads: its shape says whether its carimbos can time a request.
+ */
 export function headerFacts(args: {
   model?: string;
   items: readonly WorkItem[];
+  sessionId?: string | null;
 }): HeaderFacts {
   const ask = lastRequestOf(args.items);
   return {
@@ -102,9 +118,12 @@ export function headerFacts(args: {
       ask === undefined
         ? null
         : {
+            id: ask.id,
             title: truncate(displayTitle(ask), REQUEST_MAX),
             state: requestState(ask.status),
             status: ask.status,
+            startedMs: epochOf(ask.ts),
+            timed: !isCavaloSessionId(args.sessionId ?? ""),
           },
   };
 }

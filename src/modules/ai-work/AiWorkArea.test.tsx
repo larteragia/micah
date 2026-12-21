@@ -8,6 +8,7 @@ import { AiWorkArea } from "./AiWorkArea";
 import { AGENT_NAMES, agentNamesFor } from "./lib/agentNames";
 import { createFold, type WorkItem, pushLine } from "./lib/fold";
 import { scopeTabName } from "./lib/sessionPick";
+import { paletteFor } from "./lib/palette";
 import type { TabScope } from "./lib/useSessionScope";
 import {
   type FeedSnapshot,
@@ -26,7 +27,10 @@ import type { ExecutorInfo, TaskOutput } from "./lib/workers";
  * The target of the header (owner, 20/12 00:06, over the installed 0.8.31;
  * it revokes the order of 19/12 21:2x): "Entao na ordem: AI at Work, Nome da
  * aba exato, A última requisição se aberto ou fechado, Nome do modelo. Tudo em
- * 200px de altura". The target of the box below it (00:10): "sendo feito agora
+ * 200px de altura". And over it, at 11:2x of the same day: "Vamos colocar o
+ * nome AI at Work de cinza fraquinho regular, e nada escrito do lado disso
+ * como está ali. O nome da aba em laranja. mantém a última requisição como
+ * está." The target of the box below it (00:10): "sendo feito agora
  * precisa de um tamanho fixo de 300px também mesmo que fique vazio a maior
  * parte do tempo, tem que ter tamanho fixo com barra de rolagem". And what
  * the box must not lose again (00:07): "o Sendo feito agora, nao aparece mais
@@ -68,10 +72,7 @@ vi.mock("@/modules/theme", () => ({
 }));
 vi.mock("@/modules/settings/preferences", () => ({
   usePreferencesStore: (select: (s: Record<string, unknown>) => unknown) =>
-    select({ aiWorkTuiMirror: false, aiWorkSessionTitles: {} }),
-}));
-vi.mock("@/modules/settings/store", () => ({
-  setAiWorkSessionTitle: () => Promise.resolve(),
+    select({ aiWorkTuiMirror: false }),
 }));
 vi.mock("@/modules/terminal", () => ({
   ptyIdForLeaf: () => state.pty,
@@ -181,6 +182,11 @@ const agoraOf = (html: string) => {
   const end = html.indexOf("<section", at);
   return html.slice(start, end === -1 ? undefined : end);
 };
+/** The classes of the element whose opening tag carries `marker`. */
+const classesAfter = (markup: string, marker: string) =>
+  /class="([^"]*)"/
+    .exec(markup.slice(markup.indexOf(marker)))?.[1]
+    ?.split(/\s+/) ?? [];
 /** The classes of an element's opening tag. */
 const classesOf = (tag: string) =>
   /class="([^"]*)"/.exec(tag.slice(0, tag.indexOf(">")))?.[1]?.split(/\s+/) ??
@@ -228,8 +234,10 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
     expect(html).not.toContain("Projeto Gama");
     expect(html).not.toContain("data-ai-work-strip");
     expect(html).not.toContain("data-ai-work-candidate");
-    // The header's only button is the session description (it renames).
-    expect(header.match(/<button/g)).toHaveLength(1);
+    // No button in the header: the session description, which renamed, left
+    // with the order of 20/12 11:2x (nothing written beside the title).
+    expect(header).not.toContain("<button");
+    expect(header).not.toContain("data-ai-work-desc");
   });
 
   it("item 2: the model of the bound session, read off the header", () => {
@@ -263,11 +271,13 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
     expect(text(header)).toContain(
       "Última requisição: em andamento retrabalha o cabeçalho do painel",
     );
-    // The first request stays where it was, as the session's description.
-    expect(text(header)).toContain("conserta a aba");
+    // The first request is no longer said in the header: the description of
+    // the session was what stood beside the title, and the owner asked for
+    // nothing there (20/12 11:2x).
+    expect(text(header)).not.toContain("conserta a aba");
   });
 
-  it("the four layers on one header, in the owner's order: title, tab, request, model", () => {
+  it("the five layers on one header, in the owner's order: title, tab, request, bar, model", () => {
     const html = render(
       sessionOf(
         pedido("continue", 1),
@@ -277,7 +287,13 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
     );
     const header = headerOf(html);
     // Read as a person reads, top to bottom.
-    expect(layersOf(header)).toEqual(["title", "tab", "request", "model"]);
+    expect(layersOf(header)).toEqual([
+      "title",
+      "tab",
+      "request",
+      "progress",
+      "model",
+    ]);
     const words = text(header);
     const title = words.indexOf("AI at Work");
     const tab = words.indexOf(TAB);
@@ -317,13 +333,14 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
     expect(text(header)).toContain("Última requisição: falhou faz B");
   });
 
-  it("without a session bound to the tab, the header keeps the tab's name and says so", () => {
+  it("without a session bound to the tab, the header keeps the tab's name and says nothing else", () => {
     state.pick = { session: null, why: "none" };
     try {
       const header = headerOf(render(NO_SESSION));
       expect(header).toContain(`data-ai-work-tab-name="${TAB}"`);
-      expect(text(header)).toContain("sem sessão");
+      expect(text(header)).toBe(`AI at Work ${TAB}`);
       expect(header).not.toContain("data-ai-work-facts");
+      expect(header).not.toContain("sem sessão");
     } finally {
       state.pick = { session: SESSION, why: "amarrada" };
     }
@@ -470,19 +487,42 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
       expect(classes).toContain("flex-col");
       expect(classes).toContain("shrink-0");
       expect(classes.join(" ")).not.toMatch(/max-h-|min-h-|flex-col-reverse/);
-      expect(layersOf(header)).toEqual(["title", "tab", "request", "model"]);
+      expect(layersOf(header)).toEqual([
+        "title",
+        "tab",
+        "request",
+        "progress",
+        "model",
+      ]);
     }
   });
 
-  it("layer 1: the title, with the session's description, the call for attention and the clock", () => {
-    const title = layerOf(html, "title");
-    expect(title).toContain("<h1");
-    expect(text(title)).toContain("AI at Work");
-    expect(title).toContain("data-ai-work-desc=");
-    expect(title).toContain("data-ai-work-last-action");
-    expect(title).not.toContain("data-ai-work-tab-name");
-    expect(title).not.toContain("data-ai-work-model-name");
-    expect(title).not.toContain("Última requisição");
+  it("layer 1: only the title, in a weak gray and a regular weight (owner, 20/12 11:2x)", () => {
+    const dark = paletteFor(null, "dark");
+    for (const out of [html, render(NO_SESSION)]) {
+      const title = layerOf(out, "title");
+      expect(title).toContain("<h1");
+      // Nothing written beside it: not the session's description, not the
+      // clock of the last work, not the call for attention, not another layer.
+      expect(text(title)).toBe("AI at Work");
+      expect(title.match(/<h1/g)).toHaveLength(1);
+      const titleClasses = classesAfter(title, "<h1");
+      expect(titleClasses).toContain("font-normal");
+      expect(titleClasses).toContain(dark.titleSoft);
+      expect(dark.titleSoft).toBe("text-muted-foreground");
+      expect(titleClasses).toContain("text-[13px]");
+      expect(titleClasses).not.toContain("font-semibold");
+      expect(titleClasses).not.toContain("text-foreground");
+      expect(classesOf(title)).not.toContain("gap-2");
+      expect(title).not.toContain("data-ai-work-desc");
+      expect(title).not.toContain("data-ai-work-last-action");
+      expect(title).not.toContain("data-ai-work-attention");
+      expect(title).not.toContain("data-ai-work-tab-name");
+      expect(title).not.toContain("data-ai-work-model-name");
+      expect(title).not.toContain("Última requisição");
+      expect(title).not.toContain("<button");
+      expect(title).not.toContain("<input");
+    }
   });
 
   it("layer 2: the exact name of the tab, alone on its line, with the whole line to itself", () => {
@@ -494,6 +534,41 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
     expect(tab).not.toContain("data-ai-work-desc");
     expect(tab).not.toMatch(/max-w-\[30%\]/);
     expect(tab).toContain("truncate");
+  });
+
+  it("the orange of the name is the step that passes on the header's surface: 800 in the light themes, the dark steps in the dark ones", () => {
+    // Measured on the recessed surface (E1): the 700 step gives 3.8 to 4.4:1
+    // as text in the light themes.
+    expect(paletteFor(null, "light").accent.text).toBe("text-orange-800");
+    expect(paletteFor(null, "dark").accent.text).toBe("text-orange-400");
+  });
+
+  it("layer 2: the name of the tab is orange, the orange of the palette (owner, 20/12 11:2x)", () => {
+    for (const [mode, palette] of [
+      ["dark", paletteFor(null, "dark")],
+      ["light", paletteFor(null, "light")],
+    ] as const) {
+      expect(palette.accent.text, mode).toMatch(/^text-orange-\d+$/);
+      expect(palette.accent.bar, mode).toMatch(/^bg-orange-\d+$/);
+    }
+    const dark = paletteFor(null, "dark");
+    const nameClasses = classesAfter(
+      layerOf(html, "tab"),
+      "data-ai-work-tab-name=",
+    );
+    expect(nameClasses).toContain(dark.accent.text);
+    expect(nameClasses).not.toContain("text-foreground");
+    // The same weight and size as before: the order changed the color only.
+    expect(nameClasses).toContain("font-medium");
+    expect(nameClasses).toContain("text-[13px]");
+    expect(nameClasses).toContain("truncate");
+    // Without a session the name is orange too: it is the tab's, not the session's.
+    expect(
+      classesAfter(
+        layerOf(render(NO_SESSION), "tab"),
+        "data-ai-work-tab-name=",
+      ),
+    ).toContain(dark.accent.text);
   });
 
   it("layer 3: the last request, right below the name of the tab", () => {
@@ -556,18 +631,31 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
     );
   });
 
-  it("the agent asking for attention is said on the title line, never next to the tab's name", () => {
+  it("the agent asking for attention is said at the right of the model's line: never beside the title, never next to the tab's name", () => {
     state.pty = 5;
     state.phases = { 5: "attention" };
     try {
       const out = render(sessionOf(pedido("continue", 1)));
-      expect(layerOf(out, "title")).toContain('data-ai-work-attention="1"');
-      expect(text(layerOf(out, "title"))).toContain("Precisa de você");
-      expect(text(layerOf(out, "tab"))).toBe(TAB);
+      const title = layerOf(out, "title");
+      const tab = layerOf(out, "tab");
+      const model = layerOf(out, "model");
+      // The order of 20/12 11:2x took the call off the title's line; the
+      // panel keeps saying it, on the line of the model.
+      expect(text(title)).toBe("AI at Work");
+      expect(text(tab)).toBe(TAB);
+      expect(model).toContain('data-ai-work-attention="1"');
+      expect(text(model)).toContain("Precisa de você");
+      expect(out.match(/data-ai-work-attention=/g)).toHaveLength(1);
+      // At the right end: the call keeps its whole width, the model's name gives way.
+      const call = /class="([^"]*)"[^>]*>/
+        .exec(model.slice(model.indexOf('data-ai-work-attention="1"')))?.[1]
+        ?.split(/\s+/);
+      expect(call).toEqual(expect.arrayContaining(["ml-auto", "shrink-0"]));
       expect(layersOf(headerOf(out))).toEqual([
         "title",
         "tab",
         "request",
+        "progress",
         "model",
       ]);
     } finally {
@@ -576,7 +664,7 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
     }
   });
 
-  it("the Cavalo's tab says so under its name, and the four layers keep their order", () => {
+  it("the Cavalo's tab says so under its name, and the five layers keep their order", () => {
     const before = state.scope;
     state.scope = { ...before, tabTitle: "Cavalo TUI" } as unknown as TabScope;
     state.pick = { session: SESSION, why: "tui-recente" };
@@ -590,6 +678,7 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
         "title",
         "tab",
         "request",
+        "progress",
         "model",
       ]);
     } finally {

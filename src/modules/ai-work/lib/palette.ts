@@ -8,6 +8,7 @@
  *   error    red      a call that answered with an error
  *   created  orange   a file that did not exist before
  *   agent    indigo   a sub-agent working in the background
+ *   accent   orange   the connected tab's name and the bar of the time estimate (owner, 20/12 11:2x): the steps of `created`, the name one step darker in the light themes
  *   interrupted slate stopped before the end: not an error, not at work
  *   stale    meta     no line for over an hour
  *
@@ -262,6 +263,20 @@ const INTERRUPTED_OVERRIDES: Record<string, InterruptedTone> = {
 
 /** Themes whose `muted-foreground` is below 4.5:1 on their own card. */
 const META_IS_FOREGROUND = new Set(["kanagawa:light", "nord:dark"]);
+/**
+ * ...and under 3:1 on the recessed surface of the panel: there a title asked
+ * for in a weak gray (owner, 20/12 11:2x) would not be read at all, so it
+ * takes the text's own color. The two above, and everforest light (2.77:1)
+ * and solarized light (2.18:1), measured on each theme's surface (E1 of the
+ * headerbar card). Everywhere else the weak gray stays, as asked, even where
+ * it reads 3.4 to 4.5:1: the exception is the owner's.
+ */
+const SOFT_TITLE_IS_FOREGROUND = new Set([
+  "kanagawa:light",
+  "nord:dark",
+  "everforest:light",
+  "solarized:light",
+]);
 /** ...and on the recessed surface of the panel, when that surface is `muted`. */
 const META_ON_SURFACE_IS_FOREGROUND = new Set([
   "kanagawa:light",
@@ -332,6 +347,12 @@ export type Palette = {
   metaSurface: string;
   /** Title of an action. */
   title: string;
+  /**
+   * The panel's own title, "AI at Work", in the weak gray the owner asked for
+   * (20/12 11:2x: "de cinza fraquinho regular"): the theme's `muted-foreground`,
+   * wherever that is still readable on the recessed surface.
+   */
+  titleSoft: string;
   /** The person's ask: medium weight, badge in the theme's primary color. */
   prompt: string;
   /** What the model said: same weight as a title, speech icon, no tint. */
@@ -340,6 +361,16 @@ export type Palette = {
   neutralBadge: string;
   /** Pill of the status bar: card fill, hairline, meta label. */
   pill: string;
+  /**
+   * The orange the owner asked for (20/12 11:2x: "O nome da aba em laranja",
+   * "uma barra laranja"): the name of the connected tab as text, the fill of
+   * the bar of the time estimate. Both sit straight on the recessed surface
+   * of the header, not on a card: measured there (E1 of the headerbar card),
+   * the 700 step of the light themes gives 3.8 to 4.4:1 as text, so the name
+   * takes 800 in the light themes (4.5:1 and up); in the dark themes the
+   * steps of `created` pass as they are.
+   */
+  accent: { text: string; bar: string };
 };
 
 /** Shadow under the selected "AI at Work" tab; the one shadow of the module. */
@@ -402,9 +433,16 @@ export function paletteFor(
     meta,
     metaSurface,
     title: "text-foreground",
+    titleSoft: SOFT_TITLE_IS_FOREGROUND.has(key)
+      ? "text-foreground"
+      : "text-muted-foreground",
     prompt: "text-foreground font-medium",
     say: "text-foreground",
     neutralBadge: `bg-accent ${meta}`,
     pill: `border-border bg-card ${meta}`,
+    accent: {
+      text: variant === "light" ? "text-orange-800" : roles.created.text,
+      bar: roles.created.bg,
+    },
   };
 }

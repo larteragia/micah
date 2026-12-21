@@ -212,10 +212,24 @@ describe("a última requisição trabalhada (item 3 do alvo)", () => {
     expect(requestState("stale")).toBe("sem atividade");
     expect(
       headerFacts({ items: [row({ status: "stale" })] }).lastRequest,
-    ).toEqual({ title: "faz A", state: "sem atividade", status: "stale" });
+    ).toEqual({
+      id: "main:0",
+      title: "faz A",
+      state: "sem atividade",
+      status: "stale",
+      startedMs: null,
+      timed: true,
+    });
     expect(
       headerFacts({ items: [row({ status: "done" })] }).lastRequest,
-    ).toEqual({ title: "faz A", state: "respondido", status: "done" });
+    ).toEqual({
+      id: "main:0",
+      title: "faz A",
+      state: "respondido",
+      status: "done",
+      startedMs: null,
+      timed: true,
+    });
   });
 
   it("sem pedido nenhum, não há última requisição", () => {
@@ -271,10 +285,43 @@ describe("os dois fatos juntos", () => {
     expect(facts).toEqual({
       model: "glm-5.3-flash",
       lastRequest: {
+        id: "main:2",
         title: "conserta o cabeçalho",
         state: "em andamento",
         status: "running",
+        startedMs: Date.parse(ts(3)),
+        timed: true,
       },
     });
+  });
+});
+
+describe("o que a barra da estimativa precisa do último pedido (card aiwork-headerbar)", () => {
+  const uuid = "9f4c1ab2-7d3e-4f5a-8b6c-1d2e3f4a5b6c";
+
+  it("cada pedido tem o seu id: é ele que diz à barra que veio outro e que ela volta a 0", () => {
+    const primeiro = factsOf(pedido("faz A", 1)).lastRequest?.id;
+    const segundo = factsOf(pedido("faz A", 1), pedido("faz B", 2)).lastRequest?.id;
+    expect(primeiro).toBe("main:0");
+    expect(segundo).toBe("main:1");
+  });
+
+  it("o início é o carimbo do pedido, em milissegundos de época", () => {
+    expect(factsOf(pedido("faz A", 3)).lastRequest?.startedMs).toBe(Date.parse(ts(3)));
+    // Sem carimbo que dê para ler: nenhum início, e a barra conta desde que viu o pedido.
+    expect(headerFacts({ items: [row({ ts: undefined })] }).lastRequest?.startedMs).toBeNull();
+    expect(
+      headerFacts({ items: [row({ ts: "não é um carimbo" })] }).lastRequest?.startedMs,
+    ).toBeNull();
+  });
+
+  it("os carimbos do espelho do Cavalo não cronometram pedido nenhum; os de uma sessão do harness, sim", () => {
+    // O espelho dá a toda linha o momento em que a sessão nasceu (cavaloTranscript.ts).
+    const espelho = headerFacts({ items: [row({ ts: ts(1) })], sessionId: "guardas-prod-e2" });
+    expect(espelho.lastRequest?.timed).toBe(false);
+    for (const sessionId of [uuid, undefined, null, ""]) {
+      const harness = headerFacts({ items: [row({ ts: ts(1) })], sessionId });
+      expect(harness.lastRequest?.timed, String(sessionId)).toBe(true);
+    }
   });
 });

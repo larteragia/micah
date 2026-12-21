@@ -180,8 +180,11 @@ pub async fn workspace_current_dir(
 // (file dialogs, plugin chdir) can't shift the value seen by IPC or spawn.
 static LAUNCH_CWD: OnceLock<Option<PathBuf>> = OnceLock::new();
 
-pub fn init_launch_cwd(cli_dir: Option<&str>) {
-    LAUNCH_CWD.get_or_init(|| resolve_launch_cwd(cli_dir, std::env::current_dir().ok()));
+/// `cwd` is where the opening happened; the process reads its own only
+/// when nobody handed one over (an opening routed through the app's unit
+/// starts elsewhere).
+pub fn init_launch_cwd(cli_dir: Option<&str>, cwd: Option<PathBuf>) {
+    LAUNCH_CWD.get_or_init(|| resolve_launch_cwd(cli_dir, cwd));
 }
 
 fn resolve_launch_cwd(cli_dir: Option<&str>, env_cwd: Option<PathBuf>) -> Option<PathBuf> {

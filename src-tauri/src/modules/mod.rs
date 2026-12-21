@@ -7,6 +7,7 @@ pub mod lsp;
 pub mod net;
 pub mod ponte;
 pub mod proc;
+pub mod renasce;
 pub mod pty;
 pub mod secrets;
 pub mod shell;

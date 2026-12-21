@@ -60,6 +60,50 @@ describe("palette: a light and a dark pair for every role", () => {
     expect(p.agent.text).toBe("text-indigo-700");
   });
 
+  it("accent is the owner's orange: the steps of `created`, in every theme and variant", () => {
+    // Owner, 20/12 11:2x: "O nome da aba em laranja" and "uma barra laranja".
+    // The bar takes the steps already measured for `created`. The name of the
+    // tab sits on the recessed surface of the header, where the 700 step of
+    // the light themes measured 3.8 to 4.4:1 as text: it takes 800 there.
+    for (const theme of [micahDefault, claude, kanagawa, nord, dracula]) {
+      for (const mode of ["light", "dark"] as const) {
+        const p = paletteFor(theme, mode);
+        expect(p.accent.bar, `${theme.id}:${mode}`).toBe(p.created.bg);
+        expect(p.accent.text).toMatch(/^text-orange-\d+$/);
+        expect(p.accent.bar).toMatch(/^bg-orange-\d+$/);
+        if (p.variant === "light")
+          expect(p.accent.text).toBe("text-orange-800");
+        else expect(p.accent.text, `${theme.id}:${mode}`).toBe(p.created.text);
+      }
+    }
+    expect(paletteFor(null, "light").accent.text).toBe("text-orange-800");
+    expect(paletteFor(null, "dark").accent.text).toBe("text-orange-400");
+  });
+
+  it("the title's weak gray is the theme's muted color wherever it can be read on the surface", () => {
+    // Owner, 20/12 11:2x: "AI at Work de cinza fraquinho regular". Measured
+    // on each theme's recessed surface: under 3:1 in everforest light and
+    // solarized light, where the title takes the text's own color instead.
+    for (const theme of [micahDefault, claude, dracula])
+      for (const mode of ["light", "dark"] as const)
+        expect(paletteFor(theme, mode).titleSoft, `${theme.id}:${mode}`).toBe(
+          "text-muted-foreground",
+        );
+    expect(paletteFor(null, "dark").titleSoft).toBe("text-muted-foreground");
+    expect(paletteFor(null, "light").titleSoft).toBe("text-muted-foreground");
+    for (const [key, mode] of [
+      ["everforest", "light"],
+      ["solarized", "light"],
+      ["kanagawa", "light"],
+      ["nord", "dark"],
+    ] as const)
+      expect(paletteFor({ id: key, variants: {} }, mode).titleSoft).toBe(
+        "text-foreground",
+      );
+    // Nord in its light variant keeps the weak gray.
+    expect(paletteFor(nord, "light").titleSoft).toBe("text-muted-foreground");
+  });
+
   it("interrupted is a slate quieter than the title, never the red of an error or the blue of work", () => {
     for (const theme of [micahDefault, claude, kanagawa, nord, dracula]) {
       for (const mode of ["light", "dark"] as const) {
@@ -200,6 +244,9 @@ describe("palette: a light and a dark pair for every role", () => {
           p.stale.text,
           p.stale.pill,
           p.stale.badge,
+          p.titleSoft,
+          p.accent.text,
+          p.accent.bar,
           ...ROLES.flatMap((role) => TONE_KEYS.map((key) => p[role][key])),
         ]
           .flatMap((text) => text.split(/\s+/))
@@ -847,7 +894,9 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain("data-ai-work-list");
     expect(area).toContain("data-ai-work-empty={title}");
     expect(area).toContain("tabular-nums");
-    expect(area).toMatch(/text-\[13px\] font-semibold/);
+    // The title is regular since 20/12 11:2x ("cinza fraquinho regular").
+    expect(area).toMatch(/text-\[13px\] font-normal/);
+    expect(area).not.toMatch(/text-\[13px\] font-semibold/);
     expect(area).toContain("text-xs");
     expect(area).toContain("text-[11px]");
     // The owner's boxes: the header is a block of 200 px and "Sendo feito
@@ -900,8 +949,13 @@ describe("the module outside palette.ts", () => {
         "do Claude rodando no painel",
       );
     }
-    expect(area).toContain("Precisa de você");
-    expect(area).toContain("data-ai-work-last-action");
+    expect(area).toContain("formatClock(");
+    // The call for attention lives in the layer of the model (HeaderFacts.tsx),
+    // not on the title's line; the clock of the last work left the header.
+    expect(stripComments(area)).not.toContain("Precisa de você");
+    expect(
+      files.find((f) => f.file === "HeaderFacts.tsx")?.text ?? "",
+    ).toContain("Precisa de você");
     expect(area).toContain("Sessão trocada para");
     // B1: fixed boxes with max heights and a collapse per section.
     expect(area).toContain("data-ai-work-collapsed=");
@@ -927,11 +981,63 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain('zone="done"');
   });
 
-  it("the header is four layers in the owner's order, in a block of 200 px; 'Sendo feito agora' is a box of 300 px that never folds", () => {
+  it("the title's line says only the title, in a weak gray and a regular weight; nothing written beside it (owner, 20/12 11:2x)", () => {
+    // "Vamos colocar o nome AI at Work de cinza fraquinho regular, e nada
+    // escrito do lado disso como está ali. O nome da aba em laranja." What
+    // stood beside the title (the session's description with its rename, the
+    // clock of the last work, the call for attention) may not come back there
+    // under another name.
+    const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
+    const at = area.indexOf('data-ai-work-layer="title"');
+    expect(at).toBeGreaterThan(-1);
+    const line = area.slice(
+      area.lastIndexOf("<div", at),
+      area.indexOf('data-ai-work-layer="tab"'),
+    );
+    expect(line.match(/<h1/g)).toHaveLength(1);
+    expect(line).toMatch(
+      /<h1\s+className=\{cn\(\s*"[^"]*font-normal",\s*palette\.titleSoft,?\s*\)\}\s*>\s*AI at Work\s*<\/h1>/,
+    );
+    expect(line).not.toMatch(
+      /font-semibold|text-foreground|<button|<input|data-ai-work-(desc|last-action|attention|tab-name|model-name)/,
+    );
+    for (const { file, text } of files) {
+      expect(text, `${file}: description`).not.toMatch(
+        /SessionDescription|data-ai-work-desc/,
+      );
+      expect(text, `${file}: clock of the last work`).not.toContain(
+        "data-ai-work-last-action",
+      );
+    }
+    expect(files.map((f) => f.file)).not.toContain("SessionDescription.tsx");
+    expect(existsSync(join(MODULE, "SessionDescription.tsx"))).toBe(false);
+    // The name of the tab wears the palette's orange, nothing by hand.
+    expect(area).toMatch(
+      /data-ai-work-tab-name=\{scope\.tabTitle \?\? ""\}[\s\S]{0,160}?palette\.accent\.text/,
+    );
+    // The call for attention is the model's line's, at its right end.
+    const facts = files.find((f) => f.file === "HeaderFacts.tsx")?.text ?? "";
+    expect(
+      files
+        .filter((f) => f.text.includes('data-ai-work-attention="1"'))
+        .map((f) => f.file),
+    ).toEqual(["HeaderFacts.tsx"]);
+    expect(facts.indexOf('data-ai-work-attention="1"')).toBeGreaterThan(
+      facts.indexOf('data-ai-work-layer="model"'),
+    );
+    expect(facts).toMatch(
+      /data-ai-work-attention="1"[\s\S]{0,200}?ml-auto[\s\S]{0,40}?shrink-0/,
+    );
+  });
+
+  it("the header is five layers in the owner's order, in a block of 200 px; 'Sendo feito agora' is a box of 300 px that never folds", () => {
     // Owner, 20/12 00:06: "Entao na ordem: AI at Work, Nome da aba exato, A
     // última requisição se aberto ou fechado, Nome do modelo. Tudo em 200px de
     // altura"; 00:10: "tamanho fixo de 300px também mesmo que fique vazio a
-    // maior parte do tempo ... com barra de rolagem".
+    // maior parte do tempo ... com barra de rolagem"; 11:2x: "Abaixo disso
+    // uma barra laranja de 2px de altura ... com a estimativa de 0 a 100% o
+    // tempo para finalizar a última task" — the bar, between the request and
+    // the model.
     const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
     const facts = files.find((f) => f.file === "HeaderFacts.tsx")?.text ?? "";
     // The panel's own header, not the title bar of a box.
@@ -949,8 +1055,8 @@ describe("the module outside palette.ts", () => {
     );
     expect(classes).not.toMatch(/max-h-|min-h-\[|flex-col-reverse/);
     expect(layers(header)).toEqual(["title", "tab"]);
-    expect(layers(facts)).toEqual(["request", "model"]);
-    // The last two layers are HeaderFacts', the last thing in the header.
+    expect(layers(facts)).toEqual(["request", "progress", "model"]);
+    // The last three layers are HeaderFacts', the last thing in the header.
     const last = header.lastIndexOf("<HeaderFacts");
     expect(last).toBeGreaterThan(
       header.lastIndexOf('data-ai-work-layer="tab"'),
@@ -963,7 +1069,7 @@ describe("the module outside palette.ts", () => {
           `data-ai-work-layer="${layer}"[\\s\\S]{0,200}?overflow-hidden`,
         ),
       );
-    for (const layer of ["request", "model"])
+    for (const layer of ["request", "progress", "model"])
       expect(facts).toMatch(
         new RegExp(
           `data-ai-work-layer="${layer}"[\\s\\S]{0,420}?overflow-hidden`,
@@ -1073,7 +1179,9 @@ describe("the module outside palette.ts", () => {
     // model and the last request, both decided by lib/header.ts.
     expect(area).toContain('data-ai-work-tab-name={scope.tabTitle ?? ""}');
     expect(area).toContain('{scope.tabTitle ?? "aba"}');
-    expect(area).toContain("headerFacts({ model: feed.model, items })");
+    expect(area).toContain(
+      "headerFacts({ model: feed.model, items, sessionId: feed.sessionId })",
+    );
     expect(area).toMatch(
       /<HeaderFacts\s+model=\{facts\.model\}\s+lastRequest=\{facts\.lastRequest\}/,
     );

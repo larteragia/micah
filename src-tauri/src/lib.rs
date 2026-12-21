@@ -1,7 +1,7 @@
 pub mod modules;
 
 use modules::{
-    agent, control, fs, git, history, lsp, net, ponte, pty, secrets, shell, workspace,
+    agent, control, fs, git, history, lsp, net, ponte, pty, renasce, secrets, shell, workspace,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -41,9 +41,9 @@ enum LaunchEntry {
 }
 
 #[derive(Default, Debug, PartialEq)]
-struct LaunchTarget {
-    dir: Option<String>,
-    files: Vec<String>,
+pub(crate) struct LaunchTarget {
+    pub(crate) dir: Option<String>,
+    pub(crate) files: Vec<String>,
 }
 
 /// First dir arg (else the first file's parent) becomes the workspace; every
@@ -238,10 +238,24 @@ pub fn run() {
         }
     }
 
-    let launch = parse_launch_target();
+    let mut launch = parse_launch_target();
+    // On Linux this may hand the opening to the app's unit and end the process here.
+    let handoff = renasce::prepare(&launch);
+    let opened_in = handoff
+        .as_ref()
+        .and_then(|handoff| handoff.cwd.as_deref())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    if let Some(handoff) = &handoff {
+        launch = LaunchTarget {
+            dir: handoff.dir.clone(),
+            files: handoff.files.clone(),
+        };
+    }
     let cli_dir = launch.dir.clone();
-    workspace::init_launch_cwd(cli_dir.as_deref());
+    workspace::init_launch_cwd(cli_dir.as_deref(), opened_in);
     let control_state = control::ControlState::default();
+    let closed_at_window = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let control_for_setup = control_state.clone();
 
     let builder = tauri::Builder::default();
@@ -274,6 +288,22 @@ pub fn run() {
             log::info!("micah build {}", env!("MICAH_BUILD_ID"));
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
                 log::warn!("could not start Micah control server: {error}");
+            }
+            // The process behind the window's content can end while the app
+            // runs, and WebKitGTK keeps a frame that answers nothing. Inside
+            // the unit that is a death like any other: the app leaves and the
+            // unit brings it back with its tabs.
+            #[cfg(target_os = "linux")]
+            if let Some(main) = _app.get_webview_window("main") {
+                let handle = _app.handle().clone();
+                let _ = main.with_webview(move |webview| {
+                    use webkit2gtk::WebViewExt;
+                    webview
+                        .inner()
+                        .connect_web_process_terminated(move |_, reason| {
+                            renasce::web_process_ended(&handle, &format!("{reason:?}"));
+                        });
+                });
             }
             // macOS skips parent() for the settings window, so tie its lifecycle
             // to the main window here instead. Other platforms keep parent().
@@ -421,8 +451,15 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
+        .run(move |app, event| {
             match event {
+                // The person closed the last window. The unit that runs the
+                // app reads it at the end of the process and stays stopped.
+                tauri::RunEvent::ExitRequested { code, .. } => {
+                    if renasce::closed_last_window(code) {
+                        closed_at_window.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
                 // Servers exit on stdin EOF, but destructors are not guaranteed
                 // on process exit; kill explicitly.
                 tauri::RunEvent::Exit => {
@@ -431,6 +468,16 @@ pub fn run() {
                     }
                     if let Some(state) = app.try_state::<control::ControlState>() {
                         state.shutdown();
+                    }
+                    // The event loop ends the process itself, with 0. An app
+                    // closed at the window by the person leaves with the code
+                    // its unit knows; the plugins have saved their state by now.
+                    if let Some(code) = renasce::exit_code(
+                        renasce::in_unit(),
+                        closed_at_window.load(std::sync::atomic::Ordering::Relaxed),
+                    ) {
+                        app.cleanup_before_exit();
+                        std::process::exit(code);
                     }
                 }
                 // A closed window's shells would otherwise outlive it: the

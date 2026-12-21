@@ -1,6 +1,6 @@
 [package]
 name = "micah"
-version = "0.8.33"
+version = "0.8.34"
 description = "Micah — an open-source AI-native terminal emulator"
 authors = ["Rodrigo Campos"]
 license = "Apache-2.0"
@@ -83,6 +83,9 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSUserDefaults"] 
 # WebKitGTK can't read external clipboard copies; mac/win webviews can.
 [target.'cfg(target_os = "linux")'.dependencies]
 tauri-plugin-clipboard-manager = "2"
+# Already in the binary through wry. Direct only for the signal that says the
+# process behind the window's content is gone.
+webkit2gtk = { version = "2", features = ["v2_20"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = [
