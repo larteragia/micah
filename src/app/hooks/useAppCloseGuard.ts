@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { Tab } from "@/modules/tabs";
 import { leafHasForegroundProcess, leafIds } from "@/modules/terminal";
+import { settleWithin } from "./settleWithin";
 
 async function anyTerminalBusy(tabs: Tab[]): Promise<boolean> {
   const leaves = tabs.flatMap((t) =>
@@ -12,15 +13,28 @@ async function anyTerminalBusy(tabs: Tab[]): Promise<boolean> {
   return checks.some(Boolean);
 }
 
+const SAVE_DEADLINE_MS = 3000;
+
 export type AppCloseBlocker = {
   dirtyEditors: number;
   busyTerminal: boolean;
 };
 
-export function useAppCloseGuard(tabsRef: RefObject<Tab[]>) {
+export function useAppCloseGuard(
+  tabsRef: RefObject<Tab[]>,
+  saveTabs: () => Promise<void>,
+) {
   const [pendingAppClose, setPendingAppClose] =
     useState<AppCloseBlocker | null>(null);
   const forceClose = useRef(false);
+
+  const close = useCallback(async () => {
+    // A save that fails or hangs must not keep the window open.
+    const save = await settleWithin(saveTabs(), SAVE_DEADLINE_MS);
+    if (save !== "done") console.warn("[micah] saving tabs on close:", save);
+    forceClose.current = true;
+    await getCurrentWindow().close();
+  }, [saveTabs]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -37,8 +51,7 @@ export function useAppCloseGuard(tabsRef: RefObject<Tab[]>) {
         if (dirtyEditors > 0 || busyTerminal) {
           setPendingAppClose({ dirtyEditors, busyTerminal });
         } else {
-          forceClose.current = true;
-          void getCurrentWindow().close();
+          void close();
         }
       })
       .then((un) => {
@@ -49,13 +62,12 @@ export function useAppCloseGuard(tabsRef: RefObject<Tab[]>) {
       disposed = true;
       unlisten?.();
     };
-  }, [tabsRef]);
+  }, [tabsRef, close]);
 
   const confirmAppClose = useCallback(() => {
     setPendingAppClose(null);
-    forceClose.current = true;
-    void getCurrentWindow().close();
-  }, []);
+    void close();
+  }, [close]);
 
   const cancelAppClose = useCallback(() => setPendingAppClose(null), []);
 

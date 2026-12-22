@@ -12,6 +12,7 @@ function subtitleFor(tab: Tab): string | null {
       : null;
   if (tab.kind === "editor" || tab.kind === "markdown")
     return tab.path.split(/[\\/]/).filter(Boolean).slice(-2, -1)[0] ?? null;
+  if (tab.kind === "media") return tab.nome;
   return null;
 }
 

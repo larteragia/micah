@@ -19,6 +19,19 @@ describe("startup bundle budget", () => {
     expect(heavyEagerHits("src/main.tsx")).toEqual([]);
   });
 
+  it("main window starts without the media Studio screens", () => {
+    const media = traceEager("src/main.tsx")
+      .files.map((f) => f.replace(/\\/g, "/"))
+      .filter((f) => f.startsWith("src/modules/media/"));
+    expect(media.sort()).toEqual([
+      "src/modules/media/MediaButtons.tsx",
+      "src/modules/media/MediaStackLazy.tsx",
+      "src/modules/media/lib/edicao.ts",
+      "src/modules/media/lib/native.ts",
+      "src/modules/media/lib/projetos.ts",
+    ]);
+  });
+
   it("settings window does not eagerly pull editor/AI/markdown stacks", () => {
     expect(heavyEagerHits("src/settings/main.tsx")).toEqual([]);
   });

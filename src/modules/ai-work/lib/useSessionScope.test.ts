@@ -6,7 +6,12 @@ import {
   MAINTENANCE_PROMPT_PREFIX,
   pickRealSession,
 } from "./maintenanceSession";
-import { ORIGIN_LABEL, resolveSession, type SessionPick } from "./sessionPick";
+import {
+  ORIGIN_LABEL,
+  reanchorDecision,
+  resolveSession,
+  type SessionPick,
+} from "./sessionPick";
 import {
   anchorTarget,
   type ClaudeProcess,
@@ -565,5 +570,148 @@ describe("a session another pane's live claude drives never feeds this panel", (
         "/repo",
       ),
     ).toEqual(anchored);
+  });
+});
+
+describe("the session the harness's registry says the CLI drives outranks what the CLI wrote", () => {
+  // Measured 21/12 on a real tab: with two background agents running, a
+  // sub-agent's tool launched a headless auditor in the folder of the tab, its
+  // transcript became the folder's newest, and the tab followed the auditor.
+  const REGISTRY_CLI: ClaudeProcess = {
+    ...CLI,
+    session: null,
+    driving: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  };
+
+  it("a CLI that names no session is followed by the one its registry says, and the disk is never read", async () => {
+    const t = fakeTimers();
+    let told = 0;
+    const r = new LiveResolver(
+      {
+        process: async () => REGISTRY_CLI,
+        written: async () => {
+          throw new Error(
+            "o disco nao e lido quando o registro do harness diz a sessao",
+          );
+        },
+      },
+      t.timers,
+    );
+    r.subscribe(() => told++);
+    r.start(7, "/repo");
+    await flush();
+    expect(r.getSnapshot()).toEqual({
+      leafId: 7,
+      session: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      why: "live-process",
+    });
+    expect(told).toBe(1);
+    // Nothing new to say on the next ask.
+    await t.advance(LIVE_RECHECK_MS);
+    expect(told).toBe(1);
+    // The anchor of the pane and the re-binding of a bound tab (bound to the
+    // auditor's session, as the tab of 21/12 was) follow it: ids are uuids there.
+    const live = pickLive(r.getSnapshot(), 7);
+    if (live === null) throw new Error("pickLive devolveu null");
+    expect(anchorTarget(live)).toBe("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    expect(reanchorDecision("22222222-3333-4444-5555-666666666666", live)).toBe(
+      "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    );
+  });
+
+  it("the registry wins over the command line: a session resumed inside the TUI is the one followed", async () => {
+    const t = fakeTimers();
+    const r = new LiveResolver(
+      {
+        process: async () => ({
+          ...CLI,
+          session: "3f8a1c2e-9b4d-4f6a-8e2c-1a5d7b9c0e42",
+          driving: "11111111-2222-3333-4444-555555555555",
+        }),
+        written: async () => {
+          throw new Error("o disco nao e lido");
+        },
+      },
+      t.timers,
+    );
+    r.start(7, "/repo");
+    await flush();
+    expect(r.getSnapshot()).toEqual({
+      leafId: 7,
+      session: "11111111-2222-3333-4444-555555555555",
+      why: "live-process",
+    });
+  });
+
+  it("the registry follows the CLI: a /clear or a resume inside the TUI moves the pane to the new session", async () => {
+    const t = fakeTimers();
+    let driving = "sessao-antiga";
+    const r = new LiveResolver(
+      {
+        process: async () => ({ ...CLI, session: null, driving }),
+        written: async () => {
+          throw new Error("o disco nao e lido quando ha registro");
+        },
+      },
+      t.timers,
+    );
+    let told = 0;
+    r.subscribe(() => told++);
+    r.start(7, "/repo");
+    await flush();
+    expect(r.getSnapshot().session).toBe("sessao-antiga");
+    expect(told).toBe(1);
+    // The harness rewrites the line when the CLI changes session.
+    driving = "sessao-nova";
+    await t.advance(LIVE_RECHECK_MS);
+    expect(r.getSnapshot()).toEqual({
+      leafId: 7,
+      session: "sessao-nova",
+      why: "live-process",
+    });
+    expect(told).toBe(2);
+  });
+
+  it("while the registry says nothing the command line does, and without both the CLI is followed by what it writes", async () => {
+    const t = fakeTimers();
+    let answer: ClaudeProcess = { ...CLI, session: null, driving: null };
+    const r = new LiveResolver(
+      {
+        process: async () => answer,
+        written: async () => "sessao-escrita",
+      },
+      t.timers,
+    );
+    r.start(7, "/repo");
+    await flush();
+    // No registry line yet (the harness writes it right after the process
+    // starts): the guess of before.
+    expect(r.getSnapshot()).toEqual({
+      leafId: 7,
+      session: "sessao-escrita",
+      why: "live-recent",
+    });
+    answer = { ...CLI, session: "sessao-da-linha", driving: null };
+    await t.advance(LIVE_RECHECK_MS);
+    expect(r.getSnapshot()).toEqual({
+      leafId: 7,
+      session: "sessao-da-linha",
+      why: "live-process",
+    });
+    // A host that knows no registry (the field is absent): as before.
+    const older = new LiveResolver(
+      {
+        process: async () => CLI,
+        written: async () => "sessao-escrita",
+      },
+      t.timers,
+    );
+    older.start(9, "/repo");
+    await flush();
+    expect(older.getSnapshot()).toEqual({
+      leafId: 9,
+      session: "sessao-escrita",
+      why: "live-recent",
+    });
   });
 });

@@ -1,7 +1,7 @@
 pub mod modules;
 
 use modules::{
-    agent, control, fs, git, history, lsp, net, ponte, pty, renasce, secrets, shell, workspace,
+    agent, control, fs, git, history, lsp, media, net, ponte, pty, renasce, secrets, shell, workspace,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -396,6 +396,10 @@ pub fn run() {
             fs::cavalo_session::cavalo_session_subagents,
             fs::cavalo_session::cavalo_session_sync,
             app_build_id,
+            media::media_root,
+            media::media_project_create,
+            media::media_project_load,
+            media::media_project_save,
             git::commands::git_resolve_repo,
             git::commands::git_panel_snapshot,
             git::commands::git_status,

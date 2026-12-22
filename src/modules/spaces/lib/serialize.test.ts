@@ -407,3 +407,78 @@ describe("a amarra da aba (sessao no micah-spaces.json)", () => {
     expect("sessao" in (out[0] as Record<string, unknown>)).toBe(false);
   });
 });
+
+describe("media tabs", () => {
+  const filme: Tab = {
+    id: 20,
+    kind: "media",
+    spaceId: "s1",
+    tipo: "video",
+    title: "Vídeo / Filme",
+    nome: "Natal em casa",
+    orientacao: "9:16",
+    caminho: "sem-cliente/novo-filme",
+  };
+  const semPasta: Tab = {
+    id: 21,
+    kind: "media",
+    spaceId: "s1",
+    tipo: "imagem",
+    title: "Imagem",
+    nome: "Novo carrossel",
+    orientacao: "4:5",
+  };
+  const noDisco = (tabs: Tab[]) =>
+    JSON.parse(JSON.stringify(serializeTabs(tabs))) as SerializedTab[];
+
+  it("come back with type, name, orientation and folder, cold", () => {
+    const volta = hydrateTabs(noDisco([filme, semPasta]), "s1", counter(50));
+    expect(volta).toEqual([
+      { ...filme, id: 50, cold: true },
+      { ...semPasta, id: 51, cold: true },
+    ]);
+    expect(volta[1]).not.toHaveProperty("caminho");
+  });
+
+  it("keep the order and the active tab with private terminals around them", () => {
+    const tabs = [
+      term({ id: 1 }),
+      term({ id: 2, private: true }),
+      filme,
+      term({ id: 3 }),
+      semPasta,
+    ];
+    for (const ativa of [filme.id, 3, semPasta.id]) {
+      const indice = activeTabIndexIn(tabs, ativa);
+      const volta = hydrateTabs(noDisco(tabs), "s1", counter(50));
+      expect(volta.map((t) => t.kind)).toEqual([
+        "terminal",
+        "media",
+        "terminal",
+        "media",
+      ]);
+      const original = tabs.find((t) => t.id === ativa);
+      const aberta = pickRestoredActiveTab(volta, "s1", indice);
+      expect(aberta?.kind).toBe(original?.kind);
+      if (aberta?.kind === "media" && original?.kind === "media")
+        expect(aberta.nome).toBe(original.nome);
+    }
+  });
+
+  it("repair damaged fields and drop a type this build does not know", () => {
+    const sujo = [
+      { kind: "media", tipo: "audio", nome: "x", orientacao: "16:9" },
+      { kind: "media", tipo: "toString", nome: "x", orientacao: "16:9" },
+      { kind: "media", tipo: "video", nome: " \n ", orientacao: "4:5", caminho: 7 },
+      { kind: "media", tipo: "imagem" },
+      { kind: "media", tipo: "video", nome: { a: 1 }, orientacao: "9:16" },
+    ] as unknown as SerializedTab[];
+    const volta = hydrateTabs(sujo, "s1", counter(50));
+    expect(volta).toMatchObject([
+      { tipo: "video", nome: "Novo filme", orientacao: "16:9" },
+      { tipo: "imagem", nome: "Novo carrossel", orientacao: "4:5" },
+      { tipo: "video", nome: "Novo filme", orientacao: "9:16" },
+    ]);
+    expect(volta[0]).not.toHaveProperty("caminho");
+  });
+});

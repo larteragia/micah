@@ -4,6 +4,13 @@ import {
   type AgentInstanceCount,
 } from "@/modules/agents/lib/launcher";
 import {
+  type MediaTipo,
+  nomeInicial,
+  ORIENTACOES,
+  type Orientacao,
+  TITULO_DA_ABA,
+} from "@/modules/media/lib/edicao";
+import {
   findLeafCwd,
   hasLeaf,
   leafIds,
@@ -128,6 +135,18 @@ export type GitCommitFileDiffTab = TabBase & {
   originalPath: string | null;
 };
 
+export type MediaTab = TabBase & {
+  id: number;
+  kind: "media";
+  tipo: MediaTipo;
+  title: string;
+  /** Copies of `edicao.json`, so the tab is whole while the share is away. */
+  nome: string;
+  orientacao: Orientacao;
+  /** `<cliente>/<slug>`; absent until the project folder exists. */
+  caminho?: string;
+};
+
 export type Tab =
   | TerminalTab
   | EditorTab
@@ -136,7 +155,8 @@ export type Tab =
   | AiDiffTab
   | GitDiffTab
   | GitHistoryTab
-  | GitCommitFileDiffTab;
+  | GitCommitFileDiffTab
+  | MediaTab;
 
 export type TabPatch = Partial<{
   title: string;
@@ -149,6 +169,10 @@ export type TabPatch = Partial<{
   /** Session the terminal tab binds to (AI at Work). Terminal tabs only. */
   sessao: string;
   overrideLanguage: string | null;
+  /** Media tabs only, like the two below. */
+  nome: string;
+  orientacao: Orientacao;
+  caminho: string;
 }>;
 
 export type GitDiffOpenInput = {
@@ -192,6 +216,38 @@ export function planMarkdownTabOpen(
       },
     ],
     tabId,
+  };
+}
+
+/** A new project always opens last, named apart from the ones already open. */
+export function appendMediaTab(
+  tabs: Tab[],
+  id: number,
+  tipo: MediaTipo,
+  spaceId: string,
+): Tab[] {
+  const emUso = tabs.flatMap((t) => (t.kind === "media" ? [t.nome] : []));
+  return [
+    ...tabs,
+    {
+      id,
+      kind: "media",
+      spaceId,
+      tipo,
+      title: TITULO_DA_ABA[tipo],
+      nome: nomeInicial(tipo, emUso),
+      orientacao: ORIENTACOES[tipo][0],
+    },
+  ];
+}
+
+/** The title is fixed by the type, so `patch.title` never reaches it. */
+export function patchMediaTab(tab: MediaTab, patch: TabPatch): MediaTab {
+  return {
+    ...tab,
+    ...(patch.nome !== undefined && { nome: patch.nome }),
+    ...(patch.orientacao !== undefined && { orientacao: patch.orientacao }),
+    ...(patch.caminho !== undefined && { caminho: patch.caminho }),
   };
 }
 
@@ -932,6 +988,14 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     return id;
   }, []);
 
+  const newMediaTab = useCallback((tipo: MediaTipo) => {
+    const id = nextIdRef.current++;
+    const spaceId = activeSpaceIdRef.current;
+    setTabs((t) => appendMediaTab(t, id, tipo, spaceId));
+    setActiveId(id);
+    return id;
+  }, []);
+
   // Mirrors tabsRef like openFileTab instead of using a functional update: a
   // batch that opens a markdown file before a regular one (multi-file "Open
   // With") would otherwise have the queued markdown update clobbered by
@@ -1154,6 +1218,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
             ...(patch.title !== undefined && { title: patch.title }),
           };
         }
+        if (x.kind === "media") return patchMediaTab(x, patch);
         // editor tab: auto-promote from preview the moment the file becomes dirty.
         const autoPin =
           patch.dirty === true && (x as EditorTab).preview
@@ -1416,6 +1481,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     openFileTab,
     pinTab,
     newPreviewTab,
+    newMediaTab,
     newMarkdownTab,
     setMarkdownView,
     openAiDiffTab,

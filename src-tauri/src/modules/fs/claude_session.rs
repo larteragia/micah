@@ -1026,14 +1026,19 @@ fn sort_newest_first(out: &mut [RecentSession]) {
 const START_SLACK_MS: u64 = 5000;
 
 /// Session ids the live claudes of the app's panes drive right now: the one
-/// named on the command line, else the newest session of their own cwd
-/// written since they started, under their own config dir only. A claude
-/// without a readable cwd claims nothing.
+/// the harness's registry names for the process, else the one its command
+/// line names, else the newest session of its own cwd written since it
+/// started, under its own config dir only, among those not born headless. A
+/// claude without a readable cwd claims nothing.
+///
+/// The registry comes first: it says what the process drives now (it follows
+/// a `/clear` and a resume inside the TUI), where the command line says what
+/// it was told at its start.
 pub(crate) fn claimed_sessions(home: &Path, live: &[LiveClaude]) -> Vec<String> {
     let mut out = Vec::new();
     for claude in live {
-        if let Some(session) = &claude.process.session {
-            out.push(session.clone());
+        if let Some(session) = claude.process.drives() {
+            out.push(session.to_string());
             continue;
         }
         let Some(cwd) = claude.cwd.as_deref() else {
@@ -1043,11 +1048,127 @@ pub(crate) fn claimed_sessions(home: &Path, live: &[LiveClaude]) -> Vec<String> 
         let mut recent = collect_repo_sessions(&roots, cwd);
         sort_newest_first(&mut recent);
         let since = claude.process.started_ms.saturating_sub(START_SLACK_MS) as i64;
-        if let Some(claim) = recent.iter().find(|s| s.mtime_ms >= since) {
+        if let Some(claim) = recent
+            .iter()
+            .find(|s| s.mtime_ms >= since && !session_born_headless(&roots, &s.session_id))
+        {
             out.push(claim.session_id.clone());
         }
     }
     out
+}
+
+/// How much of a transcript is read to find its first prompt. Measured 21/12
+/// over 1611 sessions of a machine: the first prompt sat 159 KB in at the
+/// median and 305 KB at the farthest.
+const BIRTH_SNIFF: u64 = 512 * 1024;
+
+/// How the harness signs a line it wrote in the user's voice (a task
+/// notification, a slash command echo, the note of an interruption), the
+/// prefixes of `isHarnessNotice` on the frontend.
+fn harness_note(text: &str) -> bool {
+    let text = text.trim_start();
+    [
+        "<task-notification",
+        "<command-",
+        "<local-command",
+        "<bash-",
+        "<artifact",
+        "<ide_opened_file",
+        "<env",
+        "[Request interrupted by user",
+        "[SYSTEM NOTIFICATION - NOT USER INPUT]",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
+}
+
+/// Whether the session of a transcript was born headless: its first prompt
+/// record carries `promptSource:"sdk"`, the mark of a prompt handed on the
+/// command line of a `claude -p`. Measured 21/12 over 1611 sessions: every
+/// headless one (1562) has it, no interactive one does (`"typed"`,
+/// `"suggestion_accepted"`, `"queued"`, all with a human origin). False when
+/// the first prompt is not found in what was read: what cannot be told is
+/// never hidden.
+///
+/// An interactive CLI writes no such session: it is what a tool of another
+/// session launched (measured 21/12: the newest transcript of a folder was an
+/// auditor's, and the tab that worked there followed it instead of its own
+/// Claude).
+pub(crate) fn transcript_born_headless(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let take = len.min(BIRTH_SNIFF) as usize;
+    if take == 0 {
+        return false;
+    }
+    let mut buf = vec![0u8; take];
+    if file.read_exact(&mut buf).is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    // What was read from the middle of the file ends in half a line.
+    let complete = if (take as u64) < len {
+        text.rfind('\n').unwrap_or(0)
+    } else {
+        text.len()
+    };
+    for line in text[..complete].split('\n') {
+        // Only a prompt record says where its prompt came from.
+        if !line.contains("\"promptSource\"") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let text_of = |key: &str| value.get(key).and_then(|v| v.as_str());
+        if text_of("type") != Some("user")
+            || value.get("isMeta").and_then(|v| v.as_bool()) == Some(true)
+            // What the harness itself wrote in the user's voice.
+            || text_of("promptSource") == Some("system")
+        {
+            continue;
+        }
+        let Some(content) = value.get("message").and_then(|m| m.get("content")) else {
+            continue;
+        };
+        let only_results = content.as_array().is_some_and(|items| {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| item.get("type").and_then(|t| t.as_str()) == Some("tool_result"))
+        });
+        if only_results {
+            continue;
+        }
+        let spoken = text_blocks(content).join("\n");
+        if spoken.trim().is_empty() || harness_note(&spoken) {
+            continue;
+        }
+        return text_of("promptSource") == Some("sdk");
+    }
+    false
+}
+
+/// Whether the session `id` was born headless, by the transcript the roots
+/// hold of it (the copy that was written last). False when there is none.
+fn session_born_headless(roots: &[PathBuf], session_id: &str) -> bool {
+    find_session_in_roots(roots, session_id)
+        .is_some_and(|path| transcript_born_headless(&path))
+}
+
+/// The answer to a caller that speaks for one interactive CLI and has kept
+/// what was written since it started: the first of the list not born headless,
+/// the only one that CLI can have written, alone. Nothing when every candidate
+/// was born headless. The caller reads the first of what it is given, so a
+/// session born headless may not stay ahead of the answer.
+fn written_by_an_interactive(out: Vec<RecentSession>, roots: &[PathBuf]) -> Vec<RecentSession> {
+    out.into_iter()
+        .find(|s| !session_born_headless(roots, &s.session_id))
+        .into_iter()
+        .collect()
 }
 
 /// Candidates a live Claude of another pane is driving stay out: that
@@ -1073,7 +1194,8 @@ fn without_live_claimed(out: Vec<RecentSession>, claimed: &[String]) -> Vec<Rece
 ///
 /// `config_dir` narrows the search to that Claude config dir and
 /// `written_since_ms` keeps only the sessions written at or after that
-/// instant: the Claude of a pane has written none of the others.
+/// instant, born headless ones aside: the interactive Claude of a pane has
+/// written none of the others.
 ///
 /// `exclude_live` drops the sessions a live Claude of any pane is driving:
 /// the automatic match must never hand a pane the conversation another
@@ -1125,6 +1247,7 @@ pub async fn claude_sessions_recent(
     }
     if let Some(since) = written_since_ms {
         out.retain(|s| s.mtime_ms >= since);
+        out = written_by_an_interactive(out, &roots);
     }
     out.truncate(limit);
     Ok(out)
@@ -2239,6 +2362,7 @@ mod tests {
             process: ClaudeProcess {
                 pid,
                 session,
+                driving: None,
                 config_dir: Some(config.to_string_lossy().into_owned()),
                 started_ms,
             },
@@ -2404,5 +2528,212 @@ mod tests {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+
+    // ---- what a live claude drives: the registry first, and never a guess
+    // ---- over a session born headless (measured 21/12)
+
+    const HEADLESS: &str = "33333333-4444-5555-6666-777777777777";
+    const INTERACTIVE: &str = "44444444-5555-6666-7777-888888888888";
+
+    /// The records the harness writes before the first prompt, in the shapes
+    /// measured 21/12 on 2.1.354 (content replaced), newline terminated.
+    fn before_the_prompt() -> Vec<u8> {
+        let mut body = String::new();
+        for value in [
+            serde_json::json!({"type":"api-request-route","provider":"customEndpoint","credential":"token","sessionId":"x"}),
+            serde_json::json!({"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-21T23:30:55.167Z","sessionId":"x","content":"um pedido qualquer"}),
+            serde_json::json!({"isSidechain":false,"attachment":{"type":"hook_success","hookName":"SessionStart:startup","stdout":"{\n  \"hookSpecificOutput\": {\n    \"a\": 1 }"}}),
+            serde_json::json!({"isSidechain":false,"type":"user","isMeta":true,"timestamp":"2026-12-21T23:30:55.686Z","message":{"role":"user","content":"<system-reminder>contexto</system-reminder>"}}),
+        ] {
+            body.push_str(&value.to_string());
+            body.push('\n');
+        }
+        body.into_bytes()
+    }
+
+    /// A prompt record in the shape measured 21/12: a headless run is handed
+    /// its prompt (`promptSource:"sdk"`), a person types theirs.
+    fn prompt_record(source: &str, text: &str) -> Vec<u8> {
+        serde_json::json!({
+            "parentUuid": "2a2cf35b", "isSidechain": false, "promptId": "8d8dd6d4", "type": "user",
+            "uuid": "024d4a0e", "timestamp": "2026-12-21T23:30:55.341Z", "permissionMode": "bypassPermissions",
+            "promptSource": source, "rowSource": "local", "userType": "external", "entrypoint": "cli",
+            "cwd": "/tmp/proj", "version": "2.1.354",
+            "message": {"role": "user", "content": text}
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    /// A line, newline terminated.
+    fn feed(body: &mut Vec<u8>, record: &[u8]) {
+        body.extend_from_slice(record);
+        body.push(b'\n');
+    }
+
+    /// The task notification of an agent, in the shape measured 21/12: a
+    /// `user` line the harness signs `promptSource:"system"`.
+    fn agent_notice() -> Vec<u8> {
+        serde_json::json!({
+            "type": "user", "promptSource": "system", "origin": {"kind": "task-notification"},
+            "timestamp": "2026-12-22T00:00:16.844Z",
+            "message": {"role": "user", "content": "<task-notification>\n<task-id>a1b2c3d4e5f60718</task-id>\n<status>completed</status>\n<summary>Agent \"Card 1\" finished</summary>\n</task-notification>"}
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_session_born_headless_is_told_by_its_first_prompt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("um.jsonl");
+        let mut body = before_the_prompt();
+        feed(&mut body, &prompt_record("sdk", "Voce e o auditor independente do Card 1"));
+        std::fs::write(&path, &body).unwrap();
+        assert!(transcript_born_headless(&path));
+        // Typed, or taken from a suggestion or the queue: a person's.
+        for source in ["typed", "suggestion_accepted", "queued"] {
+            let mut body = before_the_prompt();
+            feed(&mut body, &prompt_record(source, "roda a su\u{ed}te do painel"));
+            std::fs::write(&path, &body).unwrap();
+            assert!(!transcript_born_headless(&path), "{source}");
+        }
+        // Nothing told: no prompt where it was read, an empty file, no file at
+        // all. Never hidden.
+        std::fs::write(&path, before_the_prompt()).unwrap();
+        assert!(!transcript_born_headless(&path));
+        std::fs::write(&path, []).unwrap();
+        assert!(!transcript_born_headless(&path));
+        assert!(!transcript_born_headless(&tmp.path().join("ausente.jsonl")));
+        // What the harness wrote in the user's voice is passed over, a tool
+        // result names no birth: the first prompt of the person decides.
+        let mut body = before_the_prompt();
+        feed(&mut body, &agent_notice());
+        let tool_result = serde_json::json!({
+            "type": "user",
+            "timestamp": "2026-12-21T23:30:56Z",
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "ok"}]
+            }
+        });
+        feed(&mut body, tool_result.to_string().as_bytes());
+        std::fs::write(&path, &body).unwrap();
+        assert!(!transcript_born_headless(&path));
+        feed(&mut body, &prompt_record("sdk", "[tarefa: EXECUTOR da etapa 1] faca a etapa"));
+        std::fs::write(&path, &body).unwrap();
+        assert!(transcript_born_headless(&path));
+        // A prompt of the person that opens with what looks like a notice is a prompt.
+        let mut body = before_the_prompt();
+        feed(&mut body, &prompt_record("typed", "<pasted_content id=\"1\">o texto</pasted_content>"));
+        std::fs::write(&path, &body).unwrap();
+        assert!(!transcript_born_headless(&path));
+    }
+
+    /// The first prompt sits past what is read of a long transcript: not
+    /// told, so not hidden.
+    #[test]
+    fn a_first_prompt_past_what_was_read_hides_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("longa.jsonl");
+        let padding = serde_json::json!({"isSidechain":false,"attachment":{"type":"hook_additional_context","content":"x".repeat(600_000)}});
+        let mut body = Vec::new();
+        feed(&mut body, padding.to_string().as_bytes());
+        feed(&mut body, &prompt_record("sdk", "um pedido"));
+        std::fs::write(&path, &body).unwrap();
+        assert!(!transcript_born_headless(&path));
+        // The same record, within the read: told.
+        let mut body = before_the_prompt();
+        feed(&mut body, &prompt_record("sdk", "um pedido"));
+        feed(&mut body, padding.to_string().as_bytes());
+        std::fs::write(&path, &body).unwrap();
+        assert!(transcript_born_headless(&path));
+    }
+
+    #[test]
+    fn the_registry_session_is_claimed_before_the_one_the_command_line_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".claude-micah");
+        let mut pane = live_pane(
+            1,
+            Some("11111111-2222-3333-4444-555555555555".to_string()),
+            &config,
+            1_700_000_000_000,
+            None,
+        );
+        // Resumed inside the TUI: the registry says what it drives now, the
+        // command line what it was told at its start.
+        pane.process.driving = Some("22222222-3333-4444-5555-666666666666".to_string());
+        assert_eq!(
+            claimed_sessions(tmp.path(), &[pane]),
+            vec!["22222222-3333-4444-5555-666666666666".to_string()]
+        );
+    }
+
+    /// A transcript of the folder of the claude's cwd, written `age_ms` after
+    /// the claude started, born the way `source` says.
+    fn written_since(config: &Path, id: &str, source: &str, started: u64, age_ms: u64) {
+        let mut body = before_the_prompt();
+        feed(&mut body, &prompt_record(source, "um pedido do Card 1"));
+        let path = write_session(&config.join("projects"), "-tmp-proj", id, &body);
+        let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(started + age_ms);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+    }
+
+    #[test]
+    fn the_guess_never_names_a_session_born_headless() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".claude-micah");
+        let started = 1_700_000_000_000u64;
+        // The executor a tool launched is the folder's newest write; the
+        // claude of the pane wrote its own session before it.
+        written_since(&config, HEADLESS, "sdk", started, 1_900);
+        written_since(&config, INTERACTIVE, "typed", started, 100);
+        let pane = live_pane(2, None, &config, started, Some(Path::new("/tmp/proj")));
+        assert_eq!(
+            claimed_sessions(tmp.path(), &[pane]),
+            vec![INTERACTIVE.to_string()]
+        );
+        // The answer to the pane's own lookup (the live guess of the panel)
+        // is that same session alone, newest first.
+        let roots = roots_of(tmp.path(), config.to_str());
+        let listed = collect_repo_sessions(&roots, "/tmp/proj");
+        assert_eq!(ids_of(&listed), vec![HEADLESS, INTERACTIVE]);
+        let got = written_by_an_interactive(listed, &roots);
+        assert_eq!(ids_of(&got), vec![INTERACTIVE]);
+        // Nothing of its own was written since it started: no answer, never
+        // the executor's. An id with no transcript is not hidden.
+        let got = written_by_an_interactive(vec![recent(HEADLESS, 2)], &roots);
+        assert!(got.is_empty(), "{got:?}");
+        // An id with no transcript is not told: it is the answer, alone.
+        let stranger = recent(SESSION, 3);
+        let got = written_by_an_interactive(vec![recent(HEADLESS, 5), stranger.clone()], &roots);
+        assert_eq!(got, vec![stranger]);
+        assert!(written_by_an_interactive(vec![recent(HEADLESS, 5), recent(HEADLESS, 4)], &roots).is_empty());
+    }
+
+    #[test]
+    fn with_only_headless_sessions_written_the_pane_claims_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".claude-micah");
+        let started = 1_700_000_000_000u64;
+        written_since(&config, HEADLESS, "sdk", started, 100);
+        // A `claude -p` typed by hand in the pane is no pane's Claude
+        // (`is_claude_cmdline` refuses headless): the one that runs there
+        // claims nothing, and the directory's list still offers that session
+        // to a tab of its own.
+        let pane = live_pane(2, None, &config, started, Some(Path::new("/tmp/proj")));
+        assert!(claimed_sessions(tmp.path(), &[pane]).is_empty());
+        let roots = roots_of(tmp.path(), config.to_str());
+        assert_eq!(
+            ids_of(&collect_repo_sessions(&roots, "/tmp/proj")),
+            vec![HEADLESS]
+        );
     }
 }

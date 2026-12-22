@@ -338,6 +338,12 @@ pub const SERVICE: &str = "micah-aba-srv.service";
 /// The unit 0.8.26 wrote. Only ever disabled: stopping units is one of the
 /// ways tabs were lost today.
 const LEGACY_SERVICE: &str = "micah-aba.service";
+
+/// The two retired aba units that could still hold the server: a stop of
+/// either takes the server with it by KillMode (measured 19/12 fix2) and
+/// the oneshot carries no RefuseManualStop. The plan's case iii-a: a server
+/// found inside their cgroups is rescued out, never adopted.
+const LEGACY_HOLDERS: [&str; 2] = ["micah-abas.service", LEGACY_SERVICE];
 /// Transient scope a server born inside the app (or inside a login session)
 /// is moved to, same PID, so it outlives whatever launched it.
 const RESCUE_SCOPE: &str = "micah-aba-resgate.scope";
@@ -473,6 +479,8 @@ pub fn custody_of(cgroup: &str, uid: u32, app_cgroup: &str) -> Custody {
     if last == SERVICE {
         Custody::Own
     } else if inside_app || app_scope(last) {
+        Custody::Foreign
+    } else if LEGACY_HOLDERS.contains(&last) {
         Custody::Foreign
     } else if cgroup.contains(&format!("/user@{uid}.service/")) {
         Custody::Adopted
@@ -610,11 +618,11 @@ fn adopt_or_rescue(pid: u32, uid: u32, rescues: &mut u8) {
             log::info!("aba: server {pid} adotado, cgroup {cgroup} ({custody:?})");
         }
         Custody::Foreign if *rescues >= RESCUE_TRIES => {
-            log::warn!("aba: server {pid} fora do user manager ({cgroup}), resgate esgotado");
+            log::warn!("aba: server {pid} em custódia frágil ({cgroup}), resgate esgotado");
         }
         Custody::Foreign => {
             *rescues += 1;
-            log::info!("aba: server {pid} fora do user manager ({cgroup}), resgatando para {RESCUE_SCOPE}");
+            log::info!("aba: server {pid} em custódia frágil ({cgroup}), resgatando para {RESCUE_SCOPE}");
             if !rescue(pid) {
                 log::warn!("aba: resgate do server {pid} falhou; nada foi tocado, nova tentativa na próxima chamada");
                 return;
@@ -929,11 +937,19 @@ mod tests {
         // Started by another unit or parked in the rescue scope: under the
         // same user manager, so it outlives the app just the same.
         for line in [
-            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/micah-abas.service",
             "0::/user.slice/user-1000.slice/user@1000.service/app.slice/micah-aba-resgate.scope",
             "0::/user.slice/user-1000.slice/user@1000.service/init.scope",
         ] {
             assert_eq!(custody_of(line, 1000, outside), Custody::Adopted, "{line}");
+        }
+        // Case iii-a: the two retired aba units would take the server with
+        // them on a stop (KillMode; the oneshot has no RefuseManualStop),
+        // so a server found there is rescued, never adopted.
+        for line in [
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/micah-abas.service",
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/micah-aba.service",
+        ] {
+            assert_eq!(custody_of(line, 1000, outside), Custody::Foreign, "{line}");
         }
         // Another user's manager is not this one's.
         assert_eq!(

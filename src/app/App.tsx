@@ -46,6 +46,7 @@ import {
   type SearchTarget,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
+import { useProjetosAbertos } from "@/modules/media/lib/projetos";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { isBridgeAddress } from "@/modules/ponte";
@@ -61,6 +62,7 @@ import {
   AI_WORK_MIN_WIDTH,
   AiWorkArea,
   AiWorkTab,
+  MediaWorkArea,
   type TabScope,
   useAiWorkPanel,
 } from "@/modules/ai-work";
@@ -173,6 +175,7 @@ export default function App() {
     openFileTab,
     pinTab,
     newPreviewTab,
+    newMediaTab,
     newMarkdownTab,
     setMarkdownView,
     setOverrideLanguage,
@@ -289,7 +292,9 @@ export default function App() {
     adoptWorkspaceEnv,
   });
 
-  useSpacePersistence({
+  useProjetosAbertos(tabs, updateTab);
+
+  const saveTabsNow = useSpacePersistence({
     tabs,
     activeId,
     activeSpaceId: activeSpaceId ?? DEFAULT_SPACE_ID,
@@ -397,6 +402,7 @@ export default function App() {
 
   const activeTab = tabs.find((t) => t.id === activeId);
   const isTerminalTab = activeTab?.kind === "terminal";
+  const activeMediaTab = activeTab?.kind === "media" ? activeTab : null;
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
@@ -453,7 +459,7 @@ export default function App() {
   } = useTabCloseGuards({ tabs, disposeTab });
 
   const { pendingAppClose, confirmAppClose, cancelAppClose } =
-    useAppCloseGuard(tabsRef);
+    useAppCloseGuard(tabsRef, saveTabsNow);
 
   useEffect(() => {
     const live = new Set<number>();
@@ -898,7 +904,8 @@ export default function App() {
 
   // The tab AI at Work is about: the active tab while it is a terminal, and
   // the last terminal tab while a file tab is active, so clicking a title and
-  // reading the file in the middle does not empty the panel.
+  // reading the file in the middle does not empty the panel. A media tab is
+  // about its own project (MediaWorkArea), never about a terminal.
   const lastTerminalTabIdRef = useRef<number | null>(null);
   if (activeTerminalTab) lastTerminalTabIdRef.current = activeTerminalTab.id;
   const aiWorkTabId = pickScopeTabId(activeTab, lastTerminalTabIdRef.current);
@@ -1599,11 +1606,15 @@ export default function App() {
                   {/* Read-only, so unmounting when closed is free and stops the
                       transcript polling. */}
                   <div className="relative h-full min-h-0 bg-card">
-                    <AiWorkArea
-                      active={aiWorkPanel.open}
-                      scope={aiWorkScope}
-                      onOpenFile={openWorkFile}
-                    />
+                    {activeMediaTab ? (
+                      <MediaWorkArea aba={activeMediaTab} />
+                    ) : (
+                      <AiWorkArea
+                        active={aiWorkPanel.open}
+                        scope={aiWorkScope}
+                        onOpenFile={openWorkFile}
+                      />
+                    )}
                   </div>
                 </ResizablePanel>
               )}
@@ -1641,20 +1652,24 @@ export default function App() {
                       onOpenCommitFile={openCommitFileDiffTab}
                       onGitHistorySearchHandle={setGitHistoryHandle}
                       onSetMarkdownView={setMarkdownView}
+                      onUpdateTab={updateTab}
                     />
                   </div>
 
-                  <WorkspaceInputBar
-                    isBlockTab={isBlockTab}
-                    isTerminalTab={isTerminalTab}
-                    activeLeafId={activeLeafId}
-                    cwd={activeCwd}
-                    home={home}
-                    hasComposer={hasComposer}
-                    panelOpen={panelOpen}
-                    keysLoaded={keysLoaded}
-                    onConnect={() => void openSettingsWindow("models")}
-                  />
+                  {/* The Studio has its own field; this one stays mounted. */}
+                  <div className={activeMediaTab ? "hidden" : "contents"}>
+                    <WorkspaceInputBar
+                      isBlockTab={isBlockTab}
+                      isTerminalTab={isTerminalTab}
+                      activeLeafId={activeLeafId}
+                      cwd={activeCwd}
+                      home={home}
+                      hasComposer={hasComposer}
+                      panelOpen={panelOpen}
+                      keysLoaded={keysLoaded}
+                      onConnect={() => void openSettingsWindow("models")}
+                    />
+                  </div>
                 </div>
               </ResizablePanel>
               <ResizableHandle withHandle />
@@ -1726,6 +1741,7 @@ export default function App() {
                         onNewPreview={() => openPreviewTab("")}
                         onNewEditor={() => setNewEditorOpen(true)}
                         onNewGitGraph={openGitGraphFromContext}
+                        onNewMedia={newMediaTab}
                         onLaunchAgents={launchAgentGroup}
                       />
                     ) : (
@@ -1755,7 +1771,7 @@ export default function App() {
 
           {!zenMode && (
             <StatusBar
-              cwd={activeCwd}
+              cwd={activeMediaTab ? explorerRoot : activeCwd}
               filePath={activeFilePath}
               home={home}
               onCd={sendCd}

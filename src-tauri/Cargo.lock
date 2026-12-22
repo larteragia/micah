@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "micah"
-version = "0.8.35"
+version = "0.8.38"
 dependencies = [
  "base64 0.22.1",
  "bytes",

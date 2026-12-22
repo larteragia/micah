@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import { AiDiffStack, EditorStack, GitDiffStack } from "@/modules/editor";
 import { GitHistoryStack } from "@/modules/git-history";
 import { MarkdownStack } from "@/modules/markdown";
+import { MediaStack } from "@/modules/media/MediaStackLazy";
 import { PreviewStack } from "@/modules/preview";
 import type { Tab } from "@/modules/tabs";
 import { TerminalStack } from "@/modules/terminal";
@@ -12,6 +13,7 @@ type EditorStackProps = ComponentProps<typeof EditorStack>;
 type PreviewStackProps = ComponentProps<typeof PreviewStack>;
 type AiDiffStackProps = ComponentProps<typeof AiDiffStack>;
 type GitHistoryStackProps = ComponentProps<typeof GitHistoryStack>;
+type MediaStackProps = ComponentProps<typeof MediaStack>;
 
 type Props = {
   tabs: Tab[];
@@ -32,6 +34,7 @@ type Props = {
   onOpenCommitFile: GitHistoryStackProps["onOpenCommitFile"];
   onGitHistorySearchHandle: GitHistoryStackProps["onSearchHandle"];
   onSetMarkdownView: EditorStackProps["onSetMarkdownView"];
+  onUpdateTab: MediaStackProps["onUpdateTab"];
 };
 
 /**
@@ -58,6 +61,7 @@ export function WorkspaceSurface({
   onOpenCommitFile,
   onGitHistorySearchHandle,
   onSetMarkdownView,
+  onUpdateTab,
 }: Props) {
   const kind = activeTab?.kind;
   const isTerminalTab = kind === "terminal";
@@ -67,6 +71,7 @@ export function WorkspaceSurface({
   const isAiDiffTab = kind === "ai-diff";
   const isGitDiffTab = kind === "git-diff" || kind === "git-commit-file";
   const isGitHistoryTab = kind === "git-history";
+  const isMediaTab = kind === "media";
 
   return (
     <div className="relative h-full min-h-0">
@@ -166,6 +171,15 @@ export function WorkspaceSurface({
           onOpenCommitFile={onOpenCommitFile}
           onSearchHandle={onGitHistorySearchHandle}
         />
+      </div>
+      <div
+        className={cn(
+          "absolute inset-0",
+          !isMediaTab && "invisible pointer-events-none",
+        )}
+        aria-hidden={!isMediaTab}
+      >
+        <MediaStack tabs={tabs} activeId={activeId} onUpdateTab={onUpdateTab} />
       </div>
     </div>
   );

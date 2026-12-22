@@ -9,11 +9,19 @@
  * has no session yet.
  *
  * For an unbound tab, the first resolution binds it: the Claude CLI at the
- * terminal of the focused pane decides first (the session named on its
- * command line, else the one it has written since it started), then the most
- * recent real session of the tab's directory across every transcript root,
- * then the newest TUI session of the mirror. Whatever the chain first
- * resolves becomes the tab's session and the lookups stop.
+ * terminal of the focused pane decides first (the session the harness's
+ * registry says it drives, else the one named on its command line, else the
+ * one it has written since it started), then the most recent real session of
+ * the tab's directory across every transcript root, then the newest TUI
+ * session of the mirror. Whatever the chain first resolves becomes the tab's
+ * session and the lookups stop.
+ *
+ * The registry comes before what the CLI wrote because what it wrote is a
+ * guess: measured 21/12, with two background agents running in a tab, a
+ * sub-agent's tool launched a headless auditor in the same folder, its
+ * transcript became the folder's newest, and the tab followed the auditor
+ * (the box read 0). The host no longer lets that guess name a session born
+ * headless either.
  */
 
 import { ptyIdForLeaf } from "@/modules/terminal";
@@ -84,6 +92,14 @@ export type ClaudeProcess = {
   pid: number;
   /** Session named on the command line; null when the CLI picks its own. */
   session: string | null;
+  /**
+   * The session the harness says the CLI drives now, from its own registry of
+   * live processes (read by the host, verified against the process's start
+   * time): it follows a `/clear` and a resume made inside the TUI, where the
+   * command line keeps the one the CLI was started with. Absent when the host
+   * or the harness does not say.
+   */
+  driving?: string | null;
   /** Its `CLAUDE_CONFIG_DIR`: the transcripts live under `<config_dir>/projects`. */
   config_dir: string | null;
   /** When the process started, in epoch milliseconds. */
@@ -132,8 +148,11 @@ export async function claudeOfPane(
 
 /**
  * The session the CLI of the pane is writing: the newest of its directory
- * written since the process started, under its own config dir only. Null
- * while it has written none.
+ * written since the process started, under its own config dir only, that was
+ * not born headless (the host drops those: a tool's `claude -p` in the same
+ * folder is no session of the pane's CLI). Null while it has written none.
+ * Asked only when neither the harness's registry nor the command line says
+ * which session the CLI drives.
  */
 export async function sessionWrittenBy(
   cwd: string,
@@ -264,7 +283,8 @@ const NO_LIVE: LiveResolution = { leafId: null, session: null, why: null };
  * Keeps "the session the Claude of this pane drives" fresh for one pane at
  * a time, outside React so the timing can be tested. The pane's terminal is
  * asked every few seconds whether or not the pane is anchored; the disk is
- * read only while a CLI is there and names no session.
+ * read only while a CLI is there and neither its registry nor its command
+ * line names a session.
  */
 export class LiveResolver {
   private readonly lookups: LiveLookups;
@@ -309,8 +329,12 @@ export class LiveResolver {
       try {
         const live = await this.lookups.process(leafId);
         if (alive !== this.alive) return;
-        if (live?.session) {
-          next.session = live.session;
+        // What the CLI drives now comes from the harness's registry, before
+        // what its command line named at its start (measured 21/12: the
+        // registry follows a `/clear` and a resume; the command line does not).
+        const drives = live?.driving || live?.session || null;
+        if (drives) {
+          next.session = drives;
           next.why = "live-process";
         } else if (live) {
           const written = await this.lookups.written(cwd, live);

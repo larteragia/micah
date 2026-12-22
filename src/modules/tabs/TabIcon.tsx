@@ -10,8 +10,10 @@ import {
   CheckmarkCircle01Icon,
   Clock01Icon,
   ComputerTerminal02Icon,
+  Film01Icon,
   GitCompareIcon,
   Globe02Icon,
+  Image01Icon,
   IncognitoIcon,
   Message02Icon,
 } from "@hugeicons/core-free-icons";
@@ -87,6 +89,16 @@ export function TabIcon({ tab }: { tab: Tab }) {
     return (
       <HugeiconsIcon
         icon={GitCompareIcon}
+        size={14}
+        strokeWidth={2}
+        className="shrink-0"
+      />
+    );
+  }
+  if (tab.kind === "media") {
+    return (
+      <HugeiconsIcon
+        icon={tab.tipo === "video" ? Film01Icon : Image01Icon}
         size={14}
         strokeWidth={2}
         className="shrink-0"

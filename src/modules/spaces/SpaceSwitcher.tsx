@@ -74,6 +74,7 @@ function subtitleFor(tab: Tab): string | null {
     const segs = tab.path.split(/[\\/]/).filter(Boolean);
     return segs.slice(-2, -1)[0] ?? null;
   }
+  if (tab.kind === "media") return tab.nome;
   return null;
 }
 

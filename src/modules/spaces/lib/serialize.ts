@@ -1,3 +1,11 @@
+import {
+  type MediaTipo,
+  nomeInicial,
+  normalizarNome,
+  ORIENTACOES,
+  type Orientacao,
+  TITULO_DA_ABA,
+} from "@/modules/media/lib/edicao";
 import { isClaudeSessionId } from "@/modules/terminal/lib/claudeResume";
 import {
   isLeaf,
@@ -8,6 +16,7 @@ import {
 import type {
   EditorTab,
   MarkdownTab,
+  MediaTab,
   PreviewTab,
   Tab,
   TerminalTab,
@@ -38,6 +47,14 @@ export type SerializedTab = (
   | { kind: "editor"; path: string }
   | { kind: "preview"; url: string }
   | { kind: "markdown"; path: string }
+  | {
+      kind: "media";
+      tipo: MediaTipo;
+      nome: string;
+      orientacao: Orientacao;
+      /** Absent when the app closed before the project folder was created. */
+      caminho?: string;
+    }
 ) & { pane?: "left" };
 
 function basename(path: string): string {
@@ -77,6 +94,7 @@ export function isSerializableTab(tab: Tab): boolean {
     case "editor":
     case "preview":
     case "markdown":
+    case "media":
       return true;
     default:
       return false;
@@ -100,6 +118,14 @@ function serializeTab(tab: Tab): SerializedTab | null {
       return { kind: "preview", url: tab.url };
     case "markdown":
       return { kind: "markdown", path: tab.path };
+    case "media":
+      return {
+        kind: "media",
+        tipo: tab.tipo,
+        nome: tab.nome,
+        orientacao: tab.orientacao,
+        ...(tab.caminho !== undefined && { caminho: tab.caminho }),
+      };
     default:
       return null;
   }
@@ -250,6 +276,27 @@ function hydrateTab(
         title: basename(s.path),
         path: s.path,
       } satisfies MarkdownTab;
+    case "media": {
+      // An unknown type has no screen to open; anything else is repaired here
+      // and corrected by `edicao.json` once the project loads.
+      if (s.tipo !== "video" && s.tipo !== "imagem") return null;
+      const orientacoes = ORIENTACOES[s.tipo];
+      return {
+        id: allocId(),
+        kind: "media",
+        spaceId,
+        cold: true,
+        tipo: s.tipo,
+        title: TITULO_DA_ABA[s.tipo],
+        nome:
+          (typeof s.nome === "string" && normalizarNome(s.nome)) ||
+          nomeInicial(s.tipo),
+        orientacao: orientacoes.includes(s.orientacao)
+          ? s.orientacao
+          : orientacoes[0],
+        ...(typeof s.caminho === "string" && { caminho: s.caminho }),
+      } satisfies MediaTab;
+    }
     default:
       return null;
   }

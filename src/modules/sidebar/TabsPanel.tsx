@@ -20,6 +20,8 @@ import {
 } from "@/modules/editor/lib/languageDefinitions";
 import { resolveDisplayName } from "@/modules/editor/lib/languageResolver";
 import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
+import type { MediaTipo } from "@/modules/media/lib/edicao";
+import { MediaButtons } from "@/modules/media/MediaButtons";
 import {
   NewTabMenu,
   TabIcon,
@@ -57,11 +59,13 @@ type Props = {
   onNewPreview: () => void;
   onNewEditor: () => void;
   onNewGitGraph: () => void;
+  onNewMedia: (tipo: MediaTipo) => void;
   onLaunchAgents: (request: AgentLaunchRequest) => void;
 };
 
-/** The second line of a row: cwd for terminals, path/url for everything else. */
+/** The second line of a row: cwd for terminals, the project for media tabs, path/url for the rest. */
 export function tabSubtitle(tab: Tab, home: string | null): string {
+  if (tab.kind === "media") return tab.nome;
   const raw =
     tab.kind === "terminal"
       ? tab.cwd
@@ -115,6 +119,7 @@ export function TabsPanel({
   onNewPreview,
   onNewEditor,
   onNewGitGraph,
+  onNewMedia,
   onLaunchAgents,
 }: Props) {
   const [query, setQuery] = useState("");
@@ -189,6 +194,14 @@ export function TabsPanel({
           onLaunchAgents={onLaunchAgents}
         />
       </div>
+
+      <MediaButtons
+        onNew={(tipo) => {
+          // A search still typed would hide the tab that was just created.
+          setQuery("");
+          onNewMedia(tipo);
+        }}
+      />
 
       <div
         ref={listRef}
@@ -269,7 +282,7 @@ export function TabsPanel({
                 "group relative mb-1 flex cursor-pointer items-center gap-2 rounded-lg border px-2 py-2 text-left outline-none transition-colors duration-[var(--dur-base)]",
                 "focus-visible:ring-2 focus-visible:ring-primary/40",
                 isActive
-                  ? "border-primary/40 bg-foreground/[0.07] text-foreground dark:bg-foreground/[0.09]"
+                  ? "border-primary/70 bg-primary/10 text-foreground"
                   : "border-transparent text-muted-foreground hover:bg-foreground/[0.045] hover:text-foreground",
                 draggingId === t.id && "opacity-50",
               )}
@@ -389,6 +402,7 @@ export function TabsPanel({
                     <span
                       className={cn(
                         "truncate text-[12px] font-medium",
+                        t.kind === "media" && "font-semibold",
                         isPreview && "italic",
                       )}
                     >

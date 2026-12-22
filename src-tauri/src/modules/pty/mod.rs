@@ -239,8 +239,9 @@ pub async fn pty_open(
 pub struct AbaStatus {
     pub session: bool,
     pub claude: bool,
-    /// Session id the live Claude drives: named on its command line, else
-    /// claimed from the transcripts it has written since it started.
+    /// Session id the live Claude drives: the one the harness's registry
+    /// names for it, else the one its command line names, else claimed from
+    /// the transcripts it has written since it started.
     pub claude_session: Option<String>,
     /// tmux's own pane cwd tracking (the OSC 7 that never crosses tmux).
     pub cwd: Option<String>,
@@ -271,9 +272,11 @@ pub async fn pty_aba_status(keys: Vec<String>) -> Vec<AbaStatus> {
             .map(|key| {
                 let session = aba::session_exists(key) && aba::enabled();
                 let claude = if session { claudes.get(key).cloned() } else { None };
+                // The harness's registry first, the command line when it says
+                // nothing: the same order as every reader of a live claude.
                 let claude_session = claude
                     .as_ref()
-                    .and_then(|c| c.session.clone())
+                    .and_then(|c| c.drives().map(str::to_string))
                     .or_else(|| claimed_for(&claude));
                 AbaStatus {
                     session,
@@ -288,8 +291,9 @@ pub async fn pty_aba_status(keys: Vec<String>) -> Vec<AbaStatus> {
     .unwrap_or_default()
 }
 
-/// The transcript claim for a claude whose command line names nothing, in
-/// the pane's own cwd — the same doctrine the cross-pane pick guard uses.
+/// The transcript claim for a claude that names no session (neither its
+/// registry nor its command line does), in the pane's own cwd: the same
+/// doctrine the cross-pane pick guard uses.
 fn claimed_for(claude: &Option<claude_proc::ClaudeProcess>) -> Option<String> {
     let process = claude.as_ref()?;
     let home = dirs::home_dir()?;

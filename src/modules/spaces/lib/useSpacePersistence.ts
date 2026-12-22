@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { Tab } from "@/modules/tabs";
 import { activeTabIndexIn, serializeTabs } from "./serialize";
-import { saveState } from "./store";
+import { saveState, saveToDisk } from "./store";
 import { useSpaces } from "./useSpaces";
 
 const DEBOUNCE_MS = 3000;
@@ -22,12 +22,16 @@ type LastWrite = {
   activeTabIndex: number;
 };
 
+/**
+ * Returns `saveNow`, to be awaited before the window closes: a write that
+ * starts while the page unloads does not reach the host.
+ */
 export function useSpacePersistence({
   tabs,
   activeId,
   activeSpaceId,
   enabled,
-}: Params) {
+}: Params): () => Promise<void> {
   const last = useRef<Map<string, LastWrite>>(new Map());
   const seeded = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -44,7 +48,8 @@ export function useSpacePersistence({
     }
   }
 
-  const flush = useCallback((snap: Snapshot) => {
+  const flush = useCallback(async (snap: Snapshot) => {
+    const writes: Promise<void>[] = [];
     const groups = new Map<string, Tab[]>();
     for (const t of snap.tabs) {
       const arr = groups.get(t.spaceId);
@@ -67,8 +72,9 @@ export function useSpacePersistence({
         continue;
       }
       last.current.set(spaceId, { json, activeTabIndex });
-      void saveState(spaceId, { tabs: serialized, activeTabIndex });
+      writes.push(saveState(spaceId, { tabs: serialized, activeTabIndex }));
     }
+    await Promise.all(writes);
   }, []);
 
   useEffect(() => {
@@ -77,7 +83,7 @@ export function useSpacePersistence({
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;
-      flush(snap);
+      void flush(snap);
     }, DEBOUNCE_MS);
     return () => {
       if (timer.current) clearTimeout(timer.current);
@@ -87,9 +93,9 @@ export function useSpacePersistence({
   useEffect(() => {
     if (!enabled) return;
     const onHidden = () => {
-      if (document.visibilityState === "hidden") flush(latest.current);
+      if (document.visibilityState === "hidden") void flush(latest.current);
     };
-    const onLeave = () => flush(latest.current);
+    const onLeave = () => void flush(latest.current);
     document.addEventListener("visibilitychange", onHidden);
     window.addEventListener("blur", onLeave);
     window.addEventListener("beforeunload", onLeave);
@@ -97,7 +103,13 @@ export function useSpacePersistence({
       document.removeEventListener("visibilitychange", onHidden);
       window.removeEventListener("blur", onLeave);
       window.removeEventListener("beforeunload", onLeave);
-      flush(latest.current);
+      void flush(latest.current);
     };
+  }, [enabled, flush]);
+
+  return useCallback(async () => {
+    if (!enabled) return;
+    await flush(latest.current);
+    await saveToDisk();
   }, [enabled, flush]);
 }

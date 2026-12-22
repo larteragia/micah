@@ -17,6 +17,19 @@ function terminal(id: number, cwd: string, customTitle?: string): Tab {
   } as unknown as Tab;
 }
 
+function media(nome: string): Tab {
+  return {
+    id: 9,
+    kind: "media",
+    spaceId: "default",
+    tipo: "video",
+    title: "Vídeo / Filme",
+    nome,
+    orientacao: "16:9",
+    caminho: "sem-cliente/natal-em-casa",
+  };
+}
+
 describe("shortenPath", () => {
   it("collapses the home prefix to ~", () => {
     expect(shortenPath("C:\\Users\\Zigzag", HOME)).toBe("~");
@@ -43,6 +56,11 @@ describe("tabSubtitle", () => {
       "~/projetos",
     );
   });
+
+  it("uses the project name of a media tab, as written", () => {
+    expect(tabSubtitle(media("Natal em casa"), HOME)).toBe("Natal em casa");
+    expect(tabSubtitle(media("Antes\\Depois"), HOME)).toBe("Antes\\Depois");
+  });
 });
 
 describe("matchesTabQuery", () => {
@@ -62,5 +80,12 @@ describe("matchesTabQuery", () => {
 
   it("rejects a miss", () => {
     expect(matchesTabQuery(tab, HOME, "nope")).toBe(false);
+  });
+
+  it("finds a media tab by the project name and by its fixed title", () => {
+    const aba = media("Natal em casa");
+    expect(matchesTabQuery(aba, HOME, "natal")).toBe(true);
+    expect(matchesTabQuery(aba, HOME, "vídeo")).toBe(true);
+    expect(matchesTabQuery(aba, HOME, "carrossel")).toBe(false);
   });
 });

@@ -122,13 +122,15 @@ export function projectLabel(cwd: string): string {
  * The tab the panel is about: the active tab when it is a terminal. A file
  * tab opened from the panel does not break the binding: the panel stays on
  * the last terminal tab that was active, so clicking a title and reading the
- * file in the middle keeps the list on screen.
+ * file in the middle keeps the list on screen. A media tab is a project of its
+ * own: while it is active the panel is about no terminal.
  */
 export function scopeTabId(
   activeTab: Pick<Tab, "id" | "kind"> | undefined,
   lastTerminalTabId: number | null,
 ): number | null {
   if (activeTab?.kind === "terminal") return activeTab.id;
+  if (activeTab?.kind === "media") return null;
   return lastTerminalTabId;
 }
 

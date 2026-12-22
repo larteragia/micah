@@ -3,9 +3,11 @@ import babel from "@rolldown/plugin-babel";
 import { defaultExclude } from "vitest/config";
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { defineConfig, type PluginOption, type UserConfig } from "vite";
 import Inspect from "vite-plugin-inspect";
+import { keepReachableIcons } from "./src/modules/explorer/lib/reachableIcons.ts";
 
 const host = process.env.TAURI_DEV_HOST;
 const rootDir = import.meta.dirname;
@@ -17,9 +19,33 @@ const analyze = process.env.ANALYZE === "true";
 // `pnpm dev` from paying its transform-tracking overhead on every run.
 const inspectGraph = process.env.INSPECT === "true";
 
+// One copy of marked in the bundle: the 17 that streamdown already resolves.
+const markedDir = path.resolve(
+  realpathSync(path.resolve(rootDir, "node_modules/streamdown")),
+  "../marked",
+);
+
+// Same for the AI SDK core: the patch the Anthropic provider resolves, not the
+// older one some providers still pin. Both expose the same API.
+const aiSdkDir = path.resolve(
+  realpathSync(path.resolve(rootDir, "node_modules/@ai-sdk/anthropic")),
+  "..",
+);
+
+// Icons no file or folder name maps to never reach the bundle.
+const reachableIcons: PluginOption = {
+  name: "micah:reachable-icons",
+  enforce: "pre",
+  transform(code, id) {
+    if (!/[\\/]catppuccin[\\/]icons\.json$/.test(id)) return null;
+    return { code: JSON.stringify(keepReachableIcons(JSON.parse(code))), map: null };
+  },
+};
+
 // https://vite.dev/config/
 export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
   plugins: [
+    reachableIcons,
     babel({
       presets: [reactCompilerPreset({ target: "19" })],
     }),
@@ -50,6 +76,17 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
         rootDir,
         "./src/modules/lsp/lib/protocolShim.ts",
       ),
+      "@ai-sdk/gateway": path.resolve(
+        rootDir,
+        "./src/modules/ai/lib/gatewayShim.ts",
+      ),
+      marked: markedDir,
+      "@ai-sdk/provider-utils/test": path.resolve(
+        aiSdkDir,
+        "provider-utils/dist/test/index.mjs",
+      ),
+      "@ai-sdk/provider-utils": path.resolve(aiSdkDir, "provider-utils"),
+      "@ai-sdk/provider": path.resolve(aiSdkDir, "provider"),
     },
   },
   build: {
@@ -148,6 +185,10 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
     // suite). Extending the defaults (not replacing them) keeps .git and
     // friends excluded too.
     exclude: [...defaultExclude, "**/dist/**", "src-tauri/**"],
+    // Inlined so the aliases above apply to them in tests as in the bundle.
+    server: {
+      deps: { inline: [/[\\/]node_modules[\\/](ai|@ai-sdk)[\\/]/, "codemirror-languageserver"] },
+    },
   },
   clearScreen: false,
   server: {

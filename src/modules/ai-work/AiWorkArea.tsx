@@ -670,7 +670,7 @@ function PeekRows({
  * scrolls. `zone` and `list` mark the body, which is what the proof reads.
  * Without a title the body is the whole section (an empty state fills it).
  */
-function Section({
+export function Section({
   title,
   count = 0,
   live = false,

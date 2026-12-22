@@ -4,6 +4,7 @@ pub mod fs;
 pub mod git;
 pub mod history;
 pub mod lsp;
+pub mod media;
 pub mod net;
 pub mod ponte;
 pub mod proc;

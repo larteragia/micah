@@ -7,12 +7,17 @@
 //! itself (a wrapper script) announces nothing, and the anchor outlives the
 //! CLI on purpose. So a pane can stay anchored to a conversation it no longer
 //! runs while another one answers in it. The process at the terminal is the
-//! one fact that cannot go stale: the session named on its command line,
-//! else whatever it has written since it started, under its own config dir.
+//! one fact that cannot go stale: the session the harness's registry says it
+//! drives (`driving`: it follows a `/clear` and a resume), the session named on
+//! its command line, else whatever it has written since it started, under its
+//! own config dir. The last one is a guess, and a session a tool launched in
+//! the same folder beats it: measured 21/12, the panel of a tab followed the
+//! transcript of an auditor a sub-agent had launched there, and its two
+//! background agents were gone from the box.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -22,13 +27,29 @@ use super::agent_detect::is_uuid;
 pub struct ClaudeProcess {
     pub pid: u32,
     /// Session named on the command line (`--resume`, `--session-id`); none
-    /// when the CLI picks its own.
+    /// when the CLI picks its own. What the process was told at its start: it
+    /// says nothing of a session resumed inside the TUI since.
     pub session: Option<String>,
+    /// The session the harness says the process drives now: `sessionId` of its
+    /// registry `<config>/sessions/<pid>.json`, read only when the line is
+    /// this process's (`registry_driving`). None when the harness writes none.
+    /// It feeds what the panel follows, never what is trusted: the trust of a
+    /// folder is still decided by the command line alone.
+    pub driving: Option<String>,
     /// `CLAUDE_CONFIG_DIR` of the process: its transcripts live under
     /// `<config_dir>/projects`.
     pub config_dir: Option<String>,
     /// When the process started, in epoch milliseconds.
     pub started_ms: u64,
+}
+
+impl ClaudeProcess {
+    /// The session the process drives now: what the harness's registry says,
+    /// else what its command line named. One order for every reader (the
+    /// claims of the live claudes, the anchor of a tmux pane).
+    pub fn drives(&self) -> Option<&str> {
+        self.driving.as_deref().or(self.session.as_deref())
+    }
 }
 
 fn program_name(arg: &str) -> &str {
@@ -146,6 +167,10 @@ const REGISTRY_SNIFF: u64 = 8192;
 /// when it names a session.
 pub(crate) fn registry_session(bytes: &[u8]) -> Option<String> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    registry_value_session(&value)
+}
+
+fn registry_value_session(value: &serde_json::Value) -> Option<String> {
     value
         .get("sessionId")
         .and_then(|s| s.as_str())
@@ -153,17 +178,39 @@ pub(crate) fn registry_session(bytes: &[u8]) -> Option<String> {
         .map(|s| s.to_ascii_lowercase())
 }
 
-fn registry_session_of(config_dir: &Path, pid: u32) -> Option<String> {
+/// The registry line of `pid` under its own bound: `None` when there is none
+/// or when it is not the size of a registry line.
+fn registry_line(config_dir: &Path, pid: u32) -> Option<Vec<u8>> {
     let mut file = std::fs::File::open(config_dir.join("sessions").join(format!("{pid}.json"))).ok()?;
     let mut buf = Vec::new();
     (&mut file)
         .take(REGISTRY_SNIFF + 1)
         .read_to_end(&mut buf)
         .ok()?;
-    if buf.len() as u64 > REGISTRY_SNIFF {
-        return None;
+    (buf.len() as u64 <= REGISTRY_SNIFF).then_some(buf)
+}
+
+fn registry_session_of(config_dir: &Path, pid: u32) -> Option<String> {
+    registry_line(config_dir, pid).and_then(|bytes| registry_session(&bytes))
+}
+
+/// `sessionId` of the registry line of `pid` when the line is the one of the
+/// process whose start time, in clock ticks, is `start_ticks`: the line's own
+/// `procStart` (measured 21/12 on 2.1.354: equal to field 22 of
+/// `/proc/<pid>/stat` in every live line) is that, or the line says none. A
+/// line that names another start was left by an earlier process that had the
+/// same pid: it is another's, and names nothing here.
+fn registry_driving(config_dir: &Path, pid: u32, start_ticks: u64) -> Option<String> {
+    let bytes = registry_line(config_dir, pid)?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    match value
+        .get("procStart")
+        .and_then(|p| p.as_str())
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        Some(written) if written != start_ticks => None,
+        _ => registry_value_session(&value),
     }
-    registry_session(&buf)
 }
 
 /// The session the command line names. `--resume` and `--session-id` take
@@ -225,6 +272,10 @@ fn parse_stat(stat: &str) -> Option<ProcRow> {
 struct ProcessFacts {
     args: Vec<String>,
     config_dir: Option<String>,
+    /// Where the harness keeps the registry of the process's own config dir:
+    /// its `CLAUDE_CONFIG_DIR`, else the default `~/.claude`. None when there
+    /// is no home to read it from.
+    registry_dir: Option<PathBuf>,
 }
 
 /// How much of a process tree is walked: the CLI sits right under the job
@@ -265,6 +316,10 @@ fn claude_in_tree(
                 return Some(ClaudeProcess {
                     pid,
                     session: session_arg(&facts.args),
+                    driving: facts
+                        .registry_dir
+                        .as_deref()
+                        .and_then(|dir| registry_driving(dir, pid, row.start_ticks)),
                     config_dir: facts.config_dir,
                     started_ms: boot_ms + row.start_ticks * tick_ms,
                 });
@@ -281,7 +336,7 @@ fn claude_in_tree(
 mod linux {
     use std::collections::{HashMap, HashSet};
     use std::os::unix::fs::MetadataExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::{
         ClaudeExecutor, ClaudeProcess, MAX_ANCESTORS, ProcessFacts, ProcRow, claude_in_tree,
@@ -345,9 +400,16 @@ mod linux {
 
     fn facts(pid: u32) -> Option<ProcessFacts> {
         let args = cmdline_of(pid)?;
+        let config_dir = config_dir_of(pid);
         Some(ProcessFacts {
             args,
-            config_dir: config_dir_of(pid),
+            registry_dir: Some(
+                config_dir
+                    .clone()
+                    .map(PathBuf::from)
+                    .or_else(|| dirs::home_dir().map(|home| home.join(".claude")))?,
+            ),
+            config_dir,
         })
     }
 
@@ -663,6 +725,7 @@ mod tests {
             cmdlines.get(&pid).map(|a| ProcessFacts {
                 args: a.clone(),
                 config_dir: config.get(&pid).cloned().flatten(),
+                registry_dir: None,
             })
         };
         // Boot at 1_700_000_000 s, 100 ticks a second: pid 11 started at
@@ -673,6 +736,7 @@ mod tests {
             ClaudeProcess {
                 pid: 11,
                 session: None,
+                driving: None,
                 config_dir: Some("/home/u/.claude-micah".to_string()),
                 started_ms: 1_700_000_006_000,
             }
@@ -856,8 +920,123 @@ mod tests {
             (pid > 0).then(|| ProcessFacts {
                 args: args(&["bash"]),
                 config_dir: None,
+                registry_dir: None,
             })
         };
         assert_eq!(claude_in_tree(&table, 10, 0, 10, facts), None);
+    }
+
+    // ---- the session the harness's registry says the process drives -------
+
+    /// The registry line is the word of the harness only while it is the one
+    /// of the process the table read (shapes measured 21/12 on 2.1.354).
+    #[test]
+    fn the_registry_line_is_read_only_while_it_is_the_live_process_s() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".claude");
+        std::fs::create_dir_all(config.join("sessions")).unwrap();
+        let write = |pid: u32, body: String| {
+            std::fs::write(config.join("sessions").join(format!("{pid}.json")), body).unwrap();
+        };
+        let line = |proc_start: &str| {
+            format!(
+                r#"{{"pid":11,"sessionId":"{SESSION}","cwd":"/home/u/projeto","startedAt":1797894400983,"procStart":"{proc_start}","status":"busy"}}"#
+            )
+        };
+        // Start time equal to the table's: the line is this process's.
+        write(11, line("805267"));
+        assert_eq!(registry_driving(&config, 11, 805267), Some(SESSION.to_string()));
+        // Another start: the line was left by an earlier process with the same pid.
+        assert_eq!(registry_driving(&config, 11, 805268), None);
+        // No line for that pid.
+        assert_eq!(registry_driving(&config, 12, 805267), None);
+        // A harness that writes no start time is believed as before: nothing
+        // proves the line another's (the decision of 21/12, card
+        // aiwork-bg-agentes; the harness cleans the line when a process exits).
+        write(13, format!(r#"{{"pid":13,"sessionId":"{SESSION}"}}"#));
+        assert_eq!(registry_driving(&config, 13, 805267), Some(SESSION.to_string()));
+        write(14, format!(r#"{{"pid":14,"sessionId":"{SESSION}","procStart":805267}}"#));
+        assert_eq!(registry_driving(&config, 14, 805268), Some(SESSION.to_string()));
+        // Not a session, not JSON, torn: nothing.
+        write(15, r#"{"pid":15,"sessionId":"main","procStart":"805267"}"#.to_string());
+        assert_eq!(registry_driving(&config, 15, 805267), None);
+        write(16, r#"{"pid":16,"sessionId":"3f8a1"#.to_string());
+        assert_eq!(registry_driving(&config, 16, 805267), None);
+    }
+
+    /// Every reader asks the process the same way: the registry's session
+    /// first, the command line's when there is none.
+    #[test]
+    fn the_session_a_process_drives_is_asked_of_it_in_one_order() {
+        let mut process = ClaudeProcess {
+            pid: 11,
+            session: Some("11111111-2222-3333-4444-555555555555".to_string()),
+            driving: Some(SESSION.to_string()),
+            config_dir: None,
+            started_ms: 0,
+        };
+        assert_eq!(process.drives(), Some(SESSION));
+        process.driving = None;
+        assert_eq!(
+            process.drives(),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
+        process.session = None;
+        assert_eq!(process.drives(), None);
+    }
+
+    /// A CLI that names no session on its command line is still known by the
+    /// session its registry says it drives; the command line keeps saying
+    /// nothing (the folder trust of `retomar` reads only that).
+    #[test]
+    fn a_cli_that_names_nothing_drives_the_session_of_its_registry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".claude-micah");
+        std::fs::create_dir_all(config.join("sessions")).unwrap();
+        let table = vec![
+            ProcRow { pid: 10, ppid: 1, start_ticks: 500 },
+            ProcRow { pid: 11, ppid: 10, start_ticks: 600 },
+        ];
+        let config_text = config.to_string_lossy().into_owned();
+        // Each search says whether the process has a registry to read from.
+        let find = |registry: Option<PathBuf>| {
+            let text = config_text.clone();
+            claude_in_tree(&table, 10, 1_700_000_000_000, 10, move |pid: u32| {
+                (pid == 11).then(|| ProcessFacts {
+                    args: args(&["claude", "--effort", "high"]),
+                    config_dir: Some(text.clone()),
+                    registry_dir: registry.clone(),
+                })
+            })
+            .unwrap()
+        };
+        let sessions = |found: ClaudeProcess| {
+            (found.session, found.driving)
+        };
+        // Before the harness writes its line (measured: it does so right after
+        // the process starts) there is nothing to go by but the old guess.
+        assert_eq!(sessions(find(Some(config.clone()))), (None, None));
+        let line = config.join("sessions").join("11.json");
+        std::fs::write(
+            &line,
+            format!(r#"{{"pid":11,"sessionId":"{SESSION}","procStart":"600","status":"busy"}}"#),
+        )
+        .unwrap();
+        let found = find(Some(config.clone()));
+        assert_eq!(found.pid, 11);
+        assert_eq!(
+            sessions(found),
+            (None, Some(SESSION.to_string())),
+            "the registry says the session; the command line still names nothing"
+        );
+        // A process with no home to read a registry from: only the command line.
+        assert_eq!(sessions(find(None)), (None, None));
+        // The line of another start (the pid was used before) names nobody.
+        std::fs::write(
+            &line,
+            format!(r#"{{"pid":11,"sessionId":"{SESSION}","procStart":"599"}}"#),
+        )
+        .unwrap();
+        assert_eq!(sessions(find(Some(config.clone()))), (None, None));
     }
 }

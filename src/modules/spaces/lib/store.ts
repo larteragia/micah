@@ -62,6 +62,11 @@ export async function saveState(id: string, state: SpaceState): Promise<void> {
   await store.set(stateKey(id), state);
 }
 
+/** Writes the file now, without waiting for the autosave. */
+export async function saveToDisk(): Promise<void> {
+  await store.save();
+}
+
 export async function deleteSpaceData(id: string): Promise<void> {
   await store.delete(stateKey(id));
 }
