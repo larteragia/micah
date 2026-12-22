@@ -40,9 +40,6 @@ const ROOT = {
   version: "2.1.355",
 };
 
-const swap = (text: string, session: string, task: string, call: string) =>
-  text.split(OTHER).join(session).split("bt1").join(task).split("call_t1").join(call);
-
 const callRow = (session: string, call: string, description: string, minutes: number): string =>
   JSON.stringify({
     ...ROOT,
@@ -74,7 +71,7 @@ const dispatch = (session: string, task: string, call: string, minutes: number):
 
 /** The end note as the harness records it mid-turn: a queued-command
  * attachment whose prompt carries it (measured 22/12, 42f447c6/209713e1). */
-const notice = (session: string, task: string, call: string, minutes: number): string =>
+const notice = (_session: string, task: string, call: string, minutes: number): string =>
   JSON.stringify({
     parentUuid: null,
     isSidechain: false,
