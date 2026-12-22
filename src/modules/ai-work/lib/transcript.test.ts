@@ -491,4 +491,84 @@ describe("parseTranscriptLine", () => {
       kind: "noise",
     });
   });
+
+  // The end of a background task of the session itself, absorbed mid-turn,
+  // is recorded only as a queued-command attachment (measured 22/12: every
+  // task whose note landed only here stayed in the background box forever).
+  const attachment = (prompt: string, commandMode = "task-notification") =>
+    JSON.stringify({
+      type: "attachment",
+      parentUuid: "u1",
+      uuid: "a1",
+      timestamp: TS,
+      attachment: {
+        type: "queued_command",
+        prompt,
+        source_uuid: "s1",
+        delivery_id: "d1",
+        commandMode,
+        origin: { kind: "task-notification", producer: "session-task" },
+        rowSource: "recorded",
+        runId: "r1",
+        timestamp: TS,
+      },
+    });
+
+  it("a task notification absorbed mid-turn arrives as a queued-command attachment", () => {
+    expect(
+      parseTranscriptLine(
+        attachment(
+          `<task-notification>\n<task-id>bh5q69gu4</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<output-file>/tmp/tasks/bh5q69gu4.output</output-file>\n<status>completed</status>\n<summary>Background command "tarefa" completed (exit code 0)</summary>\n</task-notification>`,
+        ),
+      ),
+    ).toEqual({
+      kind: "notice",
+      notice: "task-notification",
+      taskId: "bh5q69gu4",
+      status: "completed",
+      toolUseId: "toolu_1",
+      ts: TS,
+    });
+  });
+
+  it("the attachment prompt is read past a preamble, like the meta line's", () => {
+    expect(
+      parseTranscriptLine(
+        attachment(
+          `Aviso do sistema, não é mensagem do usuário.\n<task-notification>\n<task-id>bh5q69gu4</task-id>\n<status>killed</status>\n</task-notification>`,
+        ),
+      ),
+    ).toEqual({
+      kind: "notice",
+      notice: "task-notification",
+      taskId: "bh5q69gu4",
+      status: "killed",
+      ts: TS,
+    });
+  });
+
+  it("an attachment that is not a task notification is noise", () => {
+    // A queued person's prompt rides in the same line type.
+    expect(
+      parseTranscriptLine(attachment("olá, continue", "prompt")),
+    ).toEqual({ kind: "noise" });
+    expect(
+      parseTranscriptLine(attachment("sem a nota do harness", "task-notification")),
+    ).toEqual({ kind: "noise" });
+    expect(parseTranscriptLine(attachment(""))).toEqual({ kind: "noise" });
+  });
+
+  it("a queue-operation line stays noise: the attachment already carries the note", () => {
+    expect(
+      parseTranscriptLine(
+        JSON.stringify({
+          type: "queue-operation",
+          operation: "remove",
+          timestamp: TS,
+          content: "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>",
+          reason: "absorbed_mid_turn",
+        }),
+      ),
+    ).toEqual({ kind: "noise" });
+  });
 });

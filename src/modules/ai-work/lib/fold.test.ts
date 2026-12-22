@@ -1431,6 +1431,25 @@ describe("an agent that ended its turn waiting for a command of its own", () => 
         backgroundOutputPath: `/tmp/t/${task}.output`,
       },
     });
+  /** The same note, recorded the way the harness queues it mid-turn: a queued-command attachment. Measured 22/12. */
+  const queuedNoticeAt = (task: string, status: string, s: number) =>
+    line({
+      type: "attachment",
+      timestamp: D(s),
+      parentUuid: "u1",
+      uuid: "a1",
+      attachment: {
+        type: "queued_command",
+        prompt: `<task-notification>\n<task-id>${task}</task-id>\n<tool-use-id>v1</tool-use-id>\n<status>${status}</status>\n<summary>Background command "tarefa" completed (exit code 0)</summary>\n</task-notification>`,
+        source_uuid: "s1",
+        delivery_id: "d1",
+        commandMode: "task-notification",
+        origin: { kind: "task-notification", producer: "session-task" },
+        rowSource: "recorded",
+        runId: "r1",
+        timestamp: D(s),
+      },
+    });
   /** The harness waking the sub-agent: a meta line that opens with its preamble. */
   const wakeAt = (task: string, status: string, s: number) =>
     line({
@@ -1492,6 +1511,30 @@ describe("an agent that ended its turn waiting for a command of its own", () => 
       [{ backgroundTaskId: TASK }],
     ])
       expect(backgroundTaskOf(none)).toBeNull();
+  });
+
+  it("the end of a background task absorbed mid-turn arrives as an attachment, and clears the background", () => {
+    // The shape the 22/12 measurement caught: the note rides a queued-command
+    // attachment, never a user line, and today's parser dropped it as noise —
+    // the task stayed out in the background until an hour of idleness.
+    const fold = feedOf(
+      callAt("v1", 10, { command: "vigia", run_in_background: true }),
+      launchedAt("v1", TASK, 11),
+      queuedNoticeAt(TASK, "completed", 40),
+    );
+    expect(fold.background.size).toBe(0);
+    expect(fold.signals).toEqual([
+      { kind: "notice-completed", taskId: TASK, atMs: ms(40) },
+    ]);
+    // A killed task leaves the background too (it is over), with no signal:
+    // the house rule that a kill does not read as a stop stands.
+    const killed = feedOf(
+      callAt("v1", 10, { command: "vigia", run_in_background: true }),
+      launchedAt("v1", TASK, 11),
+      queuedNoticeAt(TASK, "killed", 40),
+    );
+    expect(killed.background.size).toBe(0);
+    expect(killed.signals).toEqual([]);
   });
 
   it("a task without an output path, or with one of another kind, is still a task; the raw command is kept apart, for ties only", () => {

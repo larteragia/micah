@@ -183,6 +183,28 @@ function taskEvent(text: string, ts: string | undefined): TaskNotice | null {
   return notice === null ? null : { ...notice, background: true };
 }
 
+/**
+ * The end of a background task of the session itself, as the harness records
+ * it when the session was mid-turn at the delivery: a queued-command
+ * attachment whose prompt carries the note. Measured 22/12 on a real
+ * session: every task whose note landed only here (never as a user line)
+ * stayed in the background box forever, because the parser dropped the
+ * attachment line as noise. The prompt opens with the note today, but the
+ * preamble lesson of the meta line applies, so the tag is looked up.
+ */
+function attachmentNotice(
+  root: RawRecord,
+  ts: string | undefined,
+): TaskNotice | null {
+  const attachment = asRecord(root.attachment);
+  if (attachment?.commandMode !== "task-notification") return null;
+  const prompt = attachment.prompt;
+  const text = typeof prompt === "string" ? prompt : "";
+  const at = text.indexOf("<task-notification>");
+  if (at === -1) return null;
+  return taskNotice(text.slice(at), ts);
+}
+
 export function parseTranscriptLine(line: string): ParsedLine {
   const trimmed = line.trimStart();
   if (!trimmed.startsWith("{")) return { kind: "noise" };
@@ -196,6 +218,14 @@ export function parseTranscriptLine(line: string): ParsedLine {
   }
   const root = asRecord(parsed);
   if (!root) return { kind: "noise" };
+  if (root.type === "attachment") {
+    const rawTs = meta(root, "timestamp");
+    const notice = attachmentNotice(
+      root,
+      rawTs === undefined ? undefined : normalizeTs(rawTs),
+    );
+    return notice ?? { kind: "noise" };
+  }
   if (root.type !== "user" && root.type !== "assistant")
     return { kind: "noise" };
   const message = asRecord(root.message);
