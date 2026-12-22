@@ -70,6 +70,7 @@ import {
   scopeTabId as pickScopeTabId,
   scopeTabName,
 } from "@/modules/ai-work/lib/sessionPick";
+import { useTabWatch, watchedTabs } from "@/modules/ai-work/lib/tabWatch";
 import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -910,6 +911,13 @@ export default function App() {
   if (activeTerminalTab) lastTerminalTabIdRef.current = activeTerminalTab.id;
   const aiWorkTabId = pickScopeTabId(activeTab, lastTerminalTabIdRef.current);
 
+  // The watch of the other tabs' icons is mounted here, at the root: whatever
+  // view the sidebar shows, and collapsed too, the sessions of the tabs the
+  // panel is not reading are read for their glow. It takes the same tab the
+  // panel takes, so the two never read one tab twice.
+  const watched = useMemo(() => watchedTabs(spaceTabs), [spaceTabs]);
+  useTabWatch(watched, aiWorkPanel.open ? aiWorkTabId : null);
+
   const anchoredLeaves = useMemo(
     () =>
       tabs.flatMap((t) =>
@@ -1736,7 +1744,6 @@ export default function App() {
                         onOverrideLanguage={setOverrideLanguage}
                         onNew={openNewTab}
                         onNewWindow={() => void openNewWindow(activeCwd)}
-                        panelTabId={aiWorkPanel.open ? aiWorkTabId : null}
                         onNewBlock={openNewBlockTab}
                         onNewPrivate={openNewPrivateTab}
                         onNewPreview={() => openPreviewTab("")}

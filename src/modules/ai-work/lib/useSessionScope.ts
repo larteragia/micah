@@ -122,8 +122,14 @@ const START_SLACK_MS = 5000;
  */
 const LOOKUP_LIMIT = 50;
 
-export async function recentSessionOf(cwd: string): Promise<string | null> {
-  const res = await invoke<RecentSession[]>("claude_sessions_recent", {
+/**
+ * The sessions of a directory, newest first, as the host lists them. The
+ * window over their ages is the caller's, read off the mtimes here on the
+ * client: never the host's written-since filter, which drops the sessions
+ * born headless.
+ */
+export async function recentSessionsOf(cwd: string): Promise<RecentSession[]> {
+  return invoke<RecentSession[]>("claude_sessions_recent", {
     cwd,
     limit: LOOKUP_LIMIT,
     // A session another pane's live Claude is writing never feeds the
@@ -131,7 +137,10 @@ export async function recentSessionOf(cwd: string): Promise<string | null> {
     // conversation (incident of 19/12), and the host drops it.
     excludeLive: true,
   });
-  return pickRealSession(res);
+}
+
+export async function recentSessionOf(cwd: string): Promise<string | null> {
+  return pickRealSession(await recentSessionsOf(cwd));
 }
 
 /** The Claude CLI in the foreground of a pane; null when the pane runs none. */

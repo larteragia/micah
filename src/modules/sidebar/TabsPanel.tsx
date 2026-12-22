@@ -15,10 +15,6 @@ import {
 import { cn } from "@/lib/utils";
 import type { AgentLaunchRequest } from "@/modules/agents/lib/launcher";
 import {
-  useTabWatch,
-  watchedTabs,
-} from "@/modules/ai-work/lib/tabWatch";
-import {
   ALL_LANGUAGES,
   EXPOSED_LANGUAGES,
 } from "@/modules/editor/lib/languageDefinitions";
@@ -45,7 +41,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type Props = {
   tabs: Tab[];
@@ -63,8 +59,6 @@ type Props = {
   onNew: () => void;
   /** Open another app window (same process, fresh workspace). */
   onNewWindow: () => void;
-  /** The tab the AI at Work panel is reading; the other tabs are read for their icons. */
-  panelTabId: number | null;
   onNewBlock: () => void;
   onNewPrivate: () => void;
   onNewPreview: () => void;
@@ -125,7 +119,6 @@ export function TabsPanel({
   onOverrideLanguage,
   onNew,
   onNewWindow,
-  panelTabId,
   onNewBlock,
   onNewPrivate,
   onNewPreview,
@@ -135,11 +128,6 @@ export function TabsPanel({
   onLaunchAgents,
 }: Props) {
   const [query, setQuery] = useState("");
-  const rootRef = useRef<HTMLDivElement>(null);
-  // While the column is on screen, the sessions of the tabs the panel is not
-  // reading are read too: their icons glow by the same reading.
-  const watched = useMemo(() => watchedTabs(tabs), [tabs]);
-  useTabWatch(watched, panelTabId, rootRef);
   const listRef = useRef<HTMLDivElement>(null);
   const [draggingId, setDraggingId] = useState<number | null>(null);
   const [dropGap, setDropGap] = useState<number | null>(null);
@@ -183,7 +171,7 @@ export function TabsPanel({
   };
 
   return (
-    <div ref={rootRef} className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-1 border-b border-border/60 px-2 py-1.5">
         <div className="relative flex min-w-0 flex-1 items-center">
           <HugeiconsIcon

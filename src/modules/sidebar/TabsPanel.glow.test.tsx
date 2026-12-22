@@ -60,7 +60,6 @@ function column(tabs: Tab[]): string {
       onNew={() => {}}
       onNewWindow={() => {}}
       onNewMedia={() => {}}
-      panelTabId={null}
       onNewBlock={() => {}}
       onNewPrivate={() => {}}
       onNewPreview={() => {}}
@@ -201,22 +200,20 @@ describe("the glow of a tab's icon in the column of tabs", () => {
   });
 });
 
-describe("how the column is wired to the watch", () => {
+describe("how the watch is wired to the app", () => {
   // The server render does not run effects, so the wiring is read off the source.
   const read = (path: string) => readFileSync(join(__dirname, path), "utf8");
-  it("the column hands the watch the terminals of the person's own and the tab the panel reads", () => {
-    const panel = read("./TabsPanel.tsx");
-    expect(panel).toContain("useMemo(() => watchedTabs(tabs), [tabs])");
-    expect(panel).toContain("useTabWatch(watched, panelTabId, rootRef);");
-    expect(panel).toContain("panelTabId: number | null;");
-    // The column's own element tells the watch whether it is on screen.
-    expect(panel).toContain('<div ref={rootRef} className="flex h-full min-h-0 flex-col">');
-  });
-  it("the app tells the column which tab the panel is reading while it is open", () => {
+  it("the app mounts the watch at its root, with the terminals of the person's own and the tab the panel reads", () => {
     const app = read("../../app/App.tsx");
+    expect(app).toContain("useMemo(() => watchedTabs(spaceTabs), [spaceTabs])");
     expect(app).toContain(
-      "panelTabId={aiWorkPanel.open ? aiWorkTabId : null}",
+      "useTabWatch(watched, aiWorkPanel.open ? aiWorkTabId : null);",
     );
+  });
+  it("the column of tabs no longer mounts the watch: a residual call would stop the app's own at every change of view", () => {
+    const panel = read("./TabsPanel.tsx");
+    expect(panel).not.toContain("useTabWatch");
+    expect(panel).not.toContain("watchedTabs");
   });
 });
 

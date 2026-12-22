@@ -3,9 +3,10 @@
  *
  * The panel reads the session of one tab, while it is open on it. The icon
  * of every other tab glows by the same reading, so somebody has to read
- * those sessions too. This does, while the column of tabs is on screen and
- * only then (a column collapsed to nothing is not: its panel stays mounted
- * with no width, and the watch looks at the width), at a cost of its own:
+ * those sessions too. The app mounts this at its root, whatever view the
+ * sidebar shows (the column of tabs included), so the glow never depends on
+ * a view; a window that is not the one on screen pauses every round. The
+ * reading itself, at a cost of its own:
  *
  * - a tab at rest is asked one metadata request every 15 s, and read whole
  *   every 60 s (the listing of sub-agents and of executors);
@@ -16,7 +17,9 @@
  *
  * A tab bound to no session is read by the session of the Claude CLI alive
  * in its own focused pane, asked the way the panel asks (`claudeOfPane`,
- * `sessionWrittenBy`), and nothing is ever written: the binding stays the
+ * `sessionWrittenBy`); with no Claude of its own, by the newest session of
+ * its directory, while that directory is the tab's alone and was written to
+ * in the last minutes. Nothing is ever written: the binding stays the
  * panel's to make. A tab that leaves the watch (closed, or taken by the
  * panel) in the middle of a read is dropped there: nothing is read or told
  * for it any more.
@@ -32,8 +35,9 @@ import type { TabWork } from "@/modules/tabs/lib/tabGlow";
 import { useTabWorkStore } from "@/modules/tabs/lib/tabWorkStore";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { findLeafCwd } from "@/modules/terminal/lib/panes";
+import { pickRealSession } from "./maintenanceSession";
 import type { ExecutorInfo } from "./workers";
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef } from "react";
 import {
   type LiveReader,
   routingReader,
@@ -43,6 +47,8 @@ import {
 import {
   type ClaudeProcess,
   claudeOfPane,
+  type RecentSession,
+  recentSessionsOf,
   sessionWrittenBy,
 } from "./useSessionScope";
 
@@ -67,6 +73,19 @@ export const WATCH_FED_MAX_BYTES = 2 * 1024 * 1024;
  * harness may write the prompt a moment after its marker.
  */
 const WAKE_RETRY_MS = 700;
+/**
+ * The fallback by directory only follows a session written to this
+ * recently: an idle directory lights nothing, however new its session.
+ */
+export const WATCH_DIRECTORY_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * Whether this window is the one on screen. A hidden one pauses the watch
+ * without stopping anything, so the readings pick up where they left when
+ * it comes back.
+ */
+const windowShown = (): boolean =>
+  typeof document === "undefined" || document.visibilityState !== "hidden";
 
 export type WatchedTab = {
   tabId: number;
@@ -120,6 +139,8 @@ export type WatchDeps = {
   process?: (leafId: number) => Promise<ClaudeProcess | null>;
   /** The session a CLI has written since it started. */
   written?: (cwd: string, live: ClaudeProcess) => Promise<string | null>;
+  /** The sessions of a directory, newest first, as the host lists them. */
+  recent?: (cwd: string) => Promise<RecentSession[]>;
   /** Told, per tab, what was read of its session; null forgets the tab. */
   setWork?: (tabId: number, work: TabWork | null) => void;
 };
@@ -153,6 +174,7 @@ export class TabWatch {
   private readonly activity: Activity;
   private readonly process: (leafId: number) => Promise<ClaudeProcess | null>;
   private readonly written: (cwd: string, live: ClaudeProcess) => Promise<string | null>;
+  private readonly recent: (cwd: string) => Promise<RecentSession[]>;
   private readonly tell: (tabId: number, work: TabWork | null) => void;
   private timer = 0;
   private unlisten: (() => void) | null = null;
@@ -165,6 +187,7 @@ export class TabWatch {
     this.activity = deps.activity ?? useAgentActivityStore;
     this.process = deps.process ?? claudeOfPane;
     this.written = deps.written ?? sessionWrittenBy;
+    this.recent = deps.recent ?? recentSessionsOf;
     this.tell =
       deps.setWork ??
       ((tabId, work) => useTabWorkStore.getState().setWork(tabId, work));
@@ -228,7 +251,7 @@ export class TabWatch {
 
   /** One round: every tab at its own cadence. */
   async tick(): Promise<void> {
-    if (this.inRound) return;
+    if (this.inRound || !windowShown()) return;
     this.inRound = true;
     // The live system is asked once for every tab of the round.
     this.listing = null;
@@ -268,6 +291,7 @@ export class TabWatch {
 
   /** The detector woke a tab: read it now, keep it at work for a while. */
   private woke(phases: ActivityState["phases"], agents: ActivityState["agents"]): void {
+    if (!windowShown()) return;
     for (const w of this.watched.values()) {
       const signal = tabAgentStatus(phases, agents, w.tab.ptyIds).state;
       const was = awake(w.signal);
@@ -302,16 +326,44 @@ export class TabWatch {
    * The session of the Claude alive in the tab's own focused pane, in the
    * order the panel follows it: what the harness's registry says the CLI
    * drives, then its command line, then what it wrote since it started.
+   * With no Claude of its own, the newest session of the tab's directory.
    */
   private async sessionOfPane(tab: WatchedTab): Promise<string | null> {
     if (tab.leafId === null) return null;
     const live = await this.process(tab.leafId);
-    if (live === null) return null;
+    if (live === null) return this.sessionOfDirectory(tab);
     return (
       live.driving ||
       live.session ||
       (tab.cwd !== null ? await this.written(tab.cwd, live) : null)
     );
+  }
+
+  /**
+   * The newest session of the tab's own directory, for a pane that carries
+   * no Claude: a headless AI the person launched there writes a transcript
+   * no pane of the window drives, and the tab still glows while it works.
+   * Only while the directory was written to in the last quarter of an hour
+   * (the window is read off the mtimes here, on the client: the host's own
+   * written-since filter drops the sessions born headless, the ones this
+   * exists for), and only while the directory is this tab's alone among the
+   * terminals of the watch: two tabs in one directory is the panel's to
+   * tell apart, not the watch's. Nothing is ever bound: the next round asks
+   * again, and the day the pane carries a Claude of its own, it wins.
+   */
+  private async sessionOfDirectory(tab: WatchedTab): Promise<string | null> {
+    const cwd = tab.cwd;
+    if (cwd === null) return null;
+    for (const w of this.watched.values()) {
+      if (w.tab.tabId !== tab.tabId && w.tab.cwd === cwd) return null;
+    }
+    try {
+      const list = await this.recent(cwd);
+      const floor = this.now() - WATCH_DIRECTORY_WINDOW_MS;
+      return pickRealSession(list.filter((s) => s.mtime_ms >= floor));
+    } catch {
+      return null;
+    }
   }
 
   /** Whether the tab is still the watch's: one that left is not read or told. */
@@ -358,48 +410,64 @@ export class TabWatch {
 
 let singleton: TabWatch | null = null;
 
-/** The watch of this window, made the first time the column of tabs needs it. */
+/** The watch of this window, made the first time the app mounts it. */
 function watchOf(): TabWatch {
   if (singleton === null) singleton = new TabWatch();
   return singleton;
 }
 
 /**
- * Whether the column of tabs is on screen, by its width. The sidebar
- * collapsed leaves the column mounted with no width at all.
+ * The app's mount of the watch, outside React so it can be tested there.
+ * While the tabs handed to it hold a terminal of the person's own, the
+ * watch is started and kept in step with the tab the panel is reading;
+ * when the last terminal goes, or the mount ends, it is stopped, and every
+ * tab it watched is told nothing and forgotten.
  */
-export const columnShown = (width: number): boolean => width > 0;
+export class WatchMount {
+  private readonly make: () => TabWatch;
+  private started = false;
+
+  constructor(make: () => TabWatch = watchOf) {
+    this.make = make;
+  }
+
+  /** The tabs of the app, with the tab the panel is reading while it is open. */
+  sync(tabs: readonly WatchedTab[], panelTabId: number | null): void {
+    const any = tabs.length > 0;
+    if (any === this.started) {
+      if (this.started) this.make().sync(tabs, panelTabId);
+      return;
+    }
+    this.started = any;
+    if (any) {
+      this.make().start();
+      this.make().sync(tabs, panelTabId);
+    } else {
+      this.make().stop();
+    }
+  }
+
+  /** The mount ended: whatever the watch was doing is over. */
+  unmount(): void {
+    this.sync([], null);
+  }
+}
 
 /**
- * Reads, while it is on screen, the tabs the panel is not reading: the
- * icons of the other tabs glow by the same reading the panel makes. The
- * element is the column's own: it has a width while it is on screen, and
- * none while the sidebar is collapsed (the panel keeps it mounted).
+ * Reads the tabs the panel is not reading: the icons of the other tabs glow
+ * by the same reading the panel makes. Mounted at the root of the app, so
+ * it runs whatever view the sidebar shows and collapsed too, and stops only
+ * when no terminal of the person's own is left.
  */
 export function useTabWatch(
   tabs: readonly WatchedTab[],
   panelTabId: number | null,
-  element: RefObject<HTMLElement | null>,
 ): void {
-  const [shown, setShown] = useState(false);
+  const mountRef = useRef<WatchMount | null>(null);
+  if (mountRef.current === null) mountRef.current = new WatchMount();
+  const mount = mountRef.current;
+  useEffect(() => () => mount.unmount(), [mount]);
   useEffect(() => {
-    const node = element.current;
-    if (node === null) return;
-    const look = () =>
-      setShown(columnShown(node.getBoundingClientRect().width));
-    look();
-    const observer = new ResizeObserver(look);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [element]);
-  useEffect(() => {
-    if (!shown) return;
-    const watch = watchOf();
-    watch.start();
-    return () => watch.stop();
-  }, [shown]);
-  useEffect(() => {
-    if (!shown) return;
-    watchOf().sync(tabs, panelTabId);
-  }, [shown, tabs, panelTabId]);
+    mount.sync(tabs, panelTabId);
+  }, [mount, tabs, panelTabId]);
 }

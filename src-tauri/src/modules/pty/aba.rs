@@ -478,9 +478,7 @@ pub fn custody_of(cgroup: &str, uid: u32, app_cgroup: &str) -> Custody {
     let last = cgroup.rsplit('/').next().unwrap_or("");
     if last == SERVICE {
         Custody::Own
-    } else if inside_app || app_scope(last) {
-        Custody::Foreign
-    } else if LEGACY_HOLDERS.contains(&last) {
+    } else if inside_app || app_scope(last) || LEGACY_HOLDERS.contains(&last) {
         Custody::Foreign
     } else if cgroup.contains(&format!("/user@{uid}.service/")) {
         Custody::Adopted

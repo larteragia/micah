@@ -3,9 +3,16 @@ import { describe, expect, it, vi } from "vitest";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { tabGlows, type TabWork } from "@/modules/tabs/lib/tabGlow";
 import { cavaloReader } from "./cavaloReader";
+import type { RecentSession } from "./useSessionScope";
 import { defaultReader, type SubagentInfo } from "./useWorkFeed";
 import type { ExecutorInfo } from "./workers";
-import { columnShown, TabWatch, watchedTabs, type WatchedTab } from "./tabWatch";
+import {
+  TabWatch,
+  WATCH_DIRECTORY_WINDOW_MS,
+  WatchMount,
+  watchedTabs,
+  type WatchedTab,
+} from "./tabWatch";
 
 /**
  * The watch of the tabs the panel is not reading, driven by hand: a fake
@@ -153,6 +160,7 @@ function arena(
     executors?: () => ExecutorInfo[];
     process?: (leafId: number) => Promise<{ pid: number; session: string | null; config_dir: string | null; started_ms: number } | null>;
     written?: (cwd: string, live: unknown) => Promise<string | null>;
+    recent?: (cwd: string) => Promise<RecentSession[]>;
   } = {},
 ) {
   clock = Date.parse("2026-12-21T12:00:00.000Z");
@@ -167,6 +175,7 @@ function arena(
     activity,
     process: extra.process ?? (async () => null),
     written: extra.written ?? (async () => null),
+    recent: extra.recent ?? (async () => []),
     setWork: (tabId, work) => told.push([tabId, work]),
   });
   const lastOf = (tabId: number): TabWork | null => {
@@ -670,11 +679,162 @@ describe("which tabs the column hands to the watch", () => {
   });
 });
 
-describe("whether the column is on screen", () => {
-  it("by its width: nothing at all is off screen, a pixel is on", () => {
-    expect(columnShown(0)).toBe(false);
-    expect(columnShown(220)).toBe(true);
-    expect(columnShown(1)).toBe(true);
+describe("the tab with no Claude of its own, read by its directory", () => {
+  const loose = (tabId: number, leafId: number, cwd: string | null): WatchedTab => ({
+    tabId,
+    session: null,
+    ptyIds: [leafId],
+    leafId,
+    cwd,
+  });
+
+  it("glows for the newest session of its directory, a headless one included, and nothing is bound", async () => {
+    const files = new Map([[`${SESS_A}/main`, { data: WAITING }]]);
+    const asked: string[] = [];
+    const h = arena(files, {
+      recent: async (cwd) => {
+        asked.push(cwd);
+        return [{ session_id: SESS_A, mtime_ms: clock, size_bytes: 120 }];
+      },
+    });
+    const tab = loose(1, 11, "/p/a");
+    h.watch.sync([tab], null);
+    await h.watch.tick();
+    expect(asked).toEqual(["/p/a"]);
+    expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_A]);
+    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(tabGlows({ tab: tabOf(1), signal: null, work: h.lastOf(1) })).toBe(true);
+    // The watch has no way to bind a tab: the entry it was given is as it came.
+    expect(tab.session).toBeNull();
+  });
+
+  it("a directory whose newest writing is older than the quarter of an hour lights nothing", async () => {
+    const h = arena(new Map(), {
+      recent: async () => [
+        { session_id: SESS_A, mtime_ms: clock - WATCH_DIRECTORY_WINDOW_MS - 1, size_bytes: 120 },
+      ],
+    });
+    h.watch.sync([loose(1, 11, "/p/a")], null);
+    await h.watch.tick();
+    expect(h.calls.tail).toEqual([]);
+    expect(h.lastOf(1)).toBeUndefined();
+  });
+
+  it("two tabs in one directory read nothing: the directory is not one tab's alone", async () => {
+    const asked: string[] = [];
+    const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]), {
+      recent: async (cwd) => {
+        asked.push(cwd);
+        return [{ session_id: SESS_A, mtime_ms: clock, size_bytes: 120 }];
+      },
+    });
+    h.watch.sync([loose(1, 11, "/p/a"), loose(2, 12, "/p/a")], null);
+    await h.watch.tick();
+    expect(asked).toEqual([]);
+    expect(h.calls.tail).toEqual([]);
+  });
+
+  it("a Claude of the pane's own wins over the directory, the day one arrives", async () => {
+    const files = new Map([
+      [`${SESS_A}/main`, { data: WAITING }],
+      [`${SESS_B}/main`, { data: WAITING }],
+    ]);
+    let daVez = false;
+    const h = arena(files, {
+      process: async () =>
+        daVez
+          ? { pid: 5, driving: SESS_B, session: null, config_dir: "/home/u/.claude", started_ms: clock }
+          : null,
+      recent: async () => [{ session_id: SESS_A, mtime_ms: clock, size_bytes: 120 }],
+    });
+    h.watch.sync([loose(1, 11, "/p/a")], null);
+    await h.watch.tick();
+    expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_A]);
+    daVez = true;
+    h.advance(5000);
+    await h.watch.tick();
+    expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_A, SESS_B]);
+  });
+
+  it("a tab with no directory of its own asks nothing", async () => {
+    const asked: string[] = [];
+    const h = arena(new Map(), {
+      recent: async (cwd) => {
+        asked.push(cwd);
+        return [];
+      },
+    });
+    h.watch.sync([loose(1, 11, null)], null);
+    await h.watch.tick();
+    expect(asked).toEqual([]);
+    expect(h.calls.tail).toEqual([]);
+  });
+});
+
+describe("the mount of the watch at the root of the app", () => {
+  it("reads, without the column of tabs, the tabs the panel is not reading", async () => {
+    const files = new Map([
+      [`${SESS_A}/main`, { data: WAITING }],
+      [`${SESS_B}/main`, { data: WAITING }],
+    ]);
+    const h = arena(files);
+    const mount = new WatchMount(() => h.watch);
+    mount.sync([bound(1, SESS_A), bound(2, SESS_B)], 1);
+    await h.watch.tick();
+    expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_B]);
+    expect(h.lastOf(1)).toBeUndefined();
+    // The panel moves to the other tab: the one it left is read again, and
+    // the one it took is forgotten (told so, never read).
+    mount.sync([bound(1, SESS_A), bound(2, SESS_B)], 2);
+    h.advance(5000);
+    await h.watch.tick();
+    expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_B, SESS_A]);
+    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(h.lastOf(2)).toBeNull();
+  });
+
+  it("starts with the first terminal of the person's own and stops with the last", async () => {
+    const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
+    const mount = new WatchMount(() => h.watch);
+    mount.sync([], null);
+    await h.watch.tick();
+    expect(h.calls.tail).toEqual([]);
+    mount.sync([bound(1, SESS_A)], null);
+    await h.watch.tick();
+    expect(h.lastOf(1)).toEqual({ state: "live" });
+    mount.sync([], null);
+    expect(h.lastOf(1)).toBeNull();
+    await h.watch.tick();
+    expect(h.calls.tail).toHaveLength(1);
+  });
+
+  it("the mount ending stops the watch: every tab is forgotten", async () => {
+    const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
+    const mount = new WatchMount(() => h.watch);
+    mount.sync([bound(1, SESS_A)], null);
+    mount.unmount();
+    expect(h.lastOf(1)).toBeNull();
+    await h.watch.tick();
+    expect(h.calls.tail).toEqual([]);
+  });
+
+  it("a window that is not the one on screen pauses every round and every wake", async () => {
+    const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
+    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.start();
+    vi.stubGlobal("document", { visibilityState: "hidden" });
+    try {
+      await h.watch.tick();
+      h.activity.setState({ phases: { 1: "working" }, agents: { 1: "claude" } });
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+      expect(h.calls.tail).toEqual([]);
+      expect(h.lastOf(1)).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // Back on screen, the readings pick up where they left.
+    await h.watch.tick();
+    expect(h.lastOf(1)).toEqual({ state: "live" });
   });
 });
 
