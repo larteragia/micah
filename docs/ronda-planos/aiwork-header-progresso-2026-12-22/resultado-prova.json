@@ -1,0 +1,172 @@
+{
+  "gerado_em": "2026-12-22T17:40:12.237Z",
+  "card": "aiwork-header-progresso-2026-12-22",
+  "build": "vite preview (produção, dist/)",
+  "browser": "playwright chromium headless",
+  "suite": {
+    "total": 22,
+    "bateram": 22,
+    "falharam": 0
+  },
+  "console_errors": [
+    "pageerror: (intermediate value) is not iterable @ at e.get (http://localhost:4173/assets/react-DqngIAjN.js:62:1608)",
+    "pageerror: (intermediate value) is not iterable @ at e.get (http://localhost:4173/assets/react-DqngIAjN.js:62:1608)",
+    "pageerror: (intermediate value) is not iterable @ at e.get (http://localhost:4173/assets/react-DqngIAjN.js:62:1608)",
+    "pageerror: (intermediate value) is not iterable @ at e.get (http://localhost:4173/assets/react-DqngIAjN.js:62:1608)",
+    "pageerror: (intermediate value) is not iterable @ at e.get (http://localhost:4173/assets/react-DqngIAjN.js:62:1608)",
+    "pageerror: (intermediate value) is not iterable @ at e.get (http://localhost:4173/assets/react-DqngIAjN.js:62:1608)"
+  ],
+  "screenshots": {
+    "running": "docs/ronda-planos/aiwork-header-progresso-2026-12-22/prova-running.png",
+    "done": "docs/ronda-planos/aiwork-header-progresso-2026-12-22/prova-done.png",
+    "held": "docs/ronda-planos/aiwork-header-progresso-2026-12-22/prova-held.png"
+  },
+  "medidas": [
+    {
+      "medida": "M1 modelo na layer title (existe)",
+      "esperado": "[data-ai-work-model-name] dentro de [data-ai-work-layer=\"title\"]",
+      "obtido": "pill \"glm-5.3-flash\"",
+      "bateu": true
+    },
+    {
+      "medida": "M1 modelo à direita do h1",
+      "esperado": "model.x > h1.x + h1.width",
+      "obtido": {
+        "direita": true,
+        "mesmaLinha": true,
+        "bordaDireitaPx": 8
+      },
+      "bateu": true
+    },
+    {
+      "medida": "M1 modelo na mesma linha do h1",
+      "esperado": "|model.y - h1.y| < 20",
+      "obtido": true,
+      "bateu": true
+    },
+    {
+      "medida": "M1 borda direita do modelo a <= 40px da borda do painel",
+      "esperado": "header.right - model.right <= 40",
+      "obtido": 8,
+      "bateu": true
+    },
+    {
+      "medida": "M2 progress-text tem a % e o fill na mesma linha",
+      "esperado": "texto da % + [data-ai-work-progress-fill] dentro de [data-ai-work-progress-text]",
+      "obtido": {
+        "textHasPercent": true,
+        "textHasFill": true
+      },
+      "bateu": true
+    },
+    {
+      "medida": "M2 fill tem 2px de altura",
+      "esperado": "|height - 2| <= 0.5",
+      "obtido": 2,
+      "bateu": true
+    },
+    {
+      "medida": "M2 largura do fill = percent (style.width inline)",
+      "esperado": "style.width == 31%",
+      "obtido": "31%",
+      "bateu": true
+    },
+    {
+      "medida": "M2 a barra corre E→P: rect do fill cresce com o percent",
+      "esperado": "rect e percent sobem juntos (147px@31% → ?)",
+      "obtido": "198px@40%",
+      "bateu": true
+    },
+    {
+      "medida": "M2 aria-valuenow == percent e < 100",
+      "esperado": "aria-valuenow === percent < 100",
+      "obtido": {
+        "ariaNow": "31",
+        "percent": "31"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "M3 fill lime #bef264",
+      "esperado": "backgroundColor com \"190, 242, 100\"",
+      "obtido": "rgb(190, 242, 100)",
+      "bateu": true
+    },
+    {
+      "medida": "M3 animationName == \"micah-request-breathe\"",
+      "esperado": "micah-request-breathe",
+      "obtido": "micah-request-breathe",
+      "bateu": true
+    },
+    {
+      "medida": "M3 pulso vivo (opacity em 3 instantes, >=2 distintos)",
+      "esperado": ">= 2 valores distintos em ~700ms",
+      "obtido": [
+        "0.480037",
+        "0.99737",
+        "0.95629"
+      ],
+      "bateu": true
+    },
+    {
+      "medida": "M4 zero classe \"bg-orange\" no header",
+      "esperado": "0 elementos com bg-orange",
+      "obtido": 0,
+      "bateu": true
+    },
+    {
+      "medida": "M5 estimativa \"pronta em ~X\"",
+      "esperado": "/^pronta em ~\\d+\\s?(s|min|h)/ (o formato do E1: ~12s, ~4 min)",
+      "obtido": "pronta em ~11s",
+      "bateu": true
+    },
+    {
+      "medida": "M5 percent muda em >=3s (atualizacao viva)",
+      "esperado": "percent != 31",
+      "obtido": "55",
+      "bateu": true
+    },
+    {
+      "medida": "D1 done: aria-valuenow == 100",
+      "esperado": "100",
+      "obtido": "100",
+      "bateu": true
+    },
+    {
+      "medida": "D2 done: fill em 100% da largura",
+      "esperado": "~1.0",
+      "obtido": 1,
+      "bateu": true
+    },
+    {
+      "medida": "D3 done: estimativa \"pronta\"",
+      "esperado": "\"pronta\"",
+      "obtido": "pronta",
+      "bateu": true
+    },
+    {
+      "medida": "D4 done: pulso para (animationName \"none\")",
+      "esperado": "\"none\"",
+      "obtido": "none",
+      "bateu": true
+    },
+    {
+      "medida": "D5 done: modelo segue no topo",
+      "esperado": "pill na layer title",
+      "obtido": "glm-5.3-flash",
+      "bateu": true
+    },
+    {
+      "medida": "E1 error: percent segurada, nunca 100",
+      "esperado": "aria-valuenow < 100",
+      "obtido": "26",
+      "bateu": true
+    },
+    {
+      "medida": "E2 error: estimativa ausente",
+      "esperado": "sem [data-ai-work-estimate]",
+      "obtido": null,
+      "bateu": true
+    }
+  ]
+}

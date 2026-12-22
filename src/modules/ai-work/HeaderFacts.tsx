@@ -1,35 +1,40 @@
 /**
- * The last three layers of the header, in the order the owner fixed (20/12
- * 00:06 and 11:2x: "AI at Work, nome da aba exato, a última requisição se
- * aberto ou fechado"; "Abaixo disso uma barra laranja de 2px de altura ... com
- * a estimativa de 0 a 100% o tempo para finalizar a última task"; "Nome do
- * modelo; tudo em 200px de altura"; 21/12: "Acima da barra de progresso em
- * laranja quero o indicador de % de todo o progresso junto com a barra que
- * pode ter 1 px de altura"): the last request of the person, with how it
- * stands; the percent of the time estimate above its 1 px bar, right under
- * the field; and then the model. The two layers above (the title and the
- * tab's name) are AiWorkArea's; the five fill the header's fixed height
- * together.
+ * The last three layers of the header, as the owner rearranged them (22/12):
+ * the last request of the person, with how it stands; the percent of the
+ * time estimate with, at its side, the lime bar of the estimate running left
+ * to right as the percent rises (lib/progress.ts draws and reads it); and,
+ * where the model's name used to sit, the estimate of how long the request
+ * still has ("pronta em ~X", updating as the request advances; delivered,
+ * "pronta"; stopped short, nothing). The model's name moved up to the title's
+ * line, at the panel's right edge (AiWorkArea). The two layers above (the
+ * title and the tab's name) are AiWorkArea's; the five fill the header's
+ * fixed height together.
  *
- * What the layers say is decided outside React (lib/header.ts); this only
- * puts it on screen. Both layers always exist, empty or not, so nothing moves
- * when the session's first line of the model or first request arrives. The
- * request is shown closed (respondido) as well as open (em andamento): the
- * state is what tells them apart.
+ * What the layers say is decided outside React (lib/header.ts, lib/progress.ts);
+ * this holds the one clock the bar and the words read, and it runs only while
+ * the request is running: a request that stops without delivering — an error,
+ * the person stopping it, a session gone quiet, a renewal by restart — freezes
+ * here with the clock, and 100 comes only with the delivery (owner, 22/12).
+ * Both layers always exist, empty or not, so nothing moves when the session's
+ * first request arrives. The request is shown closed (respondido) as well as
+ * open (em andamento): the state is what tells them apart.
  *
  * The call for attention ("Precisa de você") sits at the right end of the
- * model's line. It used to be on the title's, until the owner asked for
- * nothing written beside "AI at Work" (20/12 11:2x); it is the one thing in
- * the panel that says the agent of this tab is waiting for the person, so it
- * moved rather than left, and never next to the tab's name (19/12).
+ * estimate's line, where it sat when the line was the model's (20/12 11:2x).
+ * It is the one thing in the panel that says the agent of this tab is waiting
+ * for the person, and never next to the tab's name (19/12).
  */
+
 import { cn } from "@/lib/utils";
 import { Message02Icon, UserIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { RequestProgress } from "./RequestProgress";
+import { useEffect, useRef, useState } from "react";
 import type { ItemStatus } from "./lib/fold";
 import type { LastRequest } from "./lib/header";
+import { requestStart } from "./lib/header";
 import type { Palette } from "./lib/palette";
+import { estimateLabel, startProgressClock } from "./lib/progress";
+import { RequestProgress } from "./RequestProgress";
 
 /** A request's state, in the tone its meaning already has in the lists. */
 function stateTone(palette: Palette): Record<ItemStatus, string> {
@@ -43,25 +48,49 @@ function stateTone(palette: Palette): Record<ItemStatus, string> {
 }
 
 export function HeaderFacts({
-  model,
   lastRequest,
   attention,
   palette,
+  clock = Date.now,
 }: {
-  model: string | null;
   lastRequest: LastRequest | null;
   /** The agent of this tab asked for the person. */
   attention: boolean;
   palette: Palette;
+  /** The time now, in epoch milliseconds; the system's unless a test holds it. */
+  clock?: () => number;
 }) {
+  // The tick runs only while the request runs (owner, 22/12): a stop without
+  // a delivery freezes with it — the held percent and the held words are the
+  // same last reading.
   const running = lastRequest?.status === "running";
+  const [seenAt] = useState(() => clock());
+  const [now, setNow] = useState(seenAt);
+  useEffect(() => {
+    if (!running) return;
+    return startProgressClock(() => setNow(clock()));
+  }, [running, clock]);
+
+  // When the bar counts from (lib/header.ts): the request's carimbo, else the
+  // moment the panel first saw THAT request — kept per request, so the next
+  // one starts fresh and the current one keeps its anchor across the ticks.
+  // The bar and the words read the same `now`, so they never diverge.
+  const seen = useRef<{ id: string; at: number } | null>(null);
+  if (lastRequest !== null) {
+    if (seen.current === null || seen.current.id !== lastRequest.id)
+      seen.current = { id: lastRequest.id, at: clock() };
+  }
+  const startedMs = requestStart(lastRequest, seen.current?.at ?? seenAt);
+  const estimate =
+    lastRequest === null
+      ? undefined
+      : estimateLabel({ status: lastRequest.status, startedMs, nowMs: now });
+
   return (
     <>
       <div
         data-ai-work-layer="request"
-        data-ai-work-facts={
-          model !== null || lastRequest !== null ? "" : undefined
-        }
+        data-ai-work-facts={lastRequest !== null ? "" : undefined}
         title={
           lastRequest === null
             ? undefined
@@ -103,35 +132,42 @@ export function HeaderFacts({
           </>
         ) : null}
       </div>
-      {/* The percent above the 1 px bar, one unit (owner, 21/12), the whole
-          width, one per request, so the next one starts from 0. */}
+      {/* The percent with the lime bar at its side, one unit (owner, 22/12),
+          the whole width, one per request, so the next one starts from 0. A
+          little higher than it stood (the line of 14 px became one of 12). */}
       <div
         data-ai-work-layer="progress"
-        className="h-3.5 w-full shrink-0 overflow-hidden"
+        className="h-3 w-full shrink-0 overflow-hidden"
       >
         <RequestProgress
           key={lastRequest?.id ?? "none"}
           request={lastRequest}
+          startedMs={startedMs}
+          now={now}
           palette={palette}
         />
       </div>
       <div
-        data-ai-work-layer="model"
+        data-ai-work-layer="estimate"
         className="flex h-8 shrink-0 items-center overflow-hidden px-1"
       >
-        {/* The name of the model gives way; the call for attention never does. */}
-        {model !== null ? (
+        {/* Where the model's name used to be: how long the request still
+            has, updating as it advances (owner, 22/12). No request, or one
+            that stopped short of the delivery, writes nothing. */}
+        {estimate !== undefined ? (
           <span
-            data-ai-work-model-name={model}
-            title={`Modelo da sessão: ${model}`}
+            data-ai-work-estimate={estimate}
+            title="Estimativa de quanto tempo falta para a requisição ficar pronta"
             className={cn(
-              "min-w-0 truncate rounded-full border px-2 py-px font-mono text-[11px]",
-              palette.pill,
+              "shrink-0 text-[11px] tabular-nums",
+              palette.metaSurface,
             )}
           >
-            {model}
+            {estimate}
           </span>
         ) : null}
+        {/* The call for attention keeps this line's right end, as it kept the
+            model's. */}
         {attention ? (
           <span
             data-ai-work-attention="1"

@@ -5,29 +5,34 @@ import type { LastRequest } from "./lib/header";
 import { paletteFor } from "./lib/palette";
 
 /**
- * The last two layers of the header, rendered for real (server render, no
+ * The last three layers of the header, rendered for real (server render, no
  * DOM): what comes out is what the person reads. The words come from
- * lib/header.ts (header.test.ts); this locks that they reach the screen, in
- * the order the owner fixed (20/12 00:06: "A última requisição se aberto ou
- * fechado, Nome do modelo").
+ * lib/header.ts (header.test.ts) and lib/progress.ts (progress.test.ts);
+ * this locks that they reach the screen in the rearrangement the owner asked
+ * for (22/12): the last request open or closed, the percent with the lime
+ * bar at its side, and — where the model's name used to be — the estimate of
+ * how long the request still has. The model's name went up to the title's
+ * line (AiWorkArea): no layer here carries it any more.
  */
 
 const palette = paletteFor(null, "dark");
+const T0 = Date.UTC(2026, 11, 20, 15, 0, 0);
 
 type Props = {
-  model: string | null;
   lastRequest: LastRequest | null;
   /** The agent of the tab asked for the person; off unless a test says so. */
   attention?: boolean;
+  /** The clock the facts read; held on `T0` unless a test moves it. */
+  at?: number;
 };
 
-const html = ({ model, lastRequest, attention = false }: Props) =>
+const html = ({ lastRequest, attention = false, at = T0 }: Props) =>
   renderToStaticMarkup(
     <HeaderFacts
-      model={model}
       lastRequest={lastRequest}
       attention={attention}
       palette={palette}
+      clock={() => at}
     />,
   );
 
@@ -57,18 +62,15 @@ const classesOf = (tag: string) =>
 const layerAt = (out: string, layer: string) =>
   out.indexOf(`data-ai-work-layer="${layer}"`);
 
-describe("as três últimas camadas do cabeçalho: a última requisição, a barra da estimativa e, abaixo dela, o modelo", () => {
-  it("camada 4: o nome do modelo sai na tela, como texto e como gancho de prova", () => {
-    const out = html({ model: "glm-5.3-flash", lastRequest: null });
-    expect(out).toContain('data-ai-work-model-name="glm-5.3-flash"');
-    expect(text(out)).toBe("glm-5.3-flash");
-    expect(layerAt(out, "model")).toBeGreaterThan(-1);
-    const opus = html({ model: "claude-opus-5-5", lastRequest: null });
-    expect(text(opus)).toBe("claude-opus-5-5");
+describe("as três últimas camadas do cabeçalho: a última requisição, a % com a barra lime ao lado e, onde era o modelo, a estimativa do fim", () => {
+  it("o nome do modelo não mora mais aqui: ele subiu para a linha do título (AiWorkArea)", () => {
+    const out = html({ lastRequest: request() });
+    expect(out).not.toContain("data-ai-work-model-name");
+    expect(text(out)).not.toContain("glm-5.3-flash");
   });
 
   it("camada 3: a última requisição sai com a etiqueta, o pedido inteiro e o seu estado", () => {
-    const out = html({ model: null, lastRequest: request() });
+    const out = html({ lastRequest: request() });
     expect(out).toContain(
       'data-ai-work-last-request="conserta o cabeçalho do painel"',
     );
@@ -82,10 +84,8 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a bar
   });
 
   it("aberta ou fechada, o pedido está na tela, e é o estado que os difere", () => {
-    // Owner, 20/12 00:06: "A última requisição se aberto ou fechado".
-    const open = html({ model: null, lastRequest: request() });
+    const open = html({ lastRequest: request() });
     const closed = html({
-      model: null,
       lastRequest: request({ status: "done", state: "respondido" }),
     });
     for (const out of [open, closed]) {
@@ -94,31 +94,17 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a bar
       );
       expect(out).toContain("Última requisição:");
     }
-    // A barra lê 0% no primeiro instante da aberta e 100% na fechada.
+    // A barra lê 0% no primeiro instante da aberta e 100% na fechada — e a
+    // fechada entrega a palavra da entrega.
     expect(text(open)).toBe(
       "Última requisição: em andamento conserta o cabeçalho do painel 0%",
     );
     expect(text(closed)).toBe(
-      "Última requisição: respondido conserta o cabeçalho do painel 100%",
+      "Última requisição: respondido conserta o cabeçalho do painel 100% pronta",
     );
   });
 
-  it("os dois juntos, cada um na sua camada: o pedido em cima, o modelo embaixo", () => {
-    const out = html({
-      model: "glm-5.3-flash",
-      lastRequest: request(),
-    });
-    expect(layerAt(out, "request")).toBeLessThan(layerAt(out, "model"));
-    const words = text(out);
-    const label = words.indexOf("Última requisição:");
-    const ask = words.indexOf("conserta o cabeçalho");
-    const model = words.indexOf("glm-5.3-flash");
-    expect(label).toBeGreaterThan(-1);
-    expect(ask).toBeGreaterThan(label);
-    expect(model).toBeGreaterThan(ask);
-  });
-
-  it("o estado do pedido é dito com a palavra do painel", () => {
+  it("os estados do pedido e o que a barra diz de cada um: 100 é só da entrega", () => {
     for (const [status, state] of [
       ["running", "em andamento"],
       ["done", "respondido"],
@@ -126,49 +112,54 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a bar
       ["error", "falhou"],
       ["stale", "sem atividade"],
     ] as const) {
-      const out = html({
-        model: null,
-        lastRequest: request({ status, state }),
-      });
+      const out = html({ lastRequest: request({ status, state }) });
       expect(out).toContain(`data-ai-work-last-request-status="${status}"`);
       expect(out).toContain(`data-ai-work-last-request-state="${state}"`);
-      // A barra lê o que a camada da barra escreve: aberta conta de 0%,
-      // encerrada já está em 100%.
-      const pct = status === "running" || status === "stale" ? 0 : 100;
-      expect(text(out)).toBe(
-        `Última requisição: ${state} conserta o cabeçalho do painel ${pct}%`,
-      );
+      // Contando de agora (sem carimbo utilizável), tudo lê 0 — exceto a
+      // entrega, que é o 100 e o único caminho até ele, e diz a sua palavra.
+      if (status === "done") {
+        expect(text(out)).toBe(
+          "Última requisição: respondido conserta o cabeçalho do painel 100% pronta",
+        );
+      } else {
+        expect(text(out)).toBe(
+          `Última requisição: ${state} conserta o cabeçalho do painel 0%`,
+        );
+      }
+      if (status !== "done")
+        expect(out).toContain(
+          `data-ai-work-progress="${status === "running" ? "running" : "held"}"`,
+        );
     }
   });
 
-  it("enquanto a sessão não tem modelo nem pedido, as duas camadas existem vazias", () => {
-    // The header keeps its height: nothing moves when the first line of the
-    // model or the first request arrives.
-    const out = html({ model: null, lastRequest: null });
+  it("sem modelo e sem pedido, as camadas existem vazias", () => {
+    // The header keeps its height: nothing moves when the first request
+    // arrives.
+    const out = html({ lastRequest: null });
     expect(text(out)).toBe("");
     expect(out).not.toContain("data-ai-work-facts");
     expect(out).not.toContain("data-ai-work-model-name");
     expect(out).not.toContain("data-ai-work-last-request");
-    expect(layerAt(out, "request")).toBeLessThan(layerAt(out, "model"));
+    expect(out).not.toContain("data-ai-work-estimate");
+    expect(layerAt(out, "request")).toBeLessThan(layerAt(out, "estimate"));
   });
 
   it("um pedido sem linha do modelo ainda: só o pedido", () => {
-    const out = html({ model: null, lastRequest: request() });
-    expect(out).not.toContain("data-ai-work-model-name");
+    const out = html({ lastRequest: request() });
     expect(text(out)).toContain("conserta o cabeçalho do painel");
     expect(out).toContain("data-ai-work-facts");
   });
 
   it("o pedido vai inteiro para o atributo: quem corta é a tela, não o dado", () => {
     const title = "x".repeat(90);
-    const out = html({ model: null, lastRequest: request({ title }) });
+    const out = html({ lastRequest: request({ title }) });
     expect(out).toContain(`data-ai-work-last-request="${title}"`);
     expect(out).toContain(`title="Última requisição: ${title}"`);
   });
 
   it("texto com aspas ou sinal de menor chega escapado, nunca como markup", () => {
     const out = html({
-      model: null,
       lastRequest: request({
         title: `roda "<img src=x onerror=alert(1)>" & vai`,
       }),
@@ -179,89 +170,101 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a bar
     expect(out).toContain("&amp; vai");
   });
 
-  it("the call for attention is at the right end of the model's line, with the model or without it", () => {
-    // Owner, 20/12 11:2x: nothing beside "AI at Work". The call that stood
-    // there moved to the model's line; the panel still says it.
-    for (const model of [null, "glm-5.3-flash"]) {
-      const out = html({ model, lastRequest: null, attention: true });
-      expect(out.match(/data-ai-work-attention="1"/g)).toHaveLength(1);
-      expect(text(out)).toBe(
-        model === null ? "Precisa de você" : `${model} Precisa de você`,
-      );
-      // Inside the model's layer, never inside the request's.
-      expect(out.indexOf('data-ai-work-attention="1"')).toBeGreaterThan(
-        layerAt(out, "model"),
-      );
-      expect(
-        out.slice(layerAt(out, "request"), layerAt(out, "model")),
-      ).not.toContain("Precisa de você");
-      // It keeps its whole width; the name of the model is what gives way.
-      const call =
-        /data-ai-work-attention="1" class="([^"]*)"/
-          .exec(out)?.[1]
-          ?.split(/\s+/) ?? [];
-      expect(call).toEqual(expect.arrayContaining(["ml-auto", "shrink-0"]));
-      expect(call.join(" ")).toContain(palette.attention.pill);
-    }
+  it("the call for attention keeps the last line's right end, now the estimate's", () => {
+    // Owner, 20/12 11:2x: it left the title's line and never goes back; 22/12:
+    // the line it lives on stopped being the model's and became the estimate's.
+    const out = html({ lastRequest: null, attention: true });
+    expect(out.match(/data-ai-work-attention="1"/g)).toHaveLength(1);
+    expect(text(out)).toBe("Precisa de você");
+    // On the last line, never inside the request's.
+    expect(out.indexOf('data-ai-work-attention="1"')).toBeGreaterThan(
+      layerAt(out, "estimate"),
+    );
     expect(
-      html({ model: "glm-5.3-flash", lastRequest: request() }),
-    ).not.toContain("data-ai-work-attention");
-    expect(
-      text(html({ model: "glm-5.3-flash", lastRequest: request() })),
+      out.slice(layerAt(out, "request"), layerAt(out, "progress")),
     ).not.toContain("Precisa de você");
+    // It keeps its whole width; the estimate is what gives way.
+    const call =
+      /data-ai-work-attention="1" class="([^"]*)"/
+        .exec(out)?.[1]
+        ?.split(/\s+/) ?? [];
+    expect(call).toEqual(expect.arrayContaining(["ml-auto", "shrink-0"]));
+    expect(call.join(" ")).toContain(palette.attention.pill);
+    expect(html({ lastRequest: request() })).not.toContain(
+      "data-ai-work-attention",
+    );
   });
 
-  it("a barra da estimativa é a camada entre o pedido e o modelo: o % acima, o trilho de 1 px, a largura inteira, em qualquer estado", () => {
-    // Owner, 20/12 11:2x: "Abaixo disso uma barra laranja de 2px de altura que
-    // corre na horizontal da esquerda pra direita"; 21/12: "Acima da barra de
-    // progresso em laranja quero o indicador de % de todo o progresso junto
-    // com a barra que pode ter 1 px de altura".
-    for (const lastRequest of [null, request(), request({ status: "done", state: "respondido" })]) {
-      const out = html({ model: "glm-5.3-flash", lastRequest });
+  it("a % com a barra lime ao lado é a camada entre o pedido e a estimativa, a linha de 12 px, em qualquer estado", () => {
+    // Owner, 22/12: the percent rises a little (the 14 px layer became one of
+    // 12) and the lime bar runs at its side, left to right.
+    for (const lastRequest of [
+      null,
+      request(),
+      request({ status: "done", state: "respondido" }),
+    ]) {
+      const out = html({ lastRequest });
       const at = out.indexOf('data-ai-work-layer="progress"');
       expect(at, "camada da barra").toBeGreaterThan(layerAt(out, "request"));
-      expect(at).toBeLessThan(layerAt(out, "model"));
+      expect(at).toBeLessThan(layerAt(out, "estimate"));
       const classes = classesOf(out.slice(out.lastIndexOf("<div", at)));
       expect(classes).toEqual(
-        expect.arrayContaining(["h-3.5", "w-full", "shrink-0", "overflow-hidden"]),
+        expect.arrayContaining([
+          "h-3",
+          "w-full",
+          "shrink-0",
+          "overflow-hidden",
+        ]),
       );
       expect(out).toContain('role="progressbar"');
     }
     // Sem pedido a barra existe e não vale nada; com o pedido fechado, 100.
-    expect(html({ model: null, lastRequest: null })).toContain('data-ai-work-progress="none"');
-    const fechada = html({ model: null, lastRequest: request({ status: "done", state: "respondido" }) });
+    expect(html({ lastRequest: null })).toContain(
+      'data-ai-work-progress="none"',
+    );
+    const fechada = html({
+      lastRequest: request({ status: "done", state: "respondido" }),
+    });
     expect(fechada).toContain('data-ai-work-progress="done"');
     expect(fechada).toContain('style="width:100%"');
     expect(fechada).toContain('aria-valuenow="100"');
-    expect(html({ model: null, lastRequest: null })).not.toContain("aria-valuenow");
+    expect(html({ lastRequest: null })).not.toContain("aria-valuenow");
   });
 
-  it("o indicador de % sai dentro da camada da barra, acima do trilho de 1 px, e some sem requisição", () => {
-    // Owner, 21/12: "Acima da barra de progresso em laranja quero o
-    // indicador de % de todo o progresso junto com a barra".
-    const layer = (out: string) =>
-      out.slice(
-        out.lastIndexOf("<div", out.indexOf('data-ai-work-layer="progress"')),
-        out.lastIndexOf("<div", out.indexOf('data-ai-work-layer="model"')),
-      );
-    const viva = layer(html({ model: null, lastRequest: request() }));
-    expect(viva).toContain(">0%<");
-    expect(viva).toContain("text-[11px]");
-    expect(viva).toContain("h-px");
-    const fechada = layer(
-      html({ model: null, lastRequest: request({ status: "done", state: "respondido" }) }),
+  it("a estimativa mora onde era o modelo: pronta em ~X, atualizando com o relógio; pronta na entrega; nada em parada", () => {
+    // Owner, 22/12: "uma estimativa de quanto tempo a requisição acima
+    // ficará pronta", updating as the request advances.
+    const timed = request({ startedMs: T0 });
+    // At the last knot of the curve the remaining time reads 1 h 4 min
+    // (progress.test.ts pins the same point), from the request's own carimbo.
+    const running = html({ lastRequest: timed, at: T0 + 11_296_000 });
+    expect(running).toContain('data-ai-work-estimate="pronta em ~1 h 4 min"');
+    expect(text(running)).toContain("pronta em ~1 h 4 min");
+    // The clock moved on: the words move with it (the same reading the bar draws).
+    expect(text(html({ lastRequest: timed, at: T0 + 490_300 }))).toContain(
+      "pronta em ~5 min",
     );
-    expect(fechada).toContain(">100%<");
-    // Sem requisição não há número falso: a camada fica sem texto, como antes.
-    const vazia = layer(html({ model: null, lastRequest: null }));
-    expect(vazia).not.toContain("data-ai-work-progress-text");
-    expect(text(vazia)).toBe("");
+    // Delivered: the word of the 100%. Stopped short: nothing false is written.
+    expect(
+      text(
+        html({ lastRequest: request({ status: "done", state: "respondido" }) }),
+      ),
+    ).toContain("pronta");
+    const held = html({
+      lastRequest: request({ status: "error", state: "falhou", startedMs: T0 }),
+      at: T0 + 60_000,
+    });
+    expect(held).not.toContain("data-ai-work-estimate");
+    // The untimed mirror counts from when the panel saw it: no reading yet at
+    // that same instant, so it writes nothing (never more than the truth).
+    expect(html({ lastRequest: request({ timed: false }) })).not.toContain(
+      "data-ai-work-estimate",
+    );
+    expect(html({ lastRequest: null })).not.toContain("data-ai-work-estimate");
   });
 
   it("toda cor vem da paleta: nada de estilo inline além da largura da barra, e os tons são os dela", () => {
-    const out = html({ model: "glm-5.3-flash", lastRequest: request() });
-    // The colors a source may write by hand are barred by aiWorkVisual.test.ts
-    // over the file itself; here, what reaches the screen.
+    const out = html({ lastRequest: request() });
     // The one style the facts carry is the width of the bar; no color by hand.
     for (const style of out.matchAll(/style="([^"]*)"/g))
       expect(style[1]).toMatch(/^width:\d+%$/);
@@ -269,9 +272,15 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a bar
       .map((m) => m[1])
       .join(" ");
     expect(classes).toContain(palette.running.pill);
-    expect(classes).toContain(palette.pill);
+    // The pill of the closed request (the model's badge that shared it went
+    // up to the title's line): "respondido" wears it.
+    const closed = html({
+      lastRequest: request({ status: "done", state: "respondido" }),
+    });
+    expect(
+      [...closed.matchAll(/class="([^"]*)"/g)].map((m) => m[1]).join(" "),
+    ).toContain(palette.pill);
     const failed = html({
-      model: null,
       lastRequest: request({ status: "error", state: "falhou" }),
     });
     expect(failed).toContain(palette.error.pill);

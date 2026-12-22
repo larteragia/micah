@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { createFold, pushLine, type WorkItem } from "./fold";
-import { headerFacts, requestState, sessionModel } from "./header";
+import {
+  headerFacts,
+  requestStart,
+  requestState,
+  sessionModel,
+} from "./header";
 
 /**
  * What the header says of the tab's session (hotfix of 19/12 21:2x). The
@@ -301,27 +306,59 @@ describe("o que a barra da estimativa precisa do último pedido (card aiwork-hea
 
   it("cada pedido tem o seu id: é ele que diz à barra que veio outro e que ela volta a 0", () => {
     const primeiro = factsOf(pedido("faz A", 1)).lastRequest?.id;
-    const segundo = factsOf(pedido("faz A", 1), pedido("faz B", 2)).lastRequest?.id;
+    const segundo = factsOf(pedido("faz A", 1), pedido("faz B", 2)).lastRequest
+      ?.id;
     expect(primeiro).toBe("main:0");
     expect(segundo).toBe("main:1");
   });
 
   it("o início é o carimbo do pedido, em milissegundos de época", () => {
-    expect(factsOf(pedido("faz A", 3)).lastRequest?.startedMs).toBe(Date.parse(ts(3)));
+    expect(factsOf(pedido("faz A", 3)).lastRequest?.startedMs).toBe(
+      Date.parse(ts(3)),
+    );
     // Sem carimbo que dê para ler: nenhum início, e a barra conta desde que viu o pedido.
-    expect(headerFacts({ items: [row({ ts: undefined })] }).lastRequest?.startedMs).toBeNull();
     expect(
-      headerFacts({ items: [row({ ts: "não é um carimbo" })] }).lastRequest?.startedMs,
+      headerFacts({ items: [row({ ts: undefined })] }).lastRequest?.startedMs,
+    ).toBeNull();
+    expect(
+      headerFacts({ items: [row({ ts: "não é um carimbo" })] }).lastRequest
+        ?.startedMs,
     ).toBeNull();
   });
 
   it("os carimbos do espelho do Cavalo não cronometram pedido nenhum; os de uma sessão do harness, sim", () => {
     // O espelho dá a toda linha o momento em que a sessão nasceu (cavaloTranscript.ts).
-    const espelho = headerFacts({ items: [row({ ts: ts(1) })], sessionId: "guardas-prod-e2" });
+    const espelho = headerFacts({
+      items: [row({ ts: ts(1) })],
+      sessionId: "guardas-prod-e2",
+    });
     expect(espelho.lastRequest?.timed).toBe(false);
     for (const sessionId of [uuid, undefined, null, ""]) {
       const harness = headerFacts({ items: [row({ ts: ts(1) })], sessionId });
       expect(harness.lastRequest?.timed, String(sessionId)).toBe(true);
     }
+  });
+
+  it("requestStart: o carimbo quando os carimbos cronometram; o momento em que o painel viu, quando não", () => {
+    // Card 22/12: a % e as palavras da estimativa contam da mesma leitura.
+    const T0 = Date.UTC(2026, 11, 22, 15, 0, 0);
+    const last = factsOf(pedido("faz A", 1)).lastRequest;
+    // Com carimbo utilizável: o carimbo do pedido, nunca o instante visto.
+    expect(last?.timed).toBe(true);
+    expect(requestStart(last, T0 + 5_000)).toBe(Date.parse(ts(1)));
+    // Carimbo que não dá para ler (ou pedido untimed): o instante em que o
+    // painel viu AQUELE pedido — nunca mais que a verdade.
+    const semCarimbo = headerFacts({
+      items: [row({ ts: undefined })],
+    }).lastRequest;
+    expect(requestStart(semCarimbo, T0)).toBe(T0);
+    const untimed = {
+      ...last,
+      timed: false,
+      startedMs: Date.parse(ts(1)),
+    } as typeof last;
+    expect(requestStart(untimed, T0)).toBe(T0);
+    // Sem pedido: nada para contar.
+    expect(requestStart(null, T0)).toBeNull();
   });
 });

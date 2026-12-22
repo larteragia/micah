@@ -697,6 +697,47 @@ html *::-webkit-scrollbar {
   }
 }
 
+/* The bar of the last request's estimate in AI at Work (RequestProgress.tsx):
+   the owner asked (22/12) for "uma barra verde limão pulsante igual ao
+   símbolo dos ícones nas abas" — the same lime and the same breathing as the
+   tile above, in 2 px, running left to right as the percent rises (the width
+   is the percent, inline style). Only a running request breathes: delivered,
+   the bar stands full and quiet; stopped short of the delivery, it stands
+   where the clock froze it. The color is the tile's own literal, not a
+   palette role: it is that symbol, not a new meaning. */
+[data-ai-work-progress-fill] {
+  background: var(--micah-glow-lime, #bef264);
+  box-shadow: 0 0 6px 1px color-mix(in oklab, #bef264 50%, transparent);
+}
+
+@keyframes micah-request-breathe {
+  0% {
+    opacity: 0.45;
+  }
+  38% {
+    opacity: 1;
+  }
+  46% {
+    opacity: 0.86;
+  }
+  60% {
+    opacity: 0.98;
+  }
+  100% {
+    opacity: 0.45;
+  }
+}
+
+[data-ai-work-progress="running"] [data-ai-work-progress-fill] {
+  animation: micah-request-breathe 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-ai-work-progress="running"] [data-ai-work-progress-fill] {
+    animation: none;
+  }
+}
+
 /* Tab glow: the tile of a tab's icon while its AI is at work (tabs/lib/tabGlow).
    Paint only: three shadows, a veil and opacity on a pseudo-element of the
    tile, so the row measures the same lit or dark. The shadows never move;

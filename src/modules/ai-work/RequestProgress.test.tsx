@@ -1,18 +1,21 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { RequestProgress } from "./RequestProgress";
 import type { LastRequest } from "./lib/header";
 import { paletteFor } from "./lib/palette";
 import { requestProgress } from "./lib/progress";
+import { RequestProgress } from "./RequestProgress";
 
 /**
- * The bar under the last request, rendered for real (server render, no DOM):
+ * The last request's estimate, rendered for real (server render, no DOM):
  * what comes out is what is drawn and what is read. The numbers are
  * lib/progress.ts's (progress.test.ts); this locks that they reach the bar,
- * at 0%, at 50% and at 100%, the way the card asks — and that the percent
- * the owner asked for on 21/12 ("Acima da barra ... o indicador de % ...
- * junto com a barra que pode ter 1 px de altura") is written above the bar,
- * as visible text, and stays out of the way when there is no request.
+ * at 0%, at 50% and at 100%, the way the card asks — and the rearrangement
+ * the owner asked for on 22/12: the percent a little higher, on one line
+ * with the lime bar at its side ("uma barra verde limão pulsante igual ao
+ * símbolo dos ícones nas abas ... ela terá 2px de altura"), running left to
+ * right as the percent rises. The lime, the 2 px and the breathing are the
+ * glow of the tabs' own and live in globals.css; here nothing carries a
+ * color by hand — the fill is only a shape the CSS dresses.
  */
 
 const palette = paletteFor(null, "dark");
@@ -28,12 +31,18 @@ const request = (o: Partial<LastRequest> = {}): LastRequest => ({
   ...o,
 });
 
-/** The bar over `req`, read at a clock held on `at`. */
-const html = (req: LastRequest | null, at = T0) =>
+/** The bar over `req`, counting from `from`, read at a clock held on `at`. */
+const html = (req: LastRequest | null, from: number | null = T0, at = T0) =>
   renderToStaticMarkup(
-    <RequestProgress request={req} palette={palette} clock={() => at} />,
+    <RequestProgress
+      request={req}
+      startedMs={from}
+      now={at}
+      palette={palette}
+    />,
   );
-const fillOf = (out: string) => /data-ai-work-progress-fill="true" style="([^"]*)"/.exec(out)?.[1] ?? "";
+const fillOf = (out: string) =>
+  /data-ai-work-progress-fill="true" style="([^"]*)"/.exec(out)?.[1] ?? "";
 const valueNow = (out: string) => /aria-valuenow="(\d+)"/.exec(out)?.[1];
 /** What a person reads between the tags, with the markup gone. */
 const visible = (out: string) => out.replace(/<[^>]+>/g, "").trim();
@@ -41,7 +50,11 @@ const visible = (out: string) => out.replace(/<[^>]+>/g, "").trim();
 /** The first moment (in ms) the estimate reads `percent`. */
 const momentOf = (percent: number) => {
   for (let ms = 0; ms < 120_000; ms++)
-    if (requestProgress({ status: "running", startedMs: 0, nowMs: ms }).percent === percent) return ms;
+    if (
+      requestProgress({ status: "running", startedMs: 0, nowMs: ms })
+        .percent === percent
+    )
+      return ms;
   return -1;
 };
 
@@ -50,27 +63,45 @@ describe("the bar of the last request", () => {
     ["0%", 0],
     ["50%", 50],
     ["100%", 100],
-  ])("reads %s on the bar, in the accessibility value, in the width and as the visible number", (_, percent) => {
-    const startedMs = percent === 100 ? T0 - 20_000 : T0 - momentOf(percent);
-    const out = html(
-      percent === 100
-        ? request({ status: "done", state: "respondido", startedMs })
-        : request({ startedMs }),
-    );
-    expect(valueNow(out)).toBe(String(percent));
-    expect(out).toContain(`data-ai-work-progress-percent={${percent}}`.replace("{", '"').replace("}", '"'));
-    expect(fillOf(out)).toBe(`width:${percent}%`);
-    // The percent above the bar is written as text, the bar's own number.
-    expect(visible(out)).toBe(`${percent}%`);
-  });
+  ])(
+    "reads %s on the bar, in the accessibility value, in the width and as the visible number",
+    (_, percent) => {
+      const from = T0 - (percent === 100 ? 20_000 : momentOf(percent));
+      const out = html(
+        percent === 100
+          ? request({ status: "done", state: "respondido", startedMs: from })
+          : request({ startedMs: from }),
+        from,
+      );
+      expect(valueNow(out)).toBe(String(percent));
+      expect(out).toContain(
+        `data-ai-work-progress-percent={${percent}}`
+          .replace("{", '"')
+          .replace("}", '"'),
+      );
+      expect(fillOf(out)).toBe(`width:${percent}%`);
+      // The percent at the bar's side is written as text, the bar's own number.
+      expect(visible(out)).toBe(`${percent}%`);
+    },
+  );
 
   it("is a progress bar with a name, from 0 to 100, with or without a request", () => {
-    for (const req of [request(), null, request({ status: "done", state: "respondido" })]) {
+    for (const req of [
+      request(),
+      null,
+      request({ status: "done", state: "respondido" }),
+    ]) {
       const out = html(req);
       expect(out).toContain('role="progressbar"');
-      expect(out).toContain('aria-label="Estimativa do tempo da última requisição"');
-      expect(out).toContain('aria-valuemin={0}'.replace("{", '"').replace("}", '"'));
-      expect(out).toContain('aria-valuemax={100}'.replace("{", '"').replace("}", '"'));
+      expect(out).toContain(
+        'aria-label="Estimativa do tempo da última requisição"',
+      );
+      expect(out).toContain(
+        "aria-valuemin={0}".replace("{", '"').replace("}", '"'),
+      );
+      expect(out).toContain(
+        "aria-valuemax={100}".replace("{", '"').replace("}", '"'),
+      );
     }
   });
 
@@ -79,60 +110,114 @@ describe("the bar of the last request", () => {
     expect(out).not.toContain("aria-valuenow");
     expect(out).toContain('data-ai-work-progress="none"');
     expect(out).toContain('data-ai-work-progress-percent="0"');
-    expect(fillOf(out)).toBe("width:0%");
+    // The line of number+bar is drawn only when there is a request to read.
+    expect(out).not.toContain("data-ai-work-progress-fill");
     expect(out).not.toContain("aria-valuetext");
-    // No request, no number: the layer stays empty, as it was before 21/12.
+    // No request, no number: the layer stays empty, as it was before.
     expect(visible(out)).toBe("");
     expect(out).not.toContain("data-ai-work-progress-text");
   });
 
-  it("the number sits above the bar, in the meta tone of the surface, and the bar is 1 px", () => {
-    // Owner, 21/12: "Acima da barra de progresso em laranja quero o
-    // indicador de % de todo o progresso junto com a barra que pode ter
-    // 1 px de altura".
-    const out = html(request({ startedMs: T0 - momentOf(50) }));
+  it("the number and the bar are on ONE line, the number first, the bar 2 px at its side", () => {
+    // Owner, 22/12: the percent rises a little and the bar runs at its side.
+    const from = T0 - momentOf(50);
+    const out = html(request({ startedMs: from }), from);
     const number = out.indexOf(">50%<");
     expect(number).toBeGreaterThan(-1);
-    // Above the fill: the number's line comes first in the column.
+    // Same line: the number sits inside the line's own block, and the fill
+    // opens after it there — not in a column above/below.
+    const line = out.indexOf("data-ai-work-progress-text");
+    expect(line).toBeGreaterThan(-1);
+    expect(number).toBeGreaterThan(line);
     expect(number).toBeLessThan(out.indexOf("data-ai-work-progress-fill"));
     const tag =
-      /data-ai-work-progress-text="true"[^>]*class="([^"]*)"/.exec(out)?.[1]?.split(/\s+/) ??
-      [];
+      /data-ai-work-progress-text="true"[^>]*class="([^"]*)"/
+        .exec(out)?.[1]
+        ?.split(/\s+/) ?? [];
+    // The line is a row: the number and the bar beside each other.
     expect(tag).toEqual(
+      expect.arrayContaining(["flex", "w-full", "items-center", "gap-2"]),
+    );
+    const numberClasses =
+      /class="([^"]*)"[^>]*>50%</.exec(out)?.[1]?.split(/\s+/) ?? [];
+    expect(numberClasses).toEqual(
       expect.arrayContaining(["text-[11px]", "leading-none", "tabular-nums"]),
     );
-    expect(tag.join(" ")).toContain(palette.metaSurface);
-    // The bar itself: 1 px, the width still the percent's.
+    expect(numberClasses.join(" ")).toContain(palette.metaSurface);
+    // The bar itself: 2 px tall now, the width still the percent's.
     const fill =
-      /data-ai-work-progress-fill="true"[^>]*class="([^"]*)"/.exec(out)?.[1]?.split(/\s+/) ??
-      [];
-    expect(fill).toContain("h-px");
+      /data-ai-work-progress-fill="true"[^>]*class="([^"]*)"/
+        .exec(out)?.[1]
+        ?.split(/\s+/) ?? [];
+    expect(fill).toContain("h-[2px]");
     expect(fillOf(out)).toBe("width:50%");
   });
 
   it("says in words how the request stands, for whoever hears the bar", () => {
-    expect(html(request({ startedMs: T0 - momentOf(50) }))).toContain('aria-valuetext="50% do tempo estimado, em andamento"');
-    expect(html(request({ status: "done", state: "respondido" }))).toContain('aria-valuetext="requisição encerrada"');
-    const stale = html(request({ status: "stale", state: "sem atividade", startedMs: T0 - 3_600_000 }));
-    expect(stale).toContain('data-ai-work-progress="running"');
+    const from = T0 - momentOf(50);
+    expect(html(request({ startedMs: from }), from)).toContain(
+      'aria-valuetext="50% do tempo estimado, em andamento"',
+    );
+    expect(html(request({ status: "done", state: "respondido" }))).toContain(
+      'aria-valuetext="requisição encerrada"',
+    );
+    // A stop is not a delivery: held, with the words of how it stands.
+    const held = html(
+      request({
+        status: "stale",
+        state: "sem atividade",
+        startedMs: T0 - 3_600_000,
+      }),
+      T0 - 3_600_000,
+    );
+    expect(held).toContain('data-ai-work-progress="held"');
     // An hour in, the curve reads 74.4% (progress.test.ts pins the same point).
-    expect(stale).toContain('aria-valuetext="74% do tempo estimado, sem atividade"');
+    expect(held).toContain(
+      'aria-valuetext="74% do tempo estimado, sem atividade"',
+    );
+    const failed = html(
+      request({ status: "error", state: "falhou", startedMs: T0 }),
+      T0,
+    );
+    expect(failed).toContain('data-ai-work-progress="held"');
   });
 
-  it("a request the carimbos cannot time counts from the moment the bar saw it: 0, never a guess", () => {
-    // The Cavalo mirror: every line carries the session's creation time.
-    expect(valueNow(html(request({ timed: false, startedMs: T0 - 10 * 86_400_000 })))).toBe("0");
-    // A request without a usable carimbo at all.
-    expect(valueNow(html(request({ startedMs: null })))).toBe("0");
-    expect(valueNow(html(request({ startedMs: T0 + 60_000 })))).toBe("0");
+  it("the start is handed in resolved: the carimbo when the carimbos time it, else when the panel saw it", () => {
+    // The resolution lives in HeaderFacts; here a `from` of now reads 0.
+    expect(valueNow(html(request({ timed: false }), 0, 0))).toBe("0");
+    expect(
+      valueNow(html(request({ timed: true, startedMs: T0 }), T0, T0)),
+    ).toBe("0");
+    // A carimbo in the future (a clock that moved) reads the same as now.
+    expect(
+      valueNow(html(request({ startedMs: T0 + 60_000 }), T0 + 60_000, T0)),
+    ).toBe("0");
   });
 
-  it("is orange from the palette, with the token duration on its motion, and no color by hand", () => {
-    const out = html(request({ startedMs: T0 - momentOf(50) }));
-    const classes = [...out.matchAll(/class="([^"]*)"/g)].map((m) => m[1]).join(" ");
-    expect(classes).toContain(palette.accent.bar);
-    expect(classes).toContain("transition-[width]");
-    expect(classes).toContain("duration-[var(--dur-base)]");
+  it("the shape carries no color: the lime, the glow and the breathing are the tabs' own, in globals.css", () => {
+    // Owner, 22/12: "uma barra verde limão pulsante igual ao símbolo dos
+    // ícones nas abas". The CSS dresses the fill by its data attribute; the
+    // component only draws the shape and the width.
+    const out = html(
+      request({ startedMs: T0 - momentOf(50) }),
+      T0 - momentOf(50),
+    );
+    const fill =
+      /data-ai-work-progress-fill="true"[^>]*class="([^"]*)"/
+        .exec(out)?.[1]
+        ?.split(/\s+/) ?? [];
+    expect(fill.join(" ")).not.toMatch(/(bg|text|border)-/);
+    expect(fill).toContain("transition-[width]");
+    expect(fill).toContain("duration-[var(--dur-base)]");
+    expect(fill).toContain("ease-linear");
     expect(out.match(/style="[^"]*"/g)).toEqual(['style="width:50%"']);
+    // The state travels for the CSS to breathe only while running.
+    expect(out).toContain('data-ai-work-progress="running"');
+    const done = html(request({ status: "done", state: "respondido" }));
+    expect(done).toContain('data-ai-work-progress="done"');
+    // The old orange bar is gone from the palette altogether.
+    expect(
+      (palette as unknown as { accent: { bar?: string } }).accent.bar,
+    ).toBeUndefined();
   });
 });

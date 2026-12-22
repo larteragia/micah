@@ -1,55 +1,46 @@
 /**
- * The estimate of the last request, drawn the way the owner asked (20/12
- * 11:2x: "uma barra laranja de 2px de altura que corre na horizontal da
- * esquerda pra direita com a estimativa de 0 a 100% o tempo para finalizar a
- * última task"; 21/12: "Acima da barra de progresso em laranja quero o
- * indicador de % de todo o progresso junto com a barra que pode ter 1 px de
- * altura"). What the bar shows is decided in lib/progress.ts; this reads the
- * clock, writes the percent in a line above the bar and draws the width. The
- * number and the bar are one unit: the number is the bar's own reading, the
- * bar is the number's length. With no request there is no number to write:
- * the layer stays empty, as it was.
+ * The estimate of the last request, drawn the way the owner asked. The bar
+ * of 20/12 and 21/12 (orange, under the number) is gone: on 22/12 the owner
+ * asked for the percent a little higher with, at its side, a lime green bar
+ * ("uma barra verde limão pulsante igual ao símbolo dos ícones nas abas")
+ * that runs left to right as the percent rises, 2 px tall — the same lime
+ * and the same breathing as the glow of the tabs (globals.css). What the bar
+ * shows is decided in lib/progress.ts; this only puts it on screen. The
+ * number and the bar are one unit, on one line now: the number is the bar's
+ * own reading, the bar is the number's length. With no request there is no
+ * number to write: the layer stays empty, as it was.
  *
- * The clock is the bar's own and runs only while the request is open: a
- * request that is over, or none at all, has nothing to tick for. The parent
- * mounts one bar per request (by `key`), so the next request starts from 0
- * with no animation back from the previous one's end. The moment the bar
- * first saw the request is kept as its start for a session whose carimbos
- * cannot time one (the Cavalo mirror): the bar then counts from there, which
- * is never more than the truth.
+ * This draws and reads; it owns no clock. The tick lives one flight up
+ * (HeaderFacts), running only while the request runs, so a request that
+ * stops without delivering holds here with the clock. The moment the panel
+ * first saw the request is resolved there too (`startedMs`, for a session
+ * whose carimbos cannot time one — the Cavalo mirror): the bar then counts
+ * from there, which is never more than the truth.
  */
-import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { LastRequest } from "./lib/header";
 import type { Palette } from "./lib/palette";
-import { requestProgress, startProgressClock } from "./lib/progress";
+import { requestProgress } from "./lib/progress";
 
 /** How the open request reads, for whoever cannot see the bar. */
 const CLOSED = "requisição encerrada";
 
 export function RequestProgress({
   request,
+  startedMs,
+  now,
   palette,
-  clock = Date.now,
 }: {
   request: LastRequest | null;
+  /** When the bar counts from: the carimbo, else the moment the panel first saw it. */
+  startedMs: number | null;
+  /** The reading of the clock the parent holds; frozen when the request stops. */
+  now: number;
   palette: Palette;
-  /** The time now, in epoch milliseconds; the system's unless a test holds it. */
-  clock?: () => number;
 }) {
-  const open =
-    request !== null &&
-    (request.status === "running" || request.status === "stale");
-  const [seenAt] = useState(() => clock());
-  const [now, setNow] = useState(seenAt);
-  useEffect(() => {
-    if (!open) return;
-    return startProgressClock(() => setNow(clock()));
-  }, [open, clock]);
-  const timed = request !== null && request.timed && request.startedMs !== null;
   const progress = requestProgress({
     status: request?.status ?? null,
-    startedMs: timed ? request.startedMs : seenAt,
+    startedMs,
     nowMs: now,
   });
   const valueText =
@@ -64,39 +55,40 @@ export function RequestProgress({
       aria-label="Estimativa do tempo da última requisição"
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={
-        progress.state === "none" ? undefined : progress.percent
-      }
+      aria-valuenow={progress.state === "none" ? undefined : progress.percent}
       aria-valuetext={valueText}
       data-ai-work-progress={progress.state}
       data-ai-work-progress-percent={progress.percent}
-      className="flex h-full w-full flex-col"
+      className="flex h-full w-full flex-col justify-start"
     >
-      {/* The percent above the bar, the owner's ask of 21/12: the bar's own
-          reading in the meta tone of the surface it sits on. No request, no
+      {/* The percent and the bar on one line, the number first, the bar at
+          its side running left to right (owner, 22/12). The fill's width is
+          the percent of the room the number leaves it, so at 100 it reaches
+          the right edge. The lime, the 2 px and the breathing are the glow of
+          the tabs' own (globals.css); no color by hand here. No request, no
           number: nothing false is written. */}
       {progress.state !== "none" ? (
         <div
           data-ai-work-progress-text="true"
-          className={cn(
-            "text-[11px] leading-none tabular-nums",
-            palette.metaSurface,
-          )}
+          className="flex w-full items-center gap-2 pt-px"
         >
-          {progress.percent}%
+          <span
+            className={cn(
+              "shrink-0 text-[11px] leading-none tabular-nums",
+              palette.metaSurface,
+            )}
+          >
+            {progress.percent}%
+          </span>
+          <span className="min-w-0 flex-1">
+            <span
+              data-ai-work-progress-fill="true"
+              style={{ width: `${progress.percent}%` }}
+              className="block h-[2px] shrink-0 transition-[width] duration-[var(--dur-base)] ease-linear"
+            />
+          </span>
         </div>
       ) : null}
-      {/* The bar itself, 1 px tall (the owner's allowance of 21/12, where it
-          stood at 2 px): the width is the percent, the color is the
-          palette's. */}
-      <div
-        data-ai-work-progress-fill="true"
-        style={{ width: `${progress.percent}%` }}
-        className={cn(
-          "h-px shrink-0 transition-[width] duration-[var(--dur-base)] ease-linear",
-          palette.accent.bar,
-        )}
-      />
     </div>
   );
 }

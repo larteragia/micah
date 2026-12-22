@@ -8,7 +8,7 @@
  *   error    red      a call that answered with an error
  *   created  orange   a file that did not exist before
  *   agent    indigo   a sub-agent working in the background
- *   accent   orange   the connected tab's name and the bar of the time estimate (owner, 20/12 11:2x): the steps of `created`, the name one step darker in the light themes
+ *   accent   orange   the connected tab's name (owner, 20/12 11:2x): the steps of `created`, the name one step darker in the light themes; the lime bar of the estimate is the tabs' glow symbol, not a role (22/12)
  *   interrupted slate stopped before the end: not an error, not at work
  *   stale    meta     no line for over an hour
  *
@@ -362,15 +362,17 @@ export type Palette = {
   /** Pill of the status bar: card fill, hairline, meta label. */
   pill: string;
   /**
-   * The orange the owner asked for (20/12 11:2x: "O nome da aba em laranja",
-   * "uma barra laranja"): the name of the connected tab as text, the fill of
-   * the bar of the time estimate. Both sit straight on the recessed surface
+   * The orange the owner asked for (20/12 11:2x: "O nome da aba em laranja"):
+   * the name of the connected tab as text, straight on the recessed surface
    * of the header, not on a card: measured there (E1 of the headerbar card),
    * the 700 step of the light themes gives 3.8 to 4.4:1 as text, so the name
    * takes 800 in the light themes (4.5:1 and up); in the dark themes the
-   * steps of `created` pass as they are.
+   * steps of `created` pass as they are. The orange bar of the time estimate
+   * that shared this role is gone (owner, 22/12: "localize e remova"); the
+   * lime bar that replaced it is the glow of the tabs' own symbol
+   * (globals.css, `--micah-glow-lime`), not a role of this palette.
    */
-  accent: { text: string; bar: string };
+  accent: { text: string };
 };
 
 /** Shadow under the selected "AI at Work" tab; the one shadow of the module. */
@@ -442,7 +444,6 @@ export function paletteFor(
     pill: `border-border bg-card ${meta}`,
     accent: {
       text: variant === "light" ? "text-orange-800" : roles.created.text,
-      bar: roles.created.bg,
     },
   };
 }

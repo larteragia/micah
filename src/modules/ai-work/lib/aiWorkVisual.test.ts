@@ -11,12 +11,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
 import { claude } from "@/modules/theme/themes/claude";
 import { dracula } from "@/modules/theme/themes/dracula";
 import { kanagawa } from "@/modules/theme/themes/kanagawa";
 import { micahDefault } from "@/modules/theme/themes/micah-default";
 import { nord } from "@/modules/theme/themes/nord";
+import { describe, expect, it } from "vitest";
 import {
   AI_WORK_TAB_SHADOW,
   appliedVariant,
@@ -61,16 +61,17 @@ describe("palette: a light and a dark pair for every role", () => {
   });
 
   it("accent is the owner's orange: the steps of `created`, in every theme and variant", () => {
-    // Owner, 20/12 11:2x: "O nome da aba em laranja" and "uma barra laranja".
-    // The bar takes the steps already measured for `created`. The name of the
+    // Owner, 20/12 11:2x: "O nome da aba em laranja". The name of the
     // tab sits on the recessed surface of the header, where the 700 step of
     // the light themes measured 3.8 to 4.4:1 as text: it takes 800 there.
+    // The orange bar that shared this role is gone (owner, 22/12: "localize
+    // e remova"); the lime bar that replaced it is the tabs' glow symbol
+    // (globals.css), not a role of the palette.
     for (const theme of [micahDefault, claude, kanagawa, nord, dracula]) {
       for (const mode of ["light", "dark"] as const) {
         const p = paletteFor(theme, mode);
-        expect(p.accent.bar, `${theme.id}:${mode}`).toBe(p.created.bg);
         expect(p.accent.text).toMatch(/^text-orange-\d+$/);
-        expect(p.accent.bar).toMatch(/^bg-orange-\d+$/);
+        expect((p.accent as unknown as { bar?: string }).bar).toBeUndefined();
         if (p.variant === "light")
           expect(p.accent.text).toBe("text-orange-800");
         else expect(p.accent.text, `${theme.id}:${mode}`).toBe(p.created.text);
@@ -246,7 +247,6 @@ describe("palette: a light and a dark pair for every role", () => {
           p.stale.badge,
           p.titleSoft,
           p.accent.text,
-          p.accent.bar,
           ...ROLES.flatMap((role) => TONE_KEYS.map((key) => p[role][key])),
         ]
           .flatMap((text) => text.split(/\s+/))
@@ -981,12 +981,14 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain('zone="done"');
   });
 
-  it("the title's line says only the title, in a weak gray and a regular weight; nothing written beside it (owner, 20/12 11:2x)", () => {
+  it("the title's line: the title in a weak gray and a regular weight, the model's name at its opposite side (owner, 22/12)", () => {
     // "Vamos colocar o nome AI at Work de cinza fraquinho regular, e nada
-    // escrito do lado disso como está ali. O nome da aba em laranja." What
-    // stood beside the title (the session's description with its rename, the
-    // clock of the last work, the call for attention) may not come back there
-    // under another name.
+    // escrito do lado disso como está ali. O nome da aba em laranja." The
+    // owner moved the model's name to this line on 22/12 — its opposite
+    // side, near the right edge — replacing the alone-line of 20/12. What
+    // stood beside the title before (the session's description with its
+    // rename, the clock of the last work, the call for attention) may not
+    // come back there under another name.
     const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
     const at = area.indexOf('data-ai-work-layer="title"');
     expect(at).toBeGreaterThan(-1);
@@ -999,7 +1001,14 @@ describe("the module outside palette.ts", () => {
       /<h1\s+className=\{cn\(\s*"[^"]*font-normal",\s*palette\.titleSoft,?\s*\)\}\s*>\s*AI at Work\s*<\/h1>/,
     );
     expect(line).not.toMatch(
-      /font-semibold|text-foreground|<button|<input|data-ai-work-(desc|last-action|attention|tab-name|model-name)/,
+      /font-semibold|<button|<input|data-ai-work-(desc|last-action|attention|tab-name)/,
+    );
+    // The model's name: on this line, pushed to the right edge, the pill the
+    // badge wore where it used to sit. The call for attention never comes
+    // back beside the title.
+    expect(line).toContain("data-ai-work-model-name={facts.model}");
+    expect(line).toMatch(
+      /data-ai-work-model-name=\{facts\.model\}[\s\S]{0,240}?ml-auto/,
     );
     for (const { file, text } of files) {
       expect(text, `${file}: description`).not.toMatch(
@@ -1015,7 +1024,8 @@ describe("the module outside palette.ts", () => {
     expect(area).toMatch(
       /data-ai-work-tab-name=\{scope\.tabTitle \?\? ""\}[\s\S]{0,160}?palette\.accent\.text/,
     );
-    // The call for attention is the model's line's, at its right end.
+    // The call for attention keeps the header's last line's right end — the
+    // line that stopped being the model's and became the estimate's (22/12).
     const facts = files.find((f) => f.file === "HeaderFacts.tsx")?.text ?? "";
     expect(
       files
@@ -1023,7 +1033,7 @@ describe("the module outside palette.ts", () => {
         .map((f) => f.file),
     ).toEqual(["HeaderFacts.tsx"]);
     expect(facts.indexOf('data-ai-work-attention="1"')).toBeGreaterThan(
-      facts.indexOf('data-ai-work-layer="model"'),
+      facts.indexOf('data-ai-work-layer="estimate"'),
     );
     expect(facts).toMatch(
       /data-ai-work-attention="1"[\s\S]{0,200}?ml-auto[\s\S]{0,40}?shrink-0/,
@@ -1037,7 +1047,8 @@ describe("the module outside palette.ts", () => {
     // maior parte do tempo ... com barra de rolagem"; 11:2x: "Abaixo disso
     // uma barra laranja de 2px de altura ... com a estimativa de 0 a 100% o
     // tempo para finalizar a última task" — the bar, between the request and
-    // the model.
+    // the model; 22/12: the model's name up to the title's line, the lime bar
+    // at the percent's side, the estimate where the model's name was.
     const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
     const facts = files.find((f) => f.file === "HeaderFacts.tsx")?.text ?? "";
     // The panel's own header, not the title bar of a box.
@@ -1055,7 +1066,7 @@ describe("the module outside palette.ts", () => {
     );
     expect(classes).not.toMatch(/max-h-|min-h-\[|flex-col-reverse/);
     expect(layers(header)).toEqual(["title", "tab"]);
-    expect(layers(facts)).toEqual(["request", "progress", "model"]);
+    expect(layers(facts)).toEqual(["request", "progress", "estimate"]);
     // The last three layers are HeaderFacts', the last thing in the header.
     const last = header.lastIndexOf("<HeaderFacts");
     expect(last).toBeGreaterThan(
@@ -1069,17 +1080,23 @@ describe("the module outside palette.ts", () => {
           `data-ai-work-layer="${layer}"[\\s\\S]{0,200}?overflow-hidden`,
         ),
       );
-    for (const layer of ["request", "progress", "model"])
+    for (const layer of ["request", "progress", "estimate"])
       expect(facts).toMatch(
         new RegExp(
           `data-ai-work-layer="${layer}"[\\s\\S]{0,420}?overflow-hidden`,
         ),
       );
-    // The title, the name of the tab, the request and the model are each said once.
+    // The title, the name of the tab, the request and the estimate are each
+    // said once — the title's line carries the model's name with it.
     expect(header).toContain("AI at Work");
     expect(header).toContain('{scope.tabTitle ?? "aba"}');
+    expect(header).toContain("data-ai-work-model-name={facts.model}");
     expect(facts).toContain("Última requisição:");
-    expect(facts).toContain("{model}");
+    expect(facts).toContain("{estimate}");
+    // The orange bar of the estimate is gone; the percent's line is 12 px
+    // (the percent rose a little).
+    expect(facts).not.toMatch(/h-3\.5/);
+    expect(facts).toMatch(/data-ai-work-layer="progress"[\s\S]{0,420}?"h-3 /);
     // "Em segundo plano": one fixed height, no fold of its own, a body that
     // scrolls inside (Section's).
     const boxAt = area.indexOf('title="Em segundo plano"');
@@ -1118,7 +1135,9 @@ describe("the module outside palette.ts", () => {
     // A worker running says "em segundo plano", whatever it waits for, and
     // its clock counts from the call that launched it.
     expect(area).toContain("worker?.since ??");
-    expect(area).toContain("worker?.kind === \"task\" ? undefined : stageAction(stage)");
+    expect(area).toContain(
+      'worker?.kind === "task" ? undefined : stageAction(stage)',
+    );
     // The card of every worker goes by the same drawn names as a sub-agent's.
     expect(area).toContain("agentNamesFor(stages.map((st) => st.agent))");
     // The sources the measurement found: the task the harness still has out
@@ -1182,11 +1201,12 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain(
       "headerFacts({ model: feed.model, items, sessionId: feed.sessionId })",
     );
-    expect(area).toMatch(
-      /<HeaderFacts\s+model=\{facts\.model\}\s+lastRequest=\{facts\.lastRequest\}/,
-    );
+    // The model's name went up to the title's line (owner, 22/12): it is no
+    // longer a prop of HeaderFacts.
+    expect(area).toMatch(/<HeaderFacts\s+lastRequest=\{facts\.lastRequest\}/);
     const facts = files.find((f) => f.file === "HeaderFacts.tsx")?.text ?? "";
-    expect(facts).toContain("data-ai-work-model-name={model}");
+    expect(facts).not.toContain("data-ai-work-model-name");
+    expect(area).toContain("data-ai-work-model-name={facts.model}");
     expect(facts).toContain("data-ai-work-last-request={lastRequest.title}");
     expect(facts).toContain(
       "data-ai-work-last-request-status={lastRequest.status}",

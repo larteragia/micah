@@ -6,9 +6,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AiWorkArea } from "./AiWorkArea";
 import { AGENT_NAMES, agentNamesFor } from "./lib/agentNames";
-import { createFold, type WorkItem, pushLine } from "./lib/fold";
-import { scopeTabName } from "./lib/sessionPick";
+import { createFold, pushLine, type WorkItem } from "./lib/fold";
 import { paletteFor } from "./lib/palette";
+import { scopeTabName } from "./lib/sessionPick";
 import type { TabScope } from "./lib/useSessionScope";
 import {
   type FeedSnapshot,
@@ -277,7 +277,7 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
     expect(text(header)).not.toContain("conserta a aba");
   });
 
-  it("the five layers on one header, in the owner's order: title, tab, request, bar, model", () => {
+  it("the five layers on one header, in the owner's order: title (with the model), tab, request, bar, estimate", () => {
     const html = render(
       sessionOf(
         pedido("continue", 1),
@@ -286,23 +286,27 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
       ),
     );
     const header = headerOf(html);
-    // Read as a person reads, top to bottom.
+    // Read as a person reads, top to bottom. The model's name moved up to the
+    // title's line, at its opposite side (owner, 22/12), and the estimate
+    // took its old place on the last line.
     expect(layersOf(header)).toEqual([
       "title",
       "tab",
       "request",
       "progress",
-      "model",
+      "estimate",
     ]);
     const words = text(header);
     const title = words.indexOf("AI at Work");
+    const model = words.indexOf("glm-5.3-flash");
     const tab = words.indexOf(TAB);
     const ask = words.indexOf("retrabalha o cabeçalho");
-    const model = words.indexOf("glm-5.3-flash");
     for (const at of [title, tab, ask, model]) expect(at).toBeGreaterThan(-1);
-    expect(tab).toBeGreaterThan(title);
+    // The model is the title's opposite side: read after the title, before
+    // everything else.
+    expect(model).toBeGreaterThan(title);
+    expect(tab).toBeGreaterThan(model);
     expect(ask).toBeGreaterThan(tab);
-    expect(model).toBeGreaterThan(ask);
   });
 
   it("an API error at the end of the session does not turn the model into a placeholder", () => {
@@ -492,19 +496,18 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
         "tab",
         "request",
         "progress",
-        "model",
+        "estimate",
       ]);
     }
   });
 
-  it("layer 1: only the title, in a weak gray and a regular weight (owner, 20/12 11:2x)", () => {
+  it("layer 1: the title, in a weak gray and a regular weight, with the model's name at its opposite side (owner, 22/12)", () => {
     const dark = paletteFor(null, "dark");
     for (const out of [html, render(NO_SESSION)]) {
       const title = layerOf(out, "title");
       expect(title).toContain("<h1");
-      // Nothing written beside it: not the session's description, not the
-      // clock of the last work, not the call for attention, not another layer.
-      expect(text(title)).toBe("AI at Work");
+      // The title reads first, in the weak gray and the regular weight.
+      expect(text(title)).toContain("AI at Work");
       expect(title.match(/<h1/g)).toHaveLength(1);
       const titleClasses = classesAfter(title, "<h1");
       expect(titleClasses).toContain("font-normal");
@@ -513,16 +516,39 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
       expect(titleClasses).toContain("text-[13px]");
       expect(titleClasses).not.toContain("font-semibold");
       expect(titleClasses).not.toContain("text-foreground");
-      expect(classesOf(title)).not.toContain("gap-2");
+      // Nothing written beside the title except the model's name: not the
+      // session's description, not the call for attention, not another layer.
       expect(title).not.toContain("data-ai-work-desc");
       expect(title).not.toContain("data-ai-work-last-action");
       expect(title).not.toContain("data-ai-work-attention");
       expect(title).not.toContain("data-ai-work-tab-name");
-      expect(title).not.toContain("data-ai-work-model-name");
       expect(title).not.toContain("Última requisição");
       expect(title).not.toContain("<button");
       expect(title).not.toContain("<input");
     }
+    // The model: the title's opposite side, near the right edge (owner,
+    // 22/12). No session, no name: nothing is invented.
+    expect(layerOf(html, "title")).toContain(
+      'data-ai-work-model-name="glm-5.3-flash"',
+    );
+    expect(text(layerOf(html, "title"))).toContain("glm-5.3-flash");
+    expect(layerOf(render(NO_SESSION), "title")).not.toContain(
+      "data-ai-work-model-name",
+    );
+    // At the right end: the name gives way, the title keeps its place.
+    const nameClasses = classesAfter(
+      layerOf(html, "title"),
+      "data-ai-work-model-name=",
+    );
+    expect(nameClasses).toEqual(
+      expect.arrayContaining([
+        "ml-auto",
+        "truncate",
+        "rounded-full",
+        "font-mono",
+      ]),
+    );
+    expect(nameClasses.join(" ")).toContain(paletteFor(null, "dark").pill);
   });
 
   it("layer 2: the exact name of the tab, alone on its line, with the whole line to itself", () => {
@@ -549,7 +575,11 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
       ["light", paletteFor(null, "light")],
     ] as const) {
       expect(palette.accent.text, mode).toMatch(/^text-orange-\d+$/);
-      expect(palette.accent.bar, mode).toMatch(/^bg-orange-\d+$/);
+      // The orange bar of the estimate is gone (owner, 22/12): the accent is
+      // the name's alone.
+      expect(
+        (palette as unknown as { accent: { bar?: string } }).accent.bar,
+      ).toBeUndefined();
     }
     const dark = paletteFor(null, "dark");
     const nameClasses = classesAfter(
@@ -587,12 +617,14 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
     expect(request).toContain("line-clamp-2");
   });
 
-  it("layer 4: the model, the last layer, below the request", () => {
+  it("layer 5: the estimate of how long the request still has, where the model's name used to be", () => {
+    // Owner, 22/12: the model went up to the title's line; the estimate took
+    // its place. Here the request just opened (counting from now): nothing
+    // written yet, the layer is there and empty.
     const request = layerOf(html, "request");
-    const model = layerOf(html, "model");
-    expect(html.indexOf(request)).toBeLessThan(html.indexOf(model));
-    expect(model).toContain('data-ai-work-model-name="glm-5.3-flash"');
-    expect(text(model)).toBe("glm-5.3-flash");
+    const estimate = layerOf(html, "estimate");
+    expect(html.indexOf(request)).toBeLessThan(html.indexOf(estimate));
+    expect(estimate).not.toContain("data-ai-work-model-name");
   });
 
   it("a closed request stays on its layer with its state; an open one with its own", () => {
@@ -631,24 +663,27 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
     );
   });
 
-  it("the agent asking for attention is said at the right of the model's line: never beside the title, never next to the tab's name", () => {
+  it("the agent asking for attention is said at the right of the estimate's line: never beside the title, never next to the tab's name", () => {
     state.pty = 5;
     state.phases = { 5: "attention" };
     try {
       const out = render(sessionOf(pedido("continue", 1)));
       const title = layerOf(out, "title");
       const tab = layerOf(out, "tab");
-      const model = layerOf(out, "model");
-      // The order of 20/12 11:2x took the call off the title's line; the
-      // panel keeps saying it, on the line of the model.
-      expect(text(title)).toBe("AI at Work");
+      const estimate = layerOf(out, "estimate");
+      // The order of 20/12 11:2x took the call off the title's line; 22/12
+      // renamed the line it lives on (the model's became the estimate's).
+      // The panel keeps saying it, on that last line.
+      expect(text(title)).toContain("AI at Work");
       expect(text(tab)).toBe(TAB);
-      expect(model).toContain('data-ai-work-attention="1"');
-      expect(text(model)).toContain("Precisa de você");
+      expect(estimate).toContain('data-ai-work-attention="1"');
+      expect(text(estimate)).toContain("Precisa de você");
       expect(out.match(/data-ai-work-attention=/g)).toHaveLength(1);
-      // At the right end: the call keeps its whole width, the model's name gives way.
+      // At the right end: the call keeps its whole width, the estimate gives way.
       const call = /class="([^"]*)"[^>]*>/
-        .exec(model.slice(model.indexOf('data-ai-work-attention="1"')))?.[1]
+        .exec(
+          estimate.slice(estimate.indexOf('data-ai-work-attention="1"')),
+        )?.[1]
         ?.split(/\s+/);
       expect(call).toEqual(expect.arrayContaining(["ml-auto", "shrink-0"]));
       expect(layersOf(headerOf(out))).toEqual([
@@ -656,7 +691,7 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
         "tab",
         "request",
         "progress",
-        "model",
+        "estimate",
       ]);
     } finally {
       state.pty = null;
@@ -679,7 +714,7 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
         "tab",
         "request",
         "progress",
-        "model",
+        "estimate",
       ]);
     } finally {
       state.scope = before;
@@ -1169,7 +1204,15 @@ function backgroundWork() {
         headless: true,
       },
     ],
-    outputs: new Map([[W_OUT, { tail: "poll 1: E01=nao\npoll 2: E01=nao\n", mtime_ms: Date.now() - 60_000 }]]),
+    outputs: new Map([
+      [
+        W_OUT,
+        {
+          tail: "poll 1: E01=nao\npoll 2: E01=nao\n",
+          mtime_ms: Date.now() - 60_000,
+        },
+      ],
+    ]),
   };
   return { files, live, background, ago };
 }
@@ -1195,7 +1238,9 @@ describe("every agent in execution is in 'Em segundo plano', the ones in the bac
       expect(AGENT_NAMES).toContain(name);
       expect(agora).toContain(`data-ai-work-agent-name="${name}"`);
       expect(agora).toMatch(
-        new RegExp(`data-ai-work-stage="${id}"[\\s\\S]*?data-ai-work-stage-state="em segundo plano"`),
+        new RegExp(
+          `data-ai-work-stage="${id}"[\\s\\S]*?data-ai-work-stage-state="em segundo plano"`,
+        ),
       );
     }
     expect(text(agora)).toMatch(/há \d+ min/);
@@ -1206,10 +1251,14 @@ describe("every agent in execution is in 'Em segundo plano', the ones in the bac
       ),
     );
     expect(agora).toMatch(
-      new RegExp(`data-ai-work-stage="${W_ID}"[\\s\\S]*?data-ai-work-stage-doing="Rodou Ver o estado da árvore"`),
+      new RegExp(
+        `data-ai-work-stage="${W_ID}"[\\s\\S]*?data-ai-work-stage-doing="Rodou Ver o estado da árvore"`,
+      ),
     );
     expect(agora).toMatch(
-      new RegExp(`data-ai-work-stage="${W_ID}"[\\s\\S]*?data-ai-work-stage-kind="executor"`),
+      new RegExp(
+        `data-ai-work-stage="${W_ID}"[\\s\\S]*?data-ai-work-stage-kind="executor"`,
+      ),
     );
     // The watcher: what it was asked, and the last line it printed.
     expect(agora).toMatch(
@@ -1218,7 +1267,9 @@ describe("every agent in execution is in 'Em segundo plano', the ones in the bac
       ),
     );
     expect(agora).toMatch(
-      new RegExp(`data-ai-work-stage="task-${W_TASK}"[\\s\\S]*?data-ai-work-stage-doing="poll 2: E01=nao"`),
+      new RegExp(
+        `data-ai-work-stage="task-${W_TASK}"[\\s\\S]*?data-ai-work-stage-doing="poll 2: E01=nao"`,
+      ),
     );
     // Nothing of them is down in Feito while they run.
     expect(feitoOf(html)).not.toContain("data-ai-work-stage=");
@@ -1241,7 +1292,9 @@ describe("every agent in execution is in 'Em segundo plano', the ones in the bac
     );
     const snapshot = await readSession(files, [], 0, live);
     const order = [
-      ...agoraOf(render(snapshot)).matchAll(/data-ai-work-stage-title="([^"]*)"/g),
+      ...agoraOf(render(snapshot)).matchAll(
+        /data-ai-work-stage-title="([^"]*)"/g,
+      ),
     ].map((m) => m[1]);
     expect(order).toEqual([
       "Vigiar o término do executor",
@@ -1276,8 +1329,12 @@ describe("every agent in execution is in 'Em segundo plano', the ones in the bac
     expect(feitoOf(html)).toContain(`data-ai-work-stage="${W_ID}"`);
     expect(feitoOf(html)).toContain('data-ai-work-stage-status="done"');
     // The task is over: its card is gone and the row is what remains, as before.
-    expect(snapshot.stages.some((s) => s.agent === `task-${W_TASK}`)).toBe(false);
-    expect(text(feitoOf(html))).toContain("Rodou Vigiar a entrega da E01 pelo executor Opus");
+    expect(snapshot.stages.some((s) => s.agent === `task-${W_TASK}`)).toBe(
+      false,
+    );
+    expect(text(feitoOf(html))).toContain(
+      "Rodou Vigiar a entrega da E01 pelo executor Opus",
+    );
     expect(snapshot.backgroundAgents).toBe(0);
   });
 

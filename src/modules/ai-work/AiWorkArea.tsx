@@ -11,13 +11,16 @@
  * read when the panel is closed.
  *
  * The header is about that one tab and no other, in a block 200 px tall with
- * five layers, top to bottom (owner, 20/12 00:06 and 11:2x): the title, alone
- * on its line in a weak gray ("AI at Work de cinza fraquinho regular, e nada
- * escrito do lado disso como está ali"); the tab's name, in orange; the
- * person's last request with how it stands; the orange bar, 2 px tall, of the
- * estimate of that request's time (lib/progress.ts, RequestProgress draws
- * it); and the model, with the call for attention at its right end
- * (lib/header.ts decides what, HeaderFacts shows the last three). No list of the other tabs: the owner asked for "o nome da
+ * five layers, top to bottom: the title "AI at Work", in a weak gray
+ * (20/12 11:2x), with the model's name at its opposite side, near the right
+ * edge — where the owner moved it on 22/12, ending the alone-line he had
+ * asked for; the tab's name, in orange; the person's last request with how it
+ * stands; the percent of the time estimate with the lime bar of it running
+ * at its side (lib/progress.ts, RequestProgress draws it; the orange bar of
+ * 20/12 is gone, the owner removed it on 22/12); and, where the model's name
+ * used to be, the estimate of how long the request still has, with the call
+ * for attention at the right end (lib/header.ts decides what, HeaderFacts
+ * shows the last three). No list of the other tabs: the owner asked for "o nome da
  * aba respectiva apenas e não de todas" (19/12).
  *
  * "Sendo feito agora" is 300 px tall, empty or full (owner, 20/12 00:10),
@@ -83,6 +86,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { HeaderFacts } from "./HeaderFacts";
 import { agentNamesFor } from "./lib/agentNames";
 import { useCavaloMirrorSync } from "./lib/cavaloSync";
 import { formatClock, runningFor, SAO_PAULO_TZ } from "./lib/clock";
@@ -111,7 +115,6 @@ import {
   useSessionScope,
 } from "./lib/useSessionScope";
 import { useWorkFeed } from "./lib/useWorkFeed";
-import { HeaderFacts } from "./HeaderFacts";
 
 /**
  * `scope` is the tab the panel is about, and the only tab it is told of: no
@@ -890,7 +893,8 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   // the same reading, handed to the tab the panel shows.
   const onWork = useCallback(
     (work: TabWork | null) => {
-      if (scope.tabId !== null) useTabWorkStore.getState().setWork(scope.tabId, work);
+      if (scope.tabId !== null)
+        useTabWorkStore.getState().setWork(scope.tabId, work);
     },
     [scope.tabId],
   );
@@ -976,8 +980,7 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   // here, once per change of the rows: nothing in the header sweeps them again
   // (the bar of the estimate reads the clock on its own, O(1) per tick).
   const facts = useMemo(
-    () =>
-      headerFacts({ model: feed.model, items, sessionId: feed.sessionId }),
+    () => headerFacts({ model: feed.model, items, sessionId: feed.sessionId }),
     [feed.model, feed.sessionId, items],
   );
   const done = useMemo(
@@ -1292,7 +1295,7 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
       >
         <div
           data-ai-work-layer="title"
-          className="flex h-8 shrink-0 items-center overflow-hidden"
+          className="flex h-8 shrink-0 items-center gap-2 overflow-hidden px-1"
         >
           <h1
             className={cn(
@@ -1302,6 +1305,23 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
           >
             AI at Work
           </h1>
+          {/* The model's name moved up here, the title's opposite side, near
+              the right edge (owner, 22/12) — it used to sit under the
+              percent, on the header's last line. It gives way, and the call
+              for attention never does: that one stayed on the last line's
+              right end (HeaderFacts). */}
+          {facts.model !== null ? (
+            <span
+              data-ai-work-model-name={facts.model}
+              title={`Modelo da sessão: ${facts.model}`}
+              className={cn(
+                "ml-auto min-w-0 truncate rounded-full border px-2 py-px font-mono text-[11px]",
+                palette.pill,
+              )}
+            >
+              {facts.model}
+            </span>
+          ) : null}
         </div>
         <div
           data-ai-work-layer="tab"
@@ -1328,7 +1348,6 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
           ) : null}
         </div>
         <HeaderFacts
-          model={facts.model}
           lastRequest={facts.lastRequest}
           attention={attention}
           palette={palette}

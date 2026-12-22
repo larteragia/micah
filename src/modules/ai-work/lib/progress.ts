@@ -18,6 +18,25 @@
  * two other readings were measured and lie worse: the share of requests
  * already over at t reads 90% for half of the life of a long request, and a
  * hyperbola 95% or more.
+ *
+ * The 100% is the delivery's, and only the delivery's (owner, 22/12: "O 100%
+ * não deve acontecer só porque a AI responde qualquer merda ou renova com seu
+ * reinício"): the one objective word the transcript offers that the request
+ * was fulfilled, validated, tested and handed over is its own turn ending in
+ * `done`. Every other way a request stops — an error, the person stopping it,
+ * a session nobody has heard of for over an hour, a renewal by restart —
+ * holds the percent where the clock left it and never paints 100. The clock
+ * that feeds the bar runs only while the request is `running`, so a request
+ * that stops without delivering freezes with the clock (owner's ask of the
+ * same day, reaudit F2); held and percent therefore freeze on the same
+ * reading, to the same tick.
+ *
+ * The rest of the ask of 22/12 is the estimate of how long the request still
+ * has: the inverse of this very curve. In t seconds with the fraction f of
+ * the request's time already passed, the whole reads t/f, so what is left is
+ * t·(1−f)/f — the same curve that moves the bar, saying when it ends. Under
+ * the first knot the total is a constant 12 s, so the estimate opens there
+ * and only then; it is rounded up, never promising less.
  */
 import type { ItemStatus } from "./fold";
 
@@ -63,9 +82,19 @@ export function fractionElapsed(elapsedMs: number): number {
   return atFrom + between * (atTo - atFrom);
 }
 
+export type RequestProgressState =
+  /** No request at all. */
+  | "none"
+  /** Still open and at work: the bar moves with the clock. */
+  | "running"
+  /** Stopped without delivering: the percent holds where the clock left it. */
+  | "held"
+  /** Delivered: the request's own word, the only way to 100. */
+  | "done";
+
 export type RequestProgress = {
-  /** No request at all, one still open (with or without activity), or one that is over. */
-  state: "none" | "running" | "done";
+  /** No request at all, one at work, one stopped short, or one delivered. */
+  state: RequestProgressState;
   /** What the bar shows, 0 to 100. */
   percent: number;
 };
@@ -77,6 +106,10 @@ export type RequestProgress = {
  */
 const RUNNING_CEILING = 99;
 
+/** The percent of the curve at `elapsedMs`, rounded for the bar. */
+const curvePercent = (elapsedMs: number): number =>
+  Math.min(RUNNING_CEILING, Math.round(fractionElapsed(elapsedMs) * 100));
+
 export function requestProgress(args: {
   /** How the last request stands; null with no request at all. */
   status: ItemStatus | null;
@@ -85,17 +118,64 @@ export function requestProgress(args: {
   nowMs: number;
 }): RequestProgress {
   if (args.status === null) return { state: "none", percent: 0 };
-  const open = args.status === "running" || args.status === "stale";
-  if (!open) return { state: "done", percent: 100 };
-  const elapsed =
-    args.startedMs === null ? 0 : args.nowMs - args.startedMs;
-  return {
-    state: "running",
-    percent: Math.min(RUNNING_CEILING, Math.round(fractionElapsed(elapsed) * 100)),
-  };
+  if (args.status === "done") return { state: "done", percent: 100 };
+  const elapsed = args.startedMs === null ? 0 : args.nowMs - args.startedMs;
+  const percent = curvePercent(elapsed);
+  // The clock behind the bar runs only while the request runs; a status that
+  // stops without delivering reads the same `nowMs` from then on, so the
+  // percent holds where the clock left it — a stop is not a delivery.
+  if (args.status === "running") return { state: "running", percent };
+  return { state: "held", percent };
 }
 
-/** How often the bar reads the clock while a request is open. */
+/**
+ * What is still left of the request, by the inverse of the very curve the
+ * bar moves by: t·(1−f)/f. Null while there is no reading yet (at and under
+ * the start, a carimbo in the future, a clock that moved) — never a guess.
+ */
+export function remainingMs(elapsedMs: number): number | null {
+  const fraction = fractionElapsed(elapsedMs);
+  if (!(fraction > 0)) return null;
+  return (elapsedMs * (1 - fraction)) / fraction;
+}
+
+/** The whole words of the remaining time, rounded up: never promises less. */
+export function remainingText(seconds: number): string {
+  const whole = Math.ceil(seconds);
+  if (whole < 60) return `~${whole}s`;
+  const minutes = Math.ceil(whole / 60);
+  if (minutes < 60) return `~${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes - hours * 60;
+  return rest === 0 ? `~${hours} h` : `~${hours} h ${rest} min`;
+}
+
+/** The word "pronta" says the request was delivered — the 100%'s own. */
+const DELIVERED = "pronta";
+
+/**
+ * The line the header writes where the model's name used to be (owner, 22/12:
+ * "uma estimativa de quanto tempo a requisição acima ficará pronta", updating
+ * as the request advances): running, "pronta em ~X"; delivered, "pronta";
+ * anything else, nothing — a stop is not a delivery, and an empty line writes
+ * nothing false. The same reading the bar draws (the same `nowMs`, the same
+ * `startedMs`), so number and words never diverge.
+ */
+export function estimateLabel(args: {
+  status: ItemStatus | null;
+  startedMs: number | null;
+  nowMs: number;
+}): string | undefined {
+  if (args.status === null) return undefined;
+  if (args.status === "done") return DELIVERED;
+  if (args.status !== "running") return undefined;
+  const elapsed = args.startedMs === null ? 0 : args.nowMs - args.startedMs;
+  const rest = remainingMs(elapsed);
+  if (rest === null) return undefined;
+  return `pronta em ${remainingText(rest / 1000)}`;
+}
+
+/** How often the bar reads the clock while a request is running. */
 export const PROGRESS_TICK_MS = 250;
 
 type Timers = {

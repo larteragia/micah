@@ -72,6 +72,21 @@ export function requestState(status: ItemStatus): string {
 }
 
 /**
+ * When the bar and the words of the estimate count from: the request's own
+ * carimbo when the carimbos can time it, else the moment the panel first saw
+ * THAT request (owner's ask of 20/12, kept by the card of 22/12) — which is
+ * never more than the truth. Null only with no request at all.
+ */
+export function requestStart(
+  request: LastRequest | null,
+  seenAt: number,
+): number | null {
+  if (request === null) return null;
+  if (request.timed && request.startedMs !== null) return request.startedMs;
+  return seenAt;
+}
+
+/**
  * The person's last request among what the feed read: the newest by its
  * carimbo, and on the same carimbo (or with none) the one that came later.
  * Only the main session's asks count: a sub-agent's prompt is the echo of a
