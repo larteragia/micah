@@ -1,4 +1,4 @@
-export { TabIcon } from "./TabIcon";
+export { TabIcon, tabPtyIds } from "./TabIcon";
 export { NewTabMenu } from "./NewTabMenu";
 export { TabSwitcherHud } from "./TabSwitcherHud";
 export {
@@ -6,6 +6,12 @@ export {
   type TabSwitcherState,
 } from "./lib/useTabSwitcher";
 export { labelFor } from "./lib/tabLabel";
+export {
+  tabGlows,
+  tabSignal,
+  type TabWork,
+} from "./lib/tabGlow";
+export { useTabWorkStore } from "./lib/tabWorkStore";
 export {
   MAX_PANES_PER_TAB,
   DEFAULT_SPACE_ID,

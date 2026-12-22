@@ -20,18 +20,24 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { Tab } from "./lib/useTabs";
 
+/** The ptys of a tab's panes, in order; empty for anything but a terminal. */
+export function tabPtyIds(tab: Tab): number[] {
+  if (tab.kind !== "terminal") return [];
+  const ptyIds: number[] = [];
+  for (const leaf of leafIds(tab.paneTree)) {
+    const id = ptyIdForLeaf(leaf);
+    if (id !== null) ptyIds.push(id);
+  }
+  return ptyIds;
+}
+
 function useTabAgentStatus(tab: Tab) {
   const phases = useAgentActivityStore((s) => s.phases);
   const agents = useAgentActivityStore((s) => s.agents);
   if (tab.kind !== "terminal" || tab.private) {
     return { state: null, agent: null } as const;
   }
-  const ptyIds: number[] = [];
-  for (const leaf of leafIds(tab.paneTree)) {
-    const id = ptyIdForLeaf(leaf);
-    if (id !== null) ptyIds.push(id);
-  }
-  return tabAgentStatus(phases, agents, ptyIds);
+  return tabAgentStatus(phases, agents, tabPtyIds(tab));
 }
 
 export function TabIcon({ tab }: { tab: Tab }) {

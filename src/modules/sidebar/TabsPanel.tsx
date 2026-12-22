@@ -15,6 +15,10 @@ import {
 import { cn } from "@/lib/utils";
 import type { AgentLaunchRequest } from "@/modules/agents/lib/launcher";
 import {
+  useTabWatch,
+  watchedTabs,
+} from "@/modules/ai-work/lib/tabWatch";
+import {
   ALL_LANGUAGES,
   EXPOSED_LANGUAGES,
 } from "@/modules/editor/lib/languageDefinitions";
@@ -26,9 +30,14 @@ import {
   NewTabMenu,
   TabIcon,
   labelFor,
+  tabGlows,
+  tabPtyIds,
+  tabSignal,
   type EditorTab,
   type Tab,
+  useTabWorkStore,
 } from "@/modules/tabs";
+import { useAgentActivityStore } from "@/modules/terminal";
 import {
   Cancel01Icon,
   PencilEdit02Icon,
@@ -36,7 +45,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type Props = {
   tabs: Tab[];
@@ -54,6 +63,8 @@ type Props = {
   onNew: () => void;
   /** Open another app window (same process, fresh workspace). */
   onNewWindow: () => void;
+  /** The tab the AI at Work panel is reading; the other tabs are read for their icons. */
+  panelTabId: number | null;
   onNewBlock: () => void;
   onNewPrivate: () => void;
   onNewPreview: () => void;
@@ -114,6 +125,7 @@ export function TabsPanel({
   onOverrideLanguage,
   onNew,
   onNewWindow,
+  panelTabId,
   onNewBlock,
   onNewPrivate,
   onNewPreview,
@@ -123,6 +135,11 @@ export function TabsPanel({
   onLaunchAgents,
 }: Props) {
   const [query, setQuery] = useState("");
+  const rootRef = useRef<HTMLDivElement>(null);
+  // While the column is on screen, the sessions of the tabs the panel is not
+  // reading are read too: their icons glow by the same reading.
+  const watched = useMemo(() => watchedTabs(tabs), [tabs]);
+  useTabWatch(watched, panelTabId, rootRef);
   const listRef = useRef<HTMLDivElement>(null);
   const [draggingId, setDraggingId] = useState<number | null>(null);
   const [dropGap, setDropGap] = useState<number | null>(null);
@@ -166,7 +183,7 @@ export function TabsPanel({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-1 border-b border-border/60 px-2 py-1.5">
         <div className="relative flex min-w-0 flex-1 items-center">
           <HugeiconsIcon
@@ -382,9 +399,7 @@ export function TabsPanel({
                   </DropdownMenuContent>
                 </DropdownMenu>
               ) : (
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/50 bg-card/70">
-                  <TabIcon tab={t} />
-                </span>
+                <TabIconTile tab={t} />
               )}
 
               <span className="flex min-w-0 flex-1 flex-col leading-tight">
@@ -495,6 +510,34 @@ export function TabsPanel({
         })}
       </div>
     </div>
+  );
+}
+
+/** What the detector of agents says of the tab, as its state changes. */
+function useTabSignal(tab: Tab) {
+  const phases = useAgentActivityStore((s) => s.phases);
+  const agents = useAgentActivityStore((s) => s.agents);
+  return tabSignal(tab, tabPtyIds(tab), phases, agents);
+}
+
+/**
+ * The tile of a tab's icon. While the tab's AI is at work the tile glows
+ * (tabs/lib/tabGlow): a paint of the tile itself, so the row measures the
+ * same lit or dark.
+ */
+function TabIconTile({ tab }: { tab: Tab }) {
+  const signal = useTabSignal(tab);
+  const work = useTabWorkStore((s) => s.byTab[tab.id]);
+  return (
+    <span
+      data-tab-icon-tile=""
+      data-micah-glow={
+        tabGlows({ tab, signal, work: work ?? null }) ? "" : undefined
+      }
+      className="relative flex size-7 shrink-0 items-center justify-center rounded-md border border-border/50 bg-card/70"
+    >
+      <TabIcon tab={tab} />
+    </span>
   );
 }
 

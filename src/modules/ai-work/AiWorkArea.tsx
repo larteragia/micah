@@ -35,6 +35,8 @@
 
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import type { TabWork } from "@/modules/tabs/lib/tabGlow";
+import { useTabWorkStore } from "@/modules/tabs/lib/tabWorkStore";
 import { ptyIdForLeaf, useAgentActivityStore } from "@/modules/terminal";
 import { useTheme } from "@/modules/theme";
 import {
@@ -884,9 +886,18 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
     [activeTheme, resolvedMode],
   );
   const { pick, resolving } = useSessionScope(scope, active);
+  // What the feed reads of the session is what the tab's icon glows by:
+  // the same reading, handed to the tab the panel shows.
+  const onWork = useCallback(
+    (work: TabWork | null) => {
+      if (scope.tabId !== null) useTabWorkStore.getState().setWork(scope.tabId, work);
+    },
+    [scope.tabId],
+  );
   const feed = useWorkFeed({
     active: active && pick.session !== null,
     sessionId: pick.session,
+    onWork,
   });
   // The mirror of the Cavalo's TUI is refreshed while the panel is open, and
   // only if the user turned it on; off by default, nothing runs otherwise.

@@ -1845,3 +1845,24 @@ describe("detail", () => {
     expect(describeInput("Ciclico", {})).toBe("{}");
   });
 });
+
+describe("a failed answer", () => {
+  const apiError = line({
+    type: "assistant",
+    isApiErrorMessage: true,
+    timestamp: T(5),
+    message: {
+      role: "assistant",
+      model: "<synthetic>",
+      stop_reason: "stop_sequence",
+      content: [{ type: "text", text: "API Error: credit balance too low" }],
+    },
+  });
+  it("fails the turn with or without a request in the fold: a read from the end may hold none", () => {
+    expect(feedOf(prompt("oi"), say("vou", "tool_use"), apiError).promptFailed).toBe(true);
+    expect(feedOf(apiError).promptFailed).toBe(true);
+  });
+  it("the next request starts clean", () => {
+    expect(feedOf(prompt("oi"), apiError, prompt("de novo")).promptFailed).toBe(false);
+  });
+});

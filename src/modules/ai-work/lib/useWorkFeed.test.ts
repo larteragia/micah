@@ -1,9 +1,11 @@
+import type { TabWork } from "@/modules/tabs/lib/tabGlow";
 import { describe, expect, it, vi } from "vitest";
 import { splitZones } from "./layout";
 import { isCavaloSessionId } from "./cavaloTranscript";
 import {
   AGENTS_PER_TICK,
   defaultReader,
+  type FeedOptions,
   type FeedSnapshot,
   type LiveReader,
   MAX_CHAIN,
@@ -11,6 +13,7 @@ import {
   type SubagentInfo,
   type TailChunk,
   type TailReader,
+  WATCH_AGENTS_PER_TICK,
   WorkFeed,
 } from "./useWorkFeed";
 import type { ExecutorInfo, TaskOutput } from "./workers";
@@ -173,11 +176,12 @@ function harness(
   listed: SubagentInfo[] = [],
   now?: number,
   live?: Live,
+  options: FeedOptions = {},
 ) {
   const { reader, calls, counted } = fakeReader(files, listed, live);
   let clock = now ?? 1_000_000;
   const snapshots: FeedSnapshot[] = [];
-  const feed = new WorkFeed(reader, () => clock);
+  const feed = new WorkFeed(reader, () => clock, options);
   feed.subscribe(() => snapshots.push(feed.getSnapshot()));
   return {
     feed,
@@ -2472,5 +2476,345 @@ describe("WorkFeed with sub-agents", () => {
     // Newest on top: the command the session launched later reads first.
     expect(nowOf(snap)).toEqual(["stage:task-bq92ks3c1", `stage:${AGENT}`]);
     expect(snap.backgroundAgents).toBe(2);
+  });
+});
+
+describe("what the icon of the tab reads of a session", () => {
+  // Three kinds of work light an icon, the three things the box "Em segundo
+  // plano" holds: a call of the session still waiting, a sub-agent, an
+  // executor. The feed tells the tab at every change (`onWork`), from the
+  // same reading the panel shows.
+  const ask = (text: string, n = 1) =>
+    line({
+      type: "user",
+      timestamp: ts(n),
+      message: { role: "user", content: text },
+    });
+  const WAITING = `${ask("roda a suite do Card 1")}${toolUse("t1", "Read", { file_path: "/r/z.ts" })}`;
+  const ANSWERED = `${WAITING}${toolResult("t1", "ok")}${endTurn()}`;
+  const UNANSWERED = `${WAITING}${toolResult("t1", "ok")}`;
+  const ESESSION = "22222222-3333-4444-8555-666666666666";
+  const executorInfo = (over: Partial<ExecutorInfo> = {}): ExecutorInfo => ({
+    pid: 3452190,
+    started_ms: at(4) + 500,
+    session: ESESSION,
+    config_dir: "/home/u/.claude",
+    cwd: "/home/u/projeto",
+    launcher: SESSION,
+    headless: true,
+    ...over,
+  });
+  /** A feed that hands its state to a tab, as the panel's does. */
+  function watched(
+    data: string,
+    times: { now?: number; mtime_ms?: number } = {},
+    live?: Live,
+  ) {
+    const h = harness(
+      new Map([[`${SESSION}/main`, { data, mtime_ms: times.mtime_ms }]]),
+      [],
+      times.now,
+      live,
+    );
+    const told: Array<TabWork | null> = [];
+    h.feed.onWork = (work) => told.push(work);
+    return { ...h, told };
+  }
+
+  it("tells nothing until the transcript was read, then that a call is still waiting", async () => {
+    const h = watched(WAITING);
+    h.feed.start(SESSION);
+    expect(h.told).toEqual([null]);
+    await h.feed.tick();
+    expect(h.told).toEqual([null, { state: "live" }]);
+  });
+
+  it("quiet once the turn is over, and a failed answer is no open turn", async () => {
+    const quiet = watched(ANSWERED);
+    quiet.feed.start(SESSION);
+    await quiet.feed.tick();
+    expect(last(quiet.told)).toEqual({ state: "quiet" });
+    const failed = watched(
+      `${UNANSWERED}${line({
+        type: "assistant",
+        timestamp: ts(4),
+        isApiErrorMessage: true,
+        message: {
+          role: "assistant",
+          model: "<synthetic>",
+          content: [{ type: "text", text: "API Error: 529" }],
+        },
+      })}`,
+    );
+    failed.feed.start(SESSION);
+    await failed.feed.tick();
+    expect(last(failed.told)).toEqual({ state: "quiet" });
+  });
+
+  it("a launch in the background counts at once, before any sub-agent is listed", async () => {
+    // The decision of 19/12: a background agent is in the box the moment
+    // the transcript says it was launched.
+    const launched = `${ask("revise o plano")}${toolUse("a1", "Agent", { description: "Revisa o plano", prompt: "revise o plano", run_in_background: true })}${toolResult("a1", "lançado", { toolUseResult: { agentId: AGENT, status: "async_launched" } })}${endTurn()}`;
+    const h = watched(launched);
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    // No sub-agent is on disk yet: the row of the launch is what counts.
+    expect(h.feed.getSnapshot().stages).toEqual([]);
+    expect(last(h.told)).toEqual({ state: "live" });
+  });
+
+  it("an executor the session launched and that is still alive", async () => {
+    const files = new Map<string, File>([
+      [
+        `${SESSION}/main`,
+        {
+          data: `${ask("revisa o plano no executor")}${toolUse("m9", "Bash", { command: 'claude -p "revise o plano" > exec.log 2>&1', description: "Lança o executor" }, 2)}${toolResult("m9", "lançado", {}, 3)}${endTurn(4)}`,
+        },
+      ],
+      [
+        `${ESESSION}/main`,
+        {
+          data: `${ask("revise o plano")}${toolUse("e1", "Read", { file_path: "/r/brief.md" }, 2)}`,
+        },
+      ],
+    ]);
+    const h = harness(files, [], undefined, {
+      executors: [executorInfo()],
+      outputs: new Map(),
+    });
+    const told: Array<TabWork | null> = [];
+    h.feed.onWork = (work) => told.push(work);
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    expect(h.feed.getSnapshot().stages.length).toBeGreaterThan(0);
+    expect(last(told)).toEqual({ state: "live" });
+    // Stopping the reading forgets the tab.
+    h.feed.stop();
+    expect(last(told)).toBeNull();
+  });
+
+  it("an open turn is fresh while the session was written to in the last ten minutes", async () => {
+    const NOW = 5_000_000;
+    const h = watched(UNANSWERED, { now: NOW, mtime_ms: NOW - 9 * MIN });
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    expect(h.told).toEqual([null, { state: "open", fresh: true }]);
+    // Nine minutes more and nothing was written: with no byte arriving, the
+    // clock alone turns it (a turn nobody writes to is a session that died).
+    h.advance(9 * MIN);
+    await h.feed.tick();
+    expect(h.told).toEqual([null, { state: "open", fresh: true }, { state: "open", fresh: false }]);
+    // A tick that changes nothing tells nothing.
+    await h.feed.tick();
+    expect(h.told).toHaveLength(3);
+  });
+
+  it("without a time that can be trusted, an open turn is not fresh", async () => {
+    // No file time, and the lines' carimbos are decades ahead of the clock.
+    const h = watched(UNANSWERED);
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    expect(h.feed.writtenIdleSeconds()).toBeNull();
+    expect(last(h.told)).toEqual({ state: "open", fresh: false });
+  });
+
+  it("a carimbo ahead of the clock is a clock that disagrees, not a write just made", async () => {
+    const NOW = 5_000_000;
+    const h = watched(UNANSWERED, { now: NOW, mtime_ms: NOW + 30 * MIN });
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    expect(h.feed.writtenIdleSeconds()).toBeNull();
+    expect(last(h.told)).toEqual({ state: "open", fresh: false });
+  });
+
+  it("seconds since the newest write over everything the session wrote", async () => {
+    const NOW = 5_000_000;
+    const h = watched(ANSWERED, { now: NOW, mtime_ms: NOW - 2 * MIN });
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    expect(h.feed.writtenIdleSeconds()).toBe(120);
+  });
+});
+
+function executor(launcher: string): ExecutorInfo {
+  return {
+    pid: 3452190,
+    started_ms: at(4) + 500,
+    session: OLD,
+    config_dir: "/home/u/.claude",
+    cwd: "/home/u/projeto",
+    launcher,
+    headless: true,
+  };
+}
+
+describe("the watch reading of a feed", () => {
+  // The watch of a tab reads what may be at work, never the whole transcript
+  // (lib/tabWatch). Same reader, same fold, same answers as the panel's.
+  const ask = (text: string, n = 1) =>
+    line({
+      type: "user",
+      timestamp: ts(n),
+      message: { role: "user", content: text },
+    });
+  const WAITING = `${ask("roda a suite do Card 1")}${toolUse("t1", "Read", { file_path: "/r/z.ts" })}`;
+  const speech = (size: number, n = 0) =>
+    line({
+      type: "assistant",
+      timestamp: ts(n),
+      message: {
+        role: "assistant",
+        model: "glm-5.4",
+        stop_reason: "end_turn",
+        content: [{ type: "text", text: "p".repeat(size) }],
+      },
+    });
+  const mains = (h: ReturnType<typeof harness>) =>
+    h.calls.filter((c) => c[0] === SESSION && c[2] === null);
+
+  it("the first read is the end the reader answered: one ask, never the whole transcript", async () => {
+    const data = speech(300_000) + WAITING;
+    const watch = harness(
+      new Map([[`${SESSION}/main`, { data }]]),
+      [],
+      undefined,
+      undefined,
+      { watch: true },
+    );
+    watch.feed.start(SESSION);
+    await watch.feed.tick();
+    expect(mains(watch)).toHaveLength(1);
+    expect(mains(watch)[0][1]).toBeNull();
+    expect(watch.feed.getSnapshot().truncated).toBe(true);
+    expect(watch.feed.work()).toEqual({ state: "live" });
+    expect(watch.feed.readBytes()).toBe(CHUNK);
+    // The panel reads it all: the end first, then from the first byte on,
+    // block by block.
+    const panel = harness(new Map([[`${SESSION}/main`, { data }]]));
+    panel.feed.start(SESSION);
+    await panel.feed.tick();
+    expect(mains(panel).map((c) => c[1])).toEqual([null, 0, CHUNK]);
+    expect(panel.feed.getSnapshot().truncated).toBe(false);
+  });
+
+  it("a line of one megabyte cut by the first read: the fragment is dropped and what follows is read", async () => {
+    const data = speech(1_100_000) + WAITING;
+    const h = harness(
+      new Map([[`${SESSION}/main`, { data }]]),
+      [],
+      undefined,
+      undefined,
+      { watch: true },
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(snap.phase).toBe("live");
+    expect(snap.items.map((i) => `${i.kind}:${i.status}`)).toEqual([
+      "prompt:running",
+      "tool:running",
+    ]);
+    expect(h.feed.work()).toEqual({ state: "live" });
+  });
+
+  it("asking for the transcript alone lists nothing and reads no sub-agent", async () => {
+    const files = new Map<string, File>([
+      [`${SESSION}/main`, { data: WAITING }],
+      [
+        `${SESSION}/${AGENT}`,
+        {
+          data: `${ask("revise o plano", 4)}${toolUse("s1", "Read", { file_path: "/r/b.md" }, 5)}`,
+        },
+      ],
+    ]);
+    const live: Live = { executors: [executor(SESSION)], outputs: new Map() };
+    const h = harness(
+      files,
+      [info(AGENT, 10, "a1", { mtime_ms: at(5) })],
+      undefined,
+      live,
+      { watch: true },
+    );
+    h.feed.start(SESSION);
+    await h.feed.tick({ mainOnly: true });
+    expect(h.lists()).toBe(0);
+    expect(h.counted.executors).toBe(0);
+    expect(h.agentCalls()).toBe(0);
+    expect(h.feed.work()).toEqual({ state: "live" });
+    // A whole poll reads the rest.
+    await h.feed.tick();
+    expect(h.lists()).toBe(1);
+    expect(h.counted.executors).toBe(1);
+    expect(h.agentCalls()).toBeGreaterThan(0);
+  });
+
+  it("a sub-agent silent for over an hour is not read, and its launch reads stale, as in the panel", async () => {
+    const launched = `${ask("revise o plano em segundo plano")}${toolUse("a1", "Agent", { description: "Revisa o plano", prompt: "revise o plano", run_in_background: true })}${toolResult("a1", "lançado", { toolUseResult: { agentId: AGENT, status: "async_launched" } })}${endTurn()}`;
+    const files = () =>
+      new Map<string, File>([
+        [`${SESSION}/main`, { data: launched, mtime_ms: at(10) }],
+        [
+          `${SESSION}/${AGENT}`,
+          {
+            data: `${ask("revise o plano", 4)}${endTurn(5)}`,
+            mtime_ms: at(10) - 2 * 3_600_000,
+          },
+        ],
+      ]);
+    const listed = [
+      info(AGENT, 40, "a1", { mtime_ms: at(10) - 2 * 3_600_000 }),
+    ];
+    const watch = harness(files(), listed, at(10), undefined, { watch: true });
+    watch.feed.start(SESSION);
+    await watch.feed.tick();
+    expect(watch.agentCalls()).toBe(0);
+    expect(watch.feed.work()).toEqual({ state: "quiet" });
+    const row = watch.feed.getSnapshot().items.find((i) => i.tool === "Agent");
+    expect(row?.status).toBe("stale");
+    // The panel reads the agent: settled, so the launch is over there too.
+    const panel = harness(files(), listed, at(10));
+    panel.feed.start(SESSION);
+    await panel.feed.tick();
+    expect(panel.agentCalls()).toBeGreaterThan(0);
+    expect(panel.feed.work()).toEqual({ state: "quiet" });
+  });
+
+  it("an executor's transcript too is read from the end: one ask", async () => {
+    const files = new Map<string, File>([
+      [`${SESSION}/main`, { data: WAITING }],
+      [`${OLD}/main`, { data: speech(300_000) + WAITING }],
+    ]);
+    const live: Live = { executors: [executor(SESSION)], outputs: new Map() };
+    const h = harness(files, [], at(10), live, { watch: true });
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const ofExecutor = h.calls.filter((c) => c[0] === OLD);
+    expect(ofExecutor.map((c) => c[1])).toEqual([null]);
+    expect(h.feed.getSnapshot().stages.length).toBeGreaterThan(0);
+  });
+
+  it("at most four new sub-agents are read in one poll; the rest wait for the next", async () => {
+    const agents = ["a1", "b2", "c3", "d4", "e5", "f6"].map(
+      (c) => `agent-0123456789abcde${c}`,
+    );
+    const files = new Map<string, File>([[`${SESSION}/main`, { data: WAITING }]]);
+    const listed: SubagentInfo[] = [];
+    for (const agent of agents) {
+      const data = `${ask("revise o plano", 4)}${toolUse("s1", "Read", { file_path: `/r/${agent}.md` }, 5)}`;
+      files.set(`${SESSION}/${agent}`, { data, mtime_ms: at(5) });
+      listed.push(info(agent, data.length, null, { mtime_ms: at(5) }));
+    }
+    const watch = harness(files, listed, at(10), undefined, { watch: true });
+    watch.feed.start(SESSION);
+    await watch.feed.tick();
+    expect(watch.agentCalls()).toBe(WATCH_AGENTS_PER_TICK);
+    await watch.feed.tick();
+    expect(watch.feed.getSnapshot().stages).toHaveLength(agents.length);
+    expect(watch.feed.work()).toEqual({ state: "live" });
+    // The panel reads them all in one poll.
+    const panel = harness(files, listed, at(10));
+    panel.feed.start(SESSION);
+    await panel.feed.tick();
+    expect(panel.agentCalls()).toBe(agents.length);
   });
 });

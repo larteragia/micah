@@ -7,6 +7,8 @@
  */
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import type { TabWork } from "@/modules/tabs/lib/tabGlow";
+import { atWork, REQUEST_FRESH_SECONDS, turnOpen } from "./atWork";
 import { idleHours } from "./clock";
 import { isCavaloSessionId } from "./cavaloTranscript";
 import { toEpochMs } from "./transcript";
@@ -142,6 +144,8 @@ export const MAX_START_BYTES = 64 * 1024 * 1024;
 export const MAX_CHAIN = 6;
 /** Finished sub-agents read per poll, in turn. */
 export const AGENTS_PER_TICK = 8;
+/** Sub-agents a watch reads for the first time in one poll: the rest wait for the next. */
+export const WATCH_AGENTS_PER_TICK = 4;
 
 export type Phase = "idle" | "loading" | "live" | "missing" | "error";
 
@@ -174,6 +178,8 @@ type Stream = {
   agentId: string | null;
   fold: Fold;
   offset: number | null;
+  /** Where the reading began; a feed measures what it read since (`readBytes`). */
+  start?: number;
   carry: string;
   /** Item id of the delegation this stream answers to, once linked. */
   parent: string | null;
@@ -208,6 +214,9 @@ type Stream = {
 
 type Listener = () => void;
 
+/** A carimbo this far ahead of the clock is a clock that disagrees, not a write just made. */
+const FUTURE_SLACK_MS = 5 * 60_000;
+
 /** How a stream's idle time reads in the stale states: whole hours, 0 when it is not stale. */
 const idleMark = (seconds: number): number =>
   seconds > IDLE_SECONDS ? idleHours(seconds * 1000) : 0;
@@ -226,12 +235,13 @@ const IDLE: FeedSnapshot = {
   backgroundAgents: 0,
 };
 
-const createStream = (agentId: string | null): Stream => ({
+const createStream = (agentId: string | null, fromEnd: boolean): Stream => ({
   agentId,
   fold: createFold(agentId ?? "main"),
   // A sub-agent is read from its first byte: its transcript is short and all
-  // of it belongs to the stage, so there is no end to ask for first.
-  offset: agentId === null ? null : 0,
+  // of it belongs to the stage, so there is no end to ask for first. A watch
+  // reads every stream from the end of the file.
+  offset: agentId === null || fromEnd ? null : 0,
   carry: "",
   parent: null,
   listedSize: null,
@@ -239,8 +249,23 @@ const createStream = (agentId: string | null): Stream => ({
   meta: { finished: null, mtimeMs: null },
 });
 
+/**
+ * How a feed reads. The panel reads a session whole; the watch of a tab
+ * (lib/tabWatch) reads only what is recent enough to be at work.
+ */
+export type FeedOptions = {
+  /**
+   * The watch: the first read of a stream is the end the reader answers,
+   * never the whole transcript; a sub-agent silent for over an hour is not
+   * read and reads as stale; a poll can ask for the session's transcript
+   * alone.
+   */
+  watch?: boolean;
+};
+
 export class WorkFeed {
   private readonly reader: TailReader;
+  private readonly options: FeedOptions;
   private readonly listeners = new Set<Listener>();
   private readonly now: () => number;
   private sessionId: string | null = null;
@@ -252,6 +277,8 @@ export class WorkFeed {
    * longer there, so the launch does not count as running any more.
    */
   private readonly vanished = new Set<string>();
+  /** A watch: the sub-agents listed with an hour gone by since their last write. */
+  private readonly pastHour = new Set<string>();
   /**
    * The AI sessions a tool of this session launched, by the id of their
    * cards. They stay after the process ends: the card of one that is over
@@ -279,13 +306,22 @@ export class WorkFeed {
   /** Something changed since the last snapshot was built. */
   private dirty = false;
   private snapshot: FeedSnapshot = IDLE;
+  /** The state last handed to `onWork`, so it is told only of a change. */
+  private publishedWork = "";
+  /**
+   * Told, at every change, whether the session is at work (lib/atWork):
+   * what the icon of the tab reads. Null until there is nothing to tell.
+   */
+  onWork: ((work: TabWork | null) => void) | null = null;
 
   constructor(
     reader: TailReader = routingReader,
     now: () => number = Date.now,
+    options: FeedOptions = {},
   ) {
     this.reader = reader;
     this.now = now;
+    this.options = options;
   }
 
   subscribe = (listener: Listener): (() => void) => {
@@ -301,7 +337,7 @@ export class WorkFeed {
     if (sessionId === this.sessionId) return;
     this.stop();
     this.sessionId = sessionId;
-    this.main = createStream(null);
+    this.main = createStream(null, this.options.watch === true);
     this.phase = "loading";
     this.dirty = true;
     this.publish();
@@ -326,12 +362,17 @@ export class WorkFeed {
     this.truncated = false;
     this.synced = false;
     this.views.clear();
+    this.pastHour.clear();
     this.dirty = true;
     this.publish();
   }
 
-  /** One poll. Safe to call while a previous one is still running: it no-ops. */
-  async tick(): Promise<void> {
+  /**
+   * One poll. Safe to call while a previous one is still running: it no-ops.
+   * `mainOnly` asks for the session's own transcript alone: what a watch
+   * does with a tab at rest.
+   */
+  async tick(options: { mainOnly?: boolean } = {}): Promise<void> {
     const main = this.main;
     if (!main || !this.sessionId || this.inFlight) return;
     this.inFlight = true;
@@ -343,6 +384,10 @@ export class WorkFeed {
       // Dozens of sub-agents take seconds to read: the main list goes out
       // before them, not after.
       if (this.dirty) this.publish();
+      if (options.mainOnly === true) {
+        this.syncWork();
+        return;
+      }
       await this.readWorkingAgents(generation);
       if (generation !== this.generation) return;
       await this.readLiveExecutors(generation);
@@ -362,11 +407,81 @@ export class WorkFeed {
       // poll of the new one, or two of them would read the same offset.
       if (generation === this.generation) this.inFlight = false;
     }
-    if (
-      generation === this.generation &&
-      (this.dirty || this.idleKey(this.now()) !== this.publishedIdle)
-    )
+    if (generation !== this.generation) return;
+    if (this.dirty || this.idleKey(this.now()) !== this.publishedIdle)
       this.publish();
+    else this.syncWork();
+  }
+
+  /**
+   * What the icon of the tab asks of this session: something in "Em segundo
+   * plano", else a turn still open, else quiet. Null with no session, and
+   * until the session's own transcript has been read once: nothing read is
+   * nothing known, and the detector of agents keeps the word alone.
+   */
+  work(): TabWork | null {
+    const main = this.main;
+    if (main === null || this.sessionId === null || !this.synced) return null;
+    if (atWork(this.snapshot.items, this.snapshot.stages))
+      return { state: "live" };
+    if (!turnOpen(main.fold)) return { state: "quiet" };
+    const idle = this.writtenIdleSeconds();
+    return {
+      state: "open",
+      fresh: idle !== null && idle <= REQUEST_FRESH_SECONDS,
+    };
+  }
+
+  /**
+   * Bytes of its transcript a feed has read since its first read. A watch
+   * starts over from the end past a limit: the icon of a tab does not need
+   * a session of hours held whole.
+   */
+  readBytes(): number {
+    const main = this.main;
+    if (main === null || main.offset === null || main.start === undefined)
+      return 0;
+    return Math.max(0, main.offset - main.start);
+  }
+
+  /**
+   * Seconds since the newest write over everything the session wrote (its
+   * transcript, a sub-agent's, an executor's, a task's output). Null when
+   * none has a time that can be trusted: none at all, or one ahead of the
+   * clock, which says nothing of when the session was last written to.
+   */
+  writtenIdleSeconds(): number | null {
+    const now = this.now();
+    let newest: number | null = null;
+    const take = (ms: number | null | undefined): void => {
+      if (typeof ms !== "number" || !(ms > 0) || ms > now + FUTURE_SLACK_MS)
+        return;
+      newest = Math.max(newest ?? 0, ms);
+    };
+    for (const stream of this.streams()) {
+      take(stream.fold.lastLineMs);
+      take(stream.fileMtimeMs);
+    }
+    for (const stream of this.executors.values()) {
+      take(stream.fold.lastLineMs);
+      take(stream.fileMtimeMs);
+    }
+    for (const output of this.outputs.values()) take(output.mtime_ms);
+    return newest === null ? null : Math.max(0, (now - newest) / 1000);
+  }
+
+  /** Hands `onWork` the state of the session whenever it changed. */
+  private syncWork(): void {
+    const work = this.work();
+    const key =
+      work === null
+        ? "none"
+        : work.state === "open"
+          ? `open:${work.fresh}`
+          : work.state;
+    if (key === this.publishedWork) return;
+    this.publishedWork = key;
+    this.onWork?.(work);
   }
 
   private setPhase(phase: Phase): void {
@@ -412,7 +527,12 @@ export class WorkFeed {
         // the file; anything before that has to be asked for by byte. `clipped`
         // is the reader's own word for "this is not the start".
         const start = Math.max(0, chunk.total - MAX_START_BYTES);
-        if (chunk.clipped) {
+        if (chunk.clipped && this.options.watch === true) {
+          // A watch takes the end the reader answered as it is: the line it
+          // opens with may be a fragment, and nothing before it is asked for.
+          this.truncated = true;
+          skipPartial = true;
+        } else if (chunk.clipped) {
           if (start > 0) {
             this.truncated = true;
             skipPartial = true;
@@ -437,6 +557,8 @@ export class WorkFeed {
       if (arrived && stream.agentId !== null) this.agentBlocks++;
       const before = stream.fold.items.length;
       this.consume(stream, chunk.data, skipPartial);
+      if (stream.offset === null)
+        stream.start = chunk.next_offset - chunk.data.length;
       stream.offset = chunk.next_offset;
       if (arrived) {
         // Bytes of any stream mean the session is at work. A result or a turn's
@@ -501,6 +623,8 @@ export class WorkFeed {
 
   /** Finished sub-agents take turns, so many of them do not turn each poll into a burst of reads. */
   private async readSettledAgents(generation: number): Promise<void> {
+    // A watch learns of a settled agent that wrote again from the listing.
+    if (this.options.watch === true) return;
     const settled = [...this.agents.values()].filter(
       (stream) => !this.isWorking(stream),
     );
@@ -574,7 +698,7 @@ export class WorkFeed {
         if (known.pid === info.pid && known.startedMs === info.started_ms)
           stream = known;
       if (!stream) {
-        stream = createStream(executorId(session, info.pid));
+        stream = createStream(executorId(session, info.pid), this.options.watch === true);
         stream.pid = info.pid;
         stream.startedMs = info.started_ms;
         stream.foreign = session;
@@ -627,10 +751,12 @@ export class WorkFeed {
     const listed = await this.reader.subagents(sessionId);
     if (generation !== this.generation) return;
     const unread: Stream[] = [];
+    let firstReads = 0;
     for (const info of listed) {
       let stream = this.agents.get(info.agent_id);
+      if (!stream && this.wentQuiet(info, generation)) continue;
       if (!stream) {
-        stream = createStream(info.agent_id);
+        stream = createStream(info.agent_id, this.options.watch === true);
         this.agents.set(info.agent_id, stream);
       }
       if (stream.offset === null || info.size_bytes !== stream.offset)
@@ -649,9 +775,33 @@ export class WorkFeed {
       if (byMeta && stream.parent !== byMeta.id) this.attach(stream, byMeta);
     }
     for (const stream of unread) {
+      if (this.options.watch === true && !this.readOnce(stream)) {
+        if (firstReads >= WATCH_AGENTS_PER_TICK) return;
+        firstReads++;
+      }
       await this.readStream(stream);
       if (generation !== this.generation) return;
     }
+  }
+
+  /**
+   * A watch: a sub-agent listed with an hour gone by since its last write is
+   * not at work, by the rule that already marks it stale, and is not read.
+   * Its launch, if the transcript shows one, reads stale too.
+   */
+  private wentQuiet(info: SubagentInfo, generation: number): boolean {
+    if (this.options.watch !== true) return false;
+    if (generation !== this.generation) return true;
+    if (info.mtime_ms <= 0 || this.now() - info.mtime_ms <= IDLE_SECONDS * 1000)
+      return false;
+    this.pastHour.add(info.agent_id);
+    this.dirty = true;
+    return true;
+  }
+
+  /** Whether a stream's transcript was read once. */
+  private readOnce(stream: Stream): boolean {
+    return stream.offset !== null;
   }
 
   private folds(): Fold[] {
@@ -970,6 +1120,10 @@ export class WorkFeed {
     // The state of every agent comes first: a delegation row in any stream
     // follows the agent it launched, wherever that stream comes in the order.
     const views = new Map<string, AgentView>();
+    // A watch did not read these: by the rule that marks them stale, their
+    // launches are over.
+    for (const agent of this.pastHour)
+      if (!views.has(agent)) views.set(agent, { status: "stale", staleHours: 1 });
     for (let i = 0; i < streams.length; i++) {
       const stream = streams[i];
       if (stream.agentId === null) continue;
@@ -1063,6 +1217,7 @@ export class WorkFeed {
       backgroundAgents: working + workers.alive,
     };
     for (const listener of this.listeners) listener();
+    this.syncWork();
   }
 
   /**
@@ -1131,11 +1286,13 @@ export class WorkFeed {
 export function useWorkFeed(args: {
   active: boolean;
   sessionId: string | null;
+  /** Told, at every change, whether the session is at work (`WorkFeed.work`). */
+  onWork?: (work: TabWork | null) => void;
 }): FeedSnapshot {
   const feedRef = useRef<WorkFeed | null>(null);
   if (!feedRef.current) feedRef.current = new WorkFeed();
   const feed = feedRef.current;
-  const { active, sessionId } = args;
+  const { active, sessionId, onWork } = args;
 
   useEffect(() => {
     if (!active || !sessionId) {
@@ -1150,6 +1307,17 @@ export function useWorkFeed(args: {
       feed.stop();
     };
   }, [active, sessionId, feed]);
+
+  // Told of the state as it stands when it arrives, and again at every
+  // change. Leaving forgets the tab, whichever cleanup runs first.
+  useEffect(() => {
+    feed.onWork = onWork ?? null;
+    onWork?.(feed.work());
+    return () => {
+      feed.onWork = null;
+      onWork?.(null);
+    };
+  }, [feed, onWork]);
 
   return useSyncExternalStore(
     feed.subscribe,

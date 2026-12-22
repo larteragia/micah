@@ -696,3 +696,89 @@ html *::-webkit-scrollbar {
     animation: none;
   }
 }
+
+/* Tab glow: the tile of a tab's icon while its AI is at work (tabs/lib/tabGlow).
+   Paint only: three shadows, a veil and opacity on a pseudo-element of the
+   tile, so the row measures the same lit or dark. The shadows never move;
+   the breathing is the opacity alone, the product of two registered values:
+   one that says whether the tab glows (it eases in and out), one that
+   breathes while it does. No animation shorthand resets anything here. */
+@property --micah-glow {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --micah-breath {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0.45;
+}
+
+/* A breath: a faster rise, a small dip at the top, a slower fall. */
+@keyframes micah-tab-breathe {
+  0% {
+    --micah-breath: 0.45;
+  }
+  38% {
+    --micah-breath: 1;
+  }
+  46% {
+    --micah-breath: 0.86;
+  }
+  60% {
+    --micah-breath: 0.98;
+  }
+  100% {
+    --micah-breath: 0.45;
+  }
+}
+
+[data-tab-icon-tile] {
+  --micah-glow: 0;
+  --micah-glow-lime: #bef264;
+  transition:
+    --micah-glow 700ms cubic-bezier(0.4, 0, 0.6, 1),
+    border-color 700ms cubic-bezier(0.4, 0, 0.6, 1);
+}
+
+/* Lit: the glow comes in faster than it leaves. */
+[data-tab-icon-tile][data-micah-glow] {
+  --micah-glow: 1;
+  transition-duration: 400ms;
+  border-color: color-mix(in oklab, var(--micah-glow-lime) 55%, var(--border));
+}
+
+[data-tab-icon-tile]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: calc(var(--micah-glow) * var(--micah-breath));
+  background: radial-gradient(
+    circle at 50% 45%,
+    color-mix(in oklab, var(--micah-glow-lime) 34%, transparent),
+    transparent 74%
+  );
+  box-shadow:
+    0 0 1px 1px color-mix(in oklab, var(--micah-glow-lime) 90%, transparent),
+    0 0 9px 2px color-mix(in oklab, var(--micah-glow-lime) 50%, transparent),
+    0 0 22px 7px color-mix(in oklab, var(--micah-glow-lime) 20%, transparent);
+  animation: micah-tab-breathe 2.4s ease-in-out infinite paused;
+}
+
+/* Dark, the breathing is paused where it stands: the glow eases out of it. */
+[data-tab-icon-tile][data-micah-glow]::after {
+  animation-play-state: running;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-tab-icon-tile] {
+    transition-duration: 0.01ms;
+  }
+  [data-tab-icon-tile]::after {
+    --micah-breath: 1;
+    animation: none;
+  }
+}

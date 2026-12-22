@@ -494,11 +494,11 @@ export function pushLine(fold: Fold, line: string): void {
     // An API error (quota, outage) is not speech: the request it belongs to
     // failed, whatever the line looks like.
     if (parsed.apiError === true) {
+      // Said with or without a request in the fold: a read that starts from
+      // the end of a long transcript may not hold the request that failed.
+      fold.promptFailed = true;
       const open = promptItem(fold);
-      if (open !== null) {
-        fold.promptFailed = true;
-        open.status = "error";
-      }
+      if (open !== null) open.status = "error";
     }
     if (parsed.model) fold.model = parsed.model;
     if (parsed.stopReason) {

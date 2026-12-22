@@ -1736,6 +1736,7 @@ export default function App() {
                         onOverrideLanguage={setOverrideLanguage}
                         onNew={openNewTab}
                         onNewWindow={() => void openNewWindow(activeCwd)}
+                        panelTabId={aiWorkPanel.open ? aiWorkTabId : null}
                         onNewBlock={openNewBlockTab}
                         onNewPrivate={openNewPrivateTab}
                         onNewPreview={() => openPreviewTab("")}
