@@ -917,6 +917,13 @@ export default function App() {
   // panel takes, so the two never read one tab twice.
   const watched = useMemo(() => watchedTabs(spaceTabs), [spaceTabs]);
   useTabWatch(watched, aiWorkPanel.open ? aiWorkTabId : null);
+  // The sessions the global box aggregates: the bound ones now (the watch of
+  // the box adds the recently written ones itself, and re-syncs as tabs come
+  // and go — abas futuras cobertas).
+  const aiWorkTabSessions = useMemo(
+    () => watched.map((w) => w.session).filter((s): s is string => s !== null),
+    [watched],
+  );
 
   const anchoredLeaves = useMemo(
     () =>
@@ -1620,6 +1627,7 @@ export default function App() {
                       <AiWorkArea
                         active={aiWorkPanel.open}
                         scope={aiWorkScope}
+                        tabSessions={aiWorkTabSessions}
                         onOpenFile={openWorkFile}
                       />
                     )}

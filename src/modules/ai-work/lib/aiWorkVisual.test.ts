@@ -1135,11 +1135,12 @@ describe("the module outside palette.ts", () => {
     // A worker running says "em segundo plano", whatever it waits for, and
     // its clock counts from the call that launched it.
     expect(area).toContain("worker?.since ??");
-    expect(area).toContain(
-      'worker?.kind === "task" ? undefined : stageAction(stage)',
-    );
-    // The card of every worker goes by the same drawn names as a sub-agent's.
-    expect(area).toContain("agentNamesFor(stages.map((st) => st.agent))");
+    expect(area).toContain("worker?.kind === \"task\" ? undefined : stageAction(stage)");
+    // The card of every worker goes by the same drawn names as a sub-agent's —
+    // and the global box (card aiwork-caixa-global-segundo-plano) names the
+    // WHOLE merge, its own stages first and every other session's workers
+    // after, so no card anywhere reads by a raw id.
+    expect(area).toContain("agentNamesFor(stagesAll.map((st) => st.agent))");
     // The sources the measurement found: the task the harness still has out
     // (the transcript's own record), the AI sessions a tool launched (the
     // live system), and what the task printed (the harness's output file).
@@ -1192,7 +1193,7 @@ describe("the module outside palette.ts", () => {
     // The panel is told of one tab only: its scope. Nothing else comes in.
     const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
     expect(area).toMatch(
-      /export type AiWorkAreaProps = \{\s+active: boolean;\s+scope: TabScope;\s+onOpenFile: \(path: string, line\?: number\) => void;\s+\};/,
+      /export type AiWorkAreaProps = \{\s+active: boolean;\s+scope: TabScope;\s+\/\*\* The sessions of the terminal tabs, bound now; the watch adds the recent\s+\* ones and re-syncs as tabs come and go \(abas futuras cobertas\)\. \*\/\s+tabSessions\?: readonly string\[\];\s+onOpenFile: \(path: string, line\?: number\) => void;\s+\};/,
     );
     // ...and says of it: the name (the scope's own), and from the session the
     // model and the last request, both decided by lib/header.ts.

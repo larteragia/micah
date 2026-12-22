@@ -291,7 +291,7 @@ pub(crate) fn config_dir_of(root: &Path) -> String {
 /// mtime goes to the primary root, so the pick never depends on `read_dir`
 /// order. A root that cannot be listed is skipped, never fatal: the session
 /// must still be found in the roots that remain.
-fn find_session_in_roots(roots: &[PathBuf], session: &str) -> Option<PathBuf> {
+pub(crate) fn find_session_in_roots(roots: &[PathBuf], session: &str) -> Option<PathBuf> {
     let mut best: Option<(std::time::SystemTime, usize, PathBuf)> = None;
     for (index, root) in roots.iter().enumerate() {
         let Some(path) = find_session_file(root, session) else {

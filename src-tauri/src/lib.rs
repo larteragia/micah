@@ -390,6 +390,7 @@ pub fn run() {
             fs::claude_session::claude_task_output,
             fs::claude_session::claude_sessions_recent,
             fs::claude_session::claude_session_subagents,
+            fs::claude_workers::claude_worker_updates,
             fs::claude_session::claude_sessions_probe,
             fs::cavalo_session::cavalo_session_recent,
             fs::cavalo_session::cavalo_session_tail,

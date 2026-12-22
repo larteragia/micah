@@ -1,5 +1,6 @@
 pub mod cavalo_session;
 pub mod claude_session;
+pub mod claude_workers;
 pub mod encoding;
 pub mod file;
 pub mod grep;
