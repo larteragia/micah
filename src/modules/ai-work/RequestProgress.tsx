@@ -42,6 +42,9 @@ export function RequestProgress({
     status: request?.status ?? null,
     startedMs,
     nowMs: now,
+    bgPending: request?.bgPending === true,
+    unanswered: request?.unanswered === true,
+    gates: request?.gates,
   });
   const valueText =
     progress.state === "none"

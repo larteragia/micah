@@ -48,6 +48,7 @@ const request = (o: Partial<LastRequest> = {}): LastRequest => ({
   id: "main:4",
   title: "conserta o cabeçalho do painel",
   state: "em andamento",
+  phase: "em_andamento",
   status: "running",
   startedMs: null,
   timed: true,
@@ -86,7 +87,12 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
   it("aberta ou fechada, o pedido está na tela, e é o estado que os difere", () => {
     const open = html({ lastRequest: request() });
     const closed = html({
-      lastRequest: request({ status: "done", state: "respondido" }),
+      lastRequest: request({
+        status: "done",
+        state: "pronta",
+        phase: "pronta",
+        gates: { validacao: true, entrega: true, teste: true },
+      }),
     });
     for (const out of [open, closed]) {
       expect(out).toContain(
@@ -100,14 +106,27 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       "Última requisição: em andamento conserta o cabeçalho do painel 0%",
     );
     expect(text(closed)).toBe(
-      "Última requisição: respondido conserta o cabeçalho do painel 100% pronta",
+      "Última requisição: pronta conserta o cabeçalho do painel 100% pronta",
     );
+    // A resposta não é a entrega (owner, 22/12): com o portão da validação
+    // aberto, o padrão, a palavra nomeia o que falta e o número segura.
+    const portao = html({
+      lastRequest: request({
+        status: "done",
+        state: "respondido · falta validar",
+        phase: "respondido_aguardando_validacao",
+      }),
+    });
+    expect(text(portao)).toBe(
+      "Última requisição: respondido · falta validar conserta o cabeçalho do painel 0%",
+    );
+    expect(portao).toContain('data-ai-work-progress="held"');
   });
 
-  it("os estados do pedido e o que a barra diz de cada um: 100 é só da entrega", () => {
+  it("os estados do pedido e o que a barra diz de cada um: 100 é só da entrega inteira", () => {
     for (const [status, state] of [
       ["running", "em andamento"],
-      ["done", "respondido"],
+      ["done", "respondido · falta validar"],
       ["interrupted", "interrompido"],
       ["error", "falhou"],
       ["stale", "sem atividade"],
@@ -115,22 +134,28 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       const out = html({ lastRequest: request({ status, state }) });
       expect(out).toContain(`data-ai-work-last-request-status="${status}"`);
       expect(out).toContain(`data-ai-work-last-request-state="${state}"`);
-      // Contando de agora (sem carimbo utilizável), tudo lê 0 — exceto a
-      // entrega, que é o 100 e o único caminho até ele, e diz a sua palavra.
-      if (status === "done") {
-        expect(text(out)).toBe(
-          "Última requisição: respondido conserta o cabeçalho do painel 100% pronta",
-        );
-      } else {
-        expect(text(out)).toBe(
-          `Última requisição: ${state} conserta o cabeçalho do painel 0%`,
-        );
-      }
-      if (status !== "done")
-        expect(out).toContain(
-          `data-ai-work-progress="${status === "running" ? "running" : "held"}"`,
-        );
+      // Contando de agora (sem carimbo utilizável), tudo lê 0 — e nenhum
+      // estado sozinho pinta o 100: ele é da entrega inteira, com os três
+      // portões fechados.
+      expect(text(out)).toBe(
+        `Última requisição: ${state} conserta o cabeçalho do painel 0%`,
+      );
+      expect(out).toContain(
+        `data-ai-work-progress="${status === "running" ? "running" : "held"}"`,
+      );
     }
+    // A entrega inteira (os três portões) é o único caminho até o 100.
+    const entrega = html({
+      lastRequest: request({
+        status: "done",
+        state: "pronta",
+        phase: "pronta",
+        gates: { validacao: true, entrega: true, teste: true },
+      }),
+    });
+    expect(text(entrega)).toBe(
+      "Última requisição: pronta conserta o cabeçalho do painel 100% pronta",
+    );
   });
 
   it("sem modelo e sem pedido, as camadas existem vazias", () => {
@@ -201,7 +226,11 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
     for (const lastRequest of [
       null,
       request(),
-      request({ status: "done", state: "respondido" }),
+      request({
+        status: "done",
+        state: "respondido · falta validar",
+        phase: "respondido_aguardando_validacao",
+      }),
     ]) {
       const out = html({ lastRequest });
       const at = out.indexOf('data-ai-work-layer="progress"');
@@ -218,16 +247,32 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       );
       expect(out).toContain('role="progressbar"');
     }
-    // Sem pedido a barra existe e não vale nada; com o pedido fechado, 100.
+    // Sem pedido a barra existe e não vale nada; com a entrega inteira (os
+    // três portões fechados), 100 — e só com eles.
     expect(html({ lastRequest: null })).toContain(
       'data-ai-work-progress="none"',
     );
     const fechada = html({
-      lastRequest: request({ status: "done", state: "respondido" }),
+      lastRequest: request({
+        status: "done",
+        state: "pronta",
+        phase: "pronta",
+        gates: { validacao: true, entrega: true, teste: true },
+      }),
     });
     expect(fechada).toContain('data-ai-work-progress="done"');
     expect(fechada).toContain('style="width:100%"');
     expect(fechada).toContain('aria-valuenow="100"');
+    // Portão aberto, a barra segura e nada de 100.
+    const portao = html({
+      lastRequest: request({
+        status: "done",
+        state: "respondido · falta validar",
+        phase: "respondido_aguardando_validacao",
+      }),
+    });
+    expect(portao).toContain('data-ai-work-progress="held"');
+    expect(portao).not.toContain('style="width:100%"');
     expect(html({ lastRequest: null })).not.toContain("aria-valuenow");
   });
 
@@ -244,12 +289,29 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
     expect(text(html({ lastRequest: timed, at: T0 + 490_300 }))).toContain(
       "pronta em ~5 min",
     );
-    // Delivered: the word of the 100%. Stopped short: nothing false is written.
+    // Delivered with the three gates closed: the word of the 100%. A reply
+    // alone (the gates open, the default) or a stop: nothing false is written.
     expect(
       text(
-        html({ lastRequest: request({ status: "done", state: "respondido" }) }),
+        html({
+          lastRequest: request({
+            status: "done",
+            state: "pronta",
+            phase: "pronta",
+            gates: { validacao: true, entrega: true, teste: true },
+          }),
+        }),
       ),
     ).toContain("pronta");
+    expect(
+      html({
+        lastRequest: request({
+          status: "done",
+          state: "respondido · falta validar",
+          phase: "respondido_aguardando_validacao",
+        }),
+      }),
+    ).not.toContain("data-ai-work-estimate");
     const held = html({
       lastRequest: request({ status: "error", state: "falhou", startedMs: T0 }),
       at: T0 + 60_000,

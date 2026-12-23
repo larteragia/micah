@@ -92,6 +92,27 @@ export type RequestProgressState =
   /** Delivered: the request's own word, the only way to 100. */
   | "done";
 
+/** The three gates of the house law: validation, delivery, test. */
+export type RequestGates = {
+  validacao: boolean;
+  entrega: boolean;
+  teste: boolean;
+};
+
+/** All gates closed; the only reading the 100% answers to. */
+export const GATES_CLOSED: RequestGates = {
+  validacao: true,
+  entrega: true,
+  teste: true,
+};
+
+/** All gates open: what an unmarked request reads as, so no 100 is ever false. */
+export const GATES_OPEN: RequestGates = {
+  validacao: false,
+  entrega: false,
+  teste: false,
+};
+
 export type RequestProgress = {
   /** No request at all, one at work, one stopped short, or one delivered. */
   state: RequestProgressState;
@@ -116,17 +137,37 @@ export function requestProgress(args: {
   /** When it began: its carimbo, else when the panel first saw it. Null counts as now. */
   startedMs: number | null;
   nowMs: number;
+  /** The host answered with a child of the request still out: the clock keeps running. */
+  bgPending?: boolean;
+  /** The request's window closed with no reply over it: never reads as a delivery. */
+  unanswered?: boolean;
+  /** The house's three gates; absent reads all open, so no 100 is ever false. */
+  gates?: RequestGates;
 }): RequestProgress {
   if (args.status === null) return { state: "none", percent: 0 };
-  if (args.status === "done") return { state: "done", percent: 100 };
   const elapsed = args.startedMs === null ? 0 : args.nowMs - args.startedMs;
   const percent = curvePercent(elapsed);
   // The clock behind the bar runs only while the request runs; a status that
   // stops without delivering reads the same `nowMs` from then on, so the
   // percent holds where the clock left it — a stop is not a delivery.
   if (args.status === "running") return { state: "running", percent };
+  // The 100 is the delivery's, and only of the whole delivery (owner, 22/12:
+  // "O 100% só se dá quando a requisição é 100% cumprida, validada, testada
+  // e entregue"): an open gate, or a window closed with no reply, holds the
+  // percent under it and never paints 100.
+  if (
+    args.status === "done" &&
+    args.unanswered !== true &&
+    gatesOf(args.gates).validacao &&
+    gatesOf(args.gates).entrega &&
+    gatesOf(args.gates).teste
+  )
+    return { state: "done", percent: 100 };
   return { state: "held", percent };
 }
+
+const gatesOf = (gates: RequestGates | undefined): RequestGates =>
+  gates ?? GATES_OPEN;
 
 /**
  * What is still left of the request, by the inverse of the very curve the
@@ -156,18 +197,28 @@ const DELIVERED = "pronta";
 /**
  * The line the header writes where the model's name used to be (owner, 22/12:
  * "uma estimativa de quanto tempo a requisição acima ficará pronta", updating
- * as the request advances): running, "pronta em ~X"; delivered, "pronta";
- * anything else, nothing — a stop is not a delivery, and an empty line writes
- * nothing false. The same reading the bar draws (the same `nowMs`, the same
- * `startedMs`), so number and words never diverge.
+ * as the request advances): running, "pronta em ~X"; delivered with the three
+ * gates closed, "pronta"; anything else, nothing — a stop is not a delivery,
+ * and an open gate (or a window closed with no reply) writes nothing false.
+ * The same reading the bar draws (the same `nowMs`, the same `startedMs`), so
+ * number and words never diverge.
  */
 export function estimateLabel(args: {
   status: ItemStatus | null;
   startedMs: number | null;
   nowMs: number;
+  bgPending?: boolean;
+  unanswered?: boolean;
+  gates?: RequestGates;
 }): string | undefined {
   if (args.status === null) return undefined;
-  if (args.status === "done") return DELIVERED;
+  if (args.status === "done") {
+    if (args.unanswered === true) return undefined;
+    const gates = gatesOf(args.gates);
+    return gates.validacao && gates.entrega && gates.teste
+      ? DELIVERED
+      : undefined;
+  }
   if (args.status !== "running") return undefined;
   const elapsed = args.startedMs === null ? 0 : args.nowMs - args.startedMs;
   const rest = remainingMs(elapsed);

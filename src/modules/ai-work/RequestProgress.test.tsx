@@ -25,6 +25,7 @@ const request = (o: Partial<LastRequest> = {}): LastRequest => ({
   id: "main:4",
   title: "confere o cabeçalho do painel",
   state: "em andamento",
+  phase: "em_andamento",
   status: "running",
   startedMs: T0,
   timed: true,
@@ -69,7 +70,13 @@ describe("the bar of the last request", () => {
       const from = T0 - (percent === 100 ? 20_000 : momentOf(percent));
       const out = html(
         percent === 100
-          ? request({ status: "done", state: "respondido", startedMs: from })
+          ? request({
+              status: "done",
+              state: "requisição encerrada",
+              phase: "pronta",
+              gates: { validacao: true, entrega: true, teste: true },
+              startedMs: from,
+            })
           : request({ startedMs: from }),
         from,
       );
@@ -158,8 +165,30 @@ describe("the bar of the last request", () => {
     expect(html(request({ startedMs: from }), from)).toContain(
       'aria-valuetext="50% do tempo estimado, em andamento"',
     );
-    expect(html(request({ status: "done", state: "respondido" }))).toContain(
-      'aria-valuetext="requisição encerrada"',
+    expect(
+      html(
+        request({
+          status: "done",
+          state: "requisição encerrada",
+          phase: "pronta",
+          gates: { validacao: true, entrega: true, teste: true },
+        }),
+      ),
+    ).toContain('aria-valuetext="requisição encerrada"');
+    // A reply alone is not the delivery (owner, 22/12): with the gates open,
+    // the default, the bar holds and names what it waits for.
+    const portao = html(
+      request({
+        status: "done",
+        state: "respondido · falta validar",
+        phase: "respondido_aguardando_validacao",
+        startedMs: T0 - 60_000,
+      }),
+      T0 - 60_000,
+    );
+    expect(portao).toContain('data-ai-work-progress="held"');
+    expect(portao).toContain(
+      'aria-valuetext="65% do tempo estimado, respondido · falta validar"',
     );
     // A stop is not a delivery: held, with the words of how it stands.
     const held = html(
@@ -213,7 +242,14 @@ describe("the bar of the last request", () => {
     expect(out.match(/style="[^"]*"/g)).toEqual(['style="width:50%"']);
     // The state travels for the CSS to breathe only while running.
     expect(out).toContain('data-ai-work-progress="running"');
-    const done = html(request({ status: "done", state: "respondido" }));
+    const done = html(
+      request({
+        status: "done",
+        state: "requisição encerrada",
+        phase: "pronta",
+        gates: { validacao: true, entrega: true, teste: true },
+      }),
+    );
     expect(done).toContain('data-ai-work-progress="done"');
     // The old orange bar is gone from the palette altogether.
     expect(

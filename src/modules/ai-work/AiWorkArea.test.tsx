@@ -628,13 +628,15 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
   });
 
   it("a closed request stays on its layer with its state; an open one with its own", () => {
+    // A reply alone names the first gate it waits for (owner, 22/12: the 100
+    // is the whole delivery's): the answer reads as answered, not as done.
     const closed = headerOf(
       render(
         sessionOf(pedido("conserta a aba", 1), resposta("pronto", "m1", 2)),
       ),
     );
     expect(text(layerOf(closed, "request"))).toBe(
-      "Última requisição: respondido conserta a aba",
+      "Última requisição: respondido · falta validar conserta a aba",
     );
     const open = headerOf(render(sessionOf(pedido("conserta a aba", 1))));
     expect(text(layerOf(open, "request"))).toBe(

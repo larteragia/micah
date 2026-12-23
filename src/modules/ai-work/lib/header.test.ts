@@ -199,12 +199,46 @@ describe("a última requisição trabalhada (item 3 do alvo)", () => {
     expect(ask?.title).not.toMatch(/^Pedido:/);
   });
 
-  it("cada estado com a sua palavra honesta", () => {
+  it("cada estado com a sua palavra honesta, e a resposta não é a entrega", () => {
     expect(factsOf(pedido("faz A", 1)).lastRequest?.state).toBe("em andamento");
+    expect(factsOf(pedido("faz A", 1)).lastRequest?.phase).toBe("em_andamento");
+    // A resposta não é a entrega (owner, 22/12: "100% é só quando estiver
+    // validade, entregue, testado"): com os portões abertos, o padrão, a
+    // palavra nomeia o primeiro portão que falta.
+    const respondido = factsOf(
+      pedido("faz A", 1),
+      resposta("pronto", "glm-5.4", 2),
+    ).lastRequest;
+    expect(respondido?.state).toBe("respondido · falta validar");
+    expect(respondido?.phase).toBe("respondido_aguardando_validacao");
+    // A entrega inteira nos portões: pronta, e só então.
+    const fold = createFold();
+    pushLine(fold, pedido("faz A", 1));
+    pushLine(fold, resposta("pronto", "glm-5.4", 2));
+    const fechado = { validacao: true, entrega: true, teste: true };
     expect(
-      factsOf(pedido("faz A", 1), resposta("pronto", "glm-5.4", 2)).lastRequest
-        ?.state,
-    ).toBe("respondido");
+      headerFacts({ items: fold.items, gates: fechado }).lastRequest?.state,
+    ).toBe("pronta");
+    expect(
+      headerFacts({ items: fold.items, gates: fechado }).lastRequest?.phase,
+    ).toBe("pronta");
+    // Sem pular fila: o primeiro portão aberto é o que a palavra nomeia.
+    const meio = { validacao: false, entrega: true, teste: true };
+    expect(
+      headerFacts({ items: fold.items, gates: meio }).lastRequest?.phase,
+    ).toBe("respondido_aguardando_validacao");
+    expect(
+      headerFacts({
+        items: fold.items,
+        gates: { validacao: true, entrega: false, teste: true },
+      }).lastRequest?.phase,
+    ).toBe("respondido_aguardando_entrega");
+    expect(
+      headerFacts({
+        items: fold.items,
+        gates: { validacao: true, entrega: true, teste: false },
+      }).lastRequest?.phase,
+    ).toBe("respondido_aguardando_teste");
     expect(
       factsOf(pedido("faz A", 1), interrompido(2)).lastRequest?.state,
     ).toBe("interrompido");
@@ -221,7 +255,9 @@ describe("a última requisição trabalhada (item 3 do alvo)", () => {
       id: "main:0",
       title: "faz A",
       state: "sem atividade",
+      phase: "stale",
       status: "stale",
+      gates: { validacao: false, entrega: false, teste: false },
       startedMs: null,
       timed: true,
     });
@@ -230,8 +266,10 @@ describe("a última requisição trabalhada (item 3 do alvo)", () => {
     ).toEqual({
       id: "main:0",
       title: "faz A",
-      state: "respondido",
+      state: "respondido · falta validar",
+      phase: "respondido_aguardando_validacao",
       status: "done",
+      gates: { validacao: false, entrega: false, teste: false },
       startedMs: null,
       timed: true,
     });
@@ -293,7 +331,9 @@ describe("os dois fatos juntos", () => {
         id: "main:2",
         title: "conserta o cabeçalho",
         state: "em andamento",
+        phase: "em_andamento",
         status: "running",
+        gates: { validacao: false, entrega: false, teste: false },
         startedMs: Date.parse(ts(3)),
         timed: true,
       },

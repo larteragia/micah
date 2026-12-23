@@ -1,0 +1,2 @@
+{"type":"assistant","isMeta":false,"timestamp":"2026-12-22T20:43:25.227Z","message":{"role":"assistant","model":"glm-5.3-flash","id":"msg_202612230443221369c2123e1b43e8","stop_reason":"end_turn","content":[{"type":"text","text":"[trecho real: fim de turno]"}]}}
+{"type":"assistant","isMeta":false,"timestamp":"2026-12-22T20:43:26.752Z","message":{"role":"assistant","model":"glm-5.3-flash","id":"msg_202612230443221369c2123e1b43e8","stop_reason":"end_turn","content":[{"type":"text","text":"[trecho real: fim de turno]"}]}}

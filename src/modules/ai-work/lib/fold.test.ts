@@ -22,6 +22,7 @@ import {
   shortAgent,
   stageAction,
   streamIdleSeconds,
+  childrenOut,
   type WorkItem,
 } from "./fold";
 
@@ -1907,5 +1908,212 @@ describe("a failed answer", () => {
   });
   it("the next request starts clean", () => {
     expect(feedOf(prompt("oi"), apiError, prompt("de novo")).promptFailed).toBe(false);
+  });
+});
+
+/**
+ * A lei do domínio no fold (card aiwork-portoes-transcript-2026-12-23): a
+ * resposta do host não é a entrega — um filho de fundo do pedido segura o
+ * pedido em running (bgPending) até o último dele fechar, onde quer que o
+ * fim chegue no transcript (global por id, fora de ordem inclusive), e o
+ * 100 do painel é decisão do header/progress a partir daí.
+ */
+describe("os portões do pedido: filhos de fundo e o settle honesto", () => {
+  const asyncLaunch = (id: string, n = 2) =>
+    toolResult(
+      "call_ag1",
+      { status: "async_launched", agentId: id },
+      { toolUseResult: { status: "async_launched", agentId: id } },
+      n,
+    );
+  const agentCall = () =>
+    toolUse("call_ag1", "Agent", { prompt: "audite o card" }, 2);
+  const handback = (id: string, n = 9) =>
+    line({
+      type: "user",
+      isMeta: true,
+      timestamp: T(n),
+      message: {
+        role: "user",
+        content: `Another Claude session sent a message:\n<agent-message from="${id}">\n[Subagent hand-back] relatório final`,
+      },
+    });
+  const notification = (id: string, status: string, n = 9) =>
+    line({
+      type: "user",
+      timestamp: T(n),
+      message: {
+        role: "user",
+        content: `<task-notification>\n<task-id>${id}</task-id>\n<status>${status}</status>\n</task-notification>`,
+      },
+    });
+
+  it("resposta com filho vivo não é done: o pedido fica running com bgPending", () => {
+    const fold = feedOf(
+      prompt("audite o card", 1),
+      agentCall(),
+      asyncLaunch("ae1c8bdc2c5a0210b", 3),
+      say("lançado, aguardo o relatório", "end_turn", 4),
+    );
+    const ask = fold.items.find((item) => item.kind === "prompt");
+    expect(ask?.status).toBe("running");
+    expect(ask?.bgPending).toBe(true);
+    expect(childrenOut(fold, ask?.id ?? "")).toBe(1);
+  });
+
+  it("o hand-back fecha o filho, mesmo chegando depois de outro pedido e com carimbo fora de ordem", () => {
+    const fold = feedOf(
+      prompt("audite o card", 1),
+      agentCall(),
+      asyncLaunch("ae1c8bdc2c5a0210b", 3),
+      say("lançado", "end_turn", 4),
+      prompt("outro pedido enquanto o filho trabalha", 5),
+      // O fim do filho do pedido 1 chega anexado ao pedido 2, com carimbo
+      // anterior ao do lançamento (medido no vivo): o que fecha é o id.
+      line({
+        type: "user",
+        isMeta: true,
+        timestamp: T(2),
+        message: {
+          role: "user",
+          content:
+            'Another Claude session sent a message:\n<agent-message from="ae1c8bdc2c5a0210b">\n[Subagent hand-back] relatório',
+        },
+      }),
+    );
+    const first = fold.items.find((item) => item.id === "main:0");
+    expect(first?.bgPending).toBeUndefined();
+    expect(first?.status).toBe("done");
+    expect(childrenOut(fold, "main:0")).toBe(0);
+    // O pedido novo continua em andamento.
+    expect(fold.items.find((item) => item.id === "main:3")?.status).toBe(
+      "running",
+    );
+  });
+
+  it("o fim por task-notification (as três outras formas) fecha o mesmo registro", () => {
+    const fold = feedOf(
+      prompt("roda em fundo", 1),
+      agentCall(),
+      asyncLaunch("ae1c8bdc2c5a0210b", 3),
+      say("lançado", "end_turn", 4),
+      notification("ae1c8bdc2c5a0210b", "completed", 6),
+    );
+    expect(fold.items.find((item) => item.id === "main:0")?.status).toBe("done");
+    // O fim vira sinal de conclusão: o launch nunca fica zumbi.
+    expect(fold.signals).toEqual([
+      { kind: "notice-completed", taskId: "ae1c8bdc2c5a0210b", atMs: Date.parse(T(6)) },
+    ]);
+  });
+
+  it("o fim em PARES de end_turn não reabre nem conta segunda passada", () => {
+    const fold = feedOf(
+      prompt("faz A", 1),
+      say("resposta", "end_turn", 2),
+      say("a segunda linha do mesmo fim", "end_turn", 3),
+    );
+    const ask = fold.items.find((item) => item.kind === "prompt");
+    expect(ask?.status).toBe("done");
+    expect(ask?.unanswered).toBeUndefined();
+    // O pedido seguinte não herda nada do settle do par.
+    const fold2 = feedOf(
+      prompt("faz A", 1),
+      say("resposta", "end_turn", 2),
+      say("segunda linha", "end_turn", 3),
+      prompt("faz B", 5),
+    );
+    expect(fold2.items.find((item) => item.id === "main:0")?.status).toBe("done");
+    expect(fold2.items.find((item) => item.id === "main:3")?.status).toBe("running");
+  });
+
+  it("janela fechada pelo pedido seguinte sem resposta nenhuma é encerrada sem resposta", () => {
+    const fold = feedOf(prompt("faz A", 1), prompt("faz B", 5));
+    const first = fold.items.find((item) => item.id === "main:0");
+    expect(first?.status).toBe("done");
+    expect(first?.unanswered).toBe(true);
+  });
+
+  it("o host falando depois do fim reabre o pedido que segurou para o filho", () => {
+    const fold = feedOf(
+      prompt("faz A", 1),
+      agentCall(),
+      asyncLaunch("ae1c8bdc2c5a0210b", 3),
+      say("lançado", "end_turn", 4),
+      // O resultado atrasado chega e o modelo volta a falar: trabalho, não
+      // resposta entregue. O pedido reabre e o próximo fim assenta de novo.
+      toolResult("call_t1", "stdout do comando", {}, 5),
+      say("continuando o trabalho", "end_turn", 6),
+      say("e o fim de verdade", "end_turn", 7),
+    );
+    const ask = fold.items.find((item) => item.id === "main:0");
+    expect(ask?.bgPending).toBe(true);
+    expect(ask?.status).toBe("running");
+    // Fechando o filho, o pedido assenta: done, sem marca.
+    fold && pushLine(fold, handback("ae1c8bdc2c5a0210b", 8));
+    expect(ask?.status).toBe("done");
+    expect(ask?.bgPending).toBeUndefined();
+  });
+
+  it("a ordem de chegada do fim não decide o estado: o id fecha o filho em qualquer posição", () => {
+    // O fim chega antes de o fold ler o launch (leitura por blocos): o
+    // registro vem no launch, não no fim, e o pedido de nenhuma janela.
+    const fold = feedOf(
+      prompt("faz A", 1),
+      agentCall(),
+      asyncLaunch("ae1c8bdc2c5a0210b", 3),
+      say("lançado", "end_turn", 4),
+      notification("ae1c8bdc2c5a0210b", "completed", 5),
+      prompt("faz B", 6),
+    );
+    expect(fold.items.find((item) => item.id === "main:0")?.status).toBe("done");
+    expect(fold.items.find((item) => item.id === "main:3")?.status).toBe(
+      "running",
+    );
+    expect(childrenOut(fold, "main:0")).toBe(0);
+  });
+
+  it("a TaskStop fecha o filho que ela parou", () => {
+    const fold = createFold();
+    pushLine(fold, prompt("roda em fundo", 1));
+    pushLine(fold, toolUse("call_ag1", "Agent", { prompt: "x" }, 2));
+    pushLine(
+      fold,
+      toolResult(
+        "call_ag1",
+        { status: "async_launched", agentId: "ae1c8bdc2c5a0210b" },
+        { toolUseResult: { status: "async_launched", agentId: "ae1c8bdc2c5a0210b" } },
+        3,
+      ),
+    );
+    pushLine(fold, say("lançado", "end_turn", 4));
+    expect(
+      fold.items.find((item) => item.kind === "prompt")?.bgPending,
+    ).toBe(true);
+    pushLine(fold, toolUse("call_stop", "TaskStop", { task_id: "ae1c8bdc2c5a0210b" }, 5));
+    // O stop depois do fim é trabalho novo: o pedido reabriu (o fim do
+    // modelo acordou o turno de novo), e o filho já não está lá.
+    expect(
+      fold.items.find((item) => item.kind === "prompt")?.status,
+    ).toBe("running");
+    expect(
+      fold.items.find((item) => item.kind === "prompt")?.bgPending,
+    ).toBeUndefined();
+    pushLine(
+      fold,
+      toolResult(
+        "call_stop",
+        { task_id: "ae1c8bdc2c5a0210b" },
+        { toolUseResult: { task_id: "ae1c8bdc2c5a0210b" } },
+        6,
+      ),
+    );
+    // O turno do stop acaba: o assento final vê o filho fechado e entrega.
+    pushLine(fold, say("parado", "end_turn", 7));
+    expect(
+      fold.items.find((item) => item.kind === "prompt")?.status,
+    ).toBe("done");
+    expect(
+      fold.items.find((item) => item.kind === "prompt")?.bgPending,
+    ).toBeUndefined();
   });
 });

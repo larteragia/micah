@@ -20,7 +20,8 @@ export type Block = {
 /** What the harness wrote in the user's voice about a sub-agent, not the person. */
 export type TaskNotice = {
   kind: "notice";
-  notice: "task-notification";
+  /** `task-notification`, or the hand-back of a sub-agent's report. */
+  notice: "task-notification" | "handback";
   /** `<task-id>`, which the harness writes without the `agent-` prefix. */
   taskId: string;
   /** `<status>`: `completed`, `stopped`, or whatever else the harness says. */
@@ -124,6 +125,16 @@ const HARNESS_NOTICE =
 const SYSTEM_NOTE = "[SYSTEM NOTIFICATION - NOT USER INPUT]";
 
 /**
+ * The frame the harness puts a sub-agent's report in when the session was
+ * mid-turn at the delivery: a meta line naming the session that sent it.
+ * Measured 23/12 on a live session (id a9753bb57648e58b7, 02:41:32Z): the
+ * only shape of an agent's end that opens no `<task-notification>`, so
+ * without it an ended agent stays in the background box.
+ */
+const HANDBACK_MARK = "[Subagent hand-back]";
+const AGENT_MESSAGE_FROM = /<agent-message from="([A-Za-z0-9_-]+)">/;
+
+/**
  * True for a user line the harness wrote itself (a task notification, a slash
  * command echo, the note that the person interrupted the turn): it is not
  * something the person asked.
@@ -174,9 +185,23 @@ function taskNotice(text: string, ts: string | undefined): TaskNotice | null {
  * preamble, the note a few lines in. Measured 20/12 over every transcript of
  * a machine: it comes in no other shape, and the note of a sub-agent's end
  * never does (that one is never a meta line).
+ *
+ * The report of a sub-agent the session itself launched comes as the other
+ * meta shape, the hand-back: it names no `<task-notification>`, and is what
+ * closes a launch the transcript only proves through its async placeholder.
  */
 function taskEvent(text: string, ts: string | undefined): TaskNotice | null {
-  if (!text.startsWith(SYSTEM_NOTE)) return null;
+  if (!text.startsWith(SYSTEM_NOTE)) {
+    const from = AGENT_MESSAGE_FROM.exec(text);
+    if (from === null || !text.includes(HANDBACK_MARK)) return null;
+    return {
+      kind: "notice",
+      notice: "handback",
+      taskId: from[1],
+      status: "handback",
+      ts,
+    };
+  }
   const at = text.indexOf("<task-notification>");
   if (at === -1) return null;
   const notice = taskNotice(text.slice(at), ts);
@@ -191,18 +216,33 @@ function taskEvent(text: string, ts: string | undefined): TaskNotice | null {
  * stayed in the background box forever, because the parser dropped the
  * attachment line as noise. The prompt opens with the note today, but the
  * preamble lesson of the meta line applies, so the tag is looked up.
+ *
+ * The hand-back of a sub-agent's report lands here too, queued under
+ * `prompt` with the frame opening the text (measured 23/12, five of them on
+ * the live session): the same note, so the same reading.
  */
 function attachmentNotice(
   root: RawRecord,
   ts: string | undefined,
 ): TaskNotice | null {
   const attachment = asRecord(root.attachment);
-  if (attachment?.commandMode !== "task-notification") return null;
+  if (attachment === null || attachment === undefined) return null;
   const prompt = attachment.prompt;
   const text = typeof prompt === "string" ? prompt : "";
-  const at = text.indexOf("<task-notification>");
-  if (at === -1) return null;
-  return taskNotice(text.slice(at), ts);
+  if (attachment.commandMode === "task-notification") {
+    const at = text.indexOf("<task-notification>");
+    if (at === -1) return null;
+    return taskNotice(text.slice(at), ts);
+  }
+  const from = AGENT_MESSAGE_FROM.exec(text);
+  if (from === null || !text.includes(HANDBACK_MARK)) return null;
+  return {
+    kind: "notice",
+    notice: "handback",
+    taskId: from[1],
+    status: "handback",
+    ts,
+  };
 }
 
 export function parseTranscriptLine(line: string): ParsedLine {

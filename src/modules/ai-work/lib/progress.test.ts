@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ItemStatus } from "./fold";
+import type { RequestGates } from "./progress";
 import {
   estimateLabel,
   fractionElapsed,
@@ -39,8 +40,21 @@ const KNOTS: readonly (readonly [seconds: number, fraction: number])[] = [
   [11296, 0.747],
 ];
 const T0 = Date.UTC(2026, 11, 20, 15, 0, 0);
-const at = (seconds: number, status: ItemStatus = "running") =>
-  requestProgress({ status, startedMs: T0, nowMs: T0 + seconds * 1000 });
+const at = (
+  seconds: number,
+  status: ItemStatus = "running",
+  extra: {
+    gates?: RequestGates;
+    bgPending?: boolean;
+    unanswered?: boolean;
+  } = {},
+) =>
+  requestProgress({
+    status,
+    startedMs: T0,
+    nowMs: T0 + seconds * 1000,
+    ...extra,
+  });
 
 /** The first moment the bar reads `percent`. */
 const firstMomentOf = (percent: number) => {
@@ -181,18 +195,46 @@ describe("requestProgress: what the bar shows", () => {
     );
   });
 
-  it("delivered is 100 — and it is the only way to 100", () => {
-    expect(at(3, "done")).toEqual({ state: "done", percent: 100 });
+  it("delivered is 100 — and it is the only way to 100: the three gates closed, and nothing else", () => {
+    // The house's law (owner, 22/12: "O 100% só se dá quando a requisição é
+    // 100% cumprida, validada, testada e entregue"): an answered request with
+    // a gate open holds the percent, whatever the clock did.
+    const closed = { validacao: true, entrega: true, teste: true };
     expect(
-      requestProgress({ status: "done", startedMs: null, nowMs: T0 }),
+      at(3, "done", { gates: closed }),
     ).toEqual({ state: "done", percent: 100 });
     expect(
-      requestProgress({ status: "done", startedMs: T0, nowMs: Number.NaN }),
+      requestProgress({
+        status: "done",
+        startedMs: null,
+        nowMs: T0,
+        gates: closed,
+      }),
     ).toEqual({ state: "done", percent: 100 });
+    expect(
+      requestProgress({
+        status: "done",
+        startedMs: T0,
+        nowMs: Number.NaN,
+        gates: closed,
+      }),
+    ).toEqual({ state: "done", percent: 100 });
+    // Gates default open: a plain reply is none of the 100's business.
+    expect(at(3, "done").state).toBe("held");
+    expect(at(3, "done").percent).toBeLessThan(100);
+    for (const gates of [
+      { validacao: false, entrega: true, teste: true },
+      { validacao: true, entrega: false, teste: true },
+      { validacao: true, entrega: true, teste: false },
+    ]) {
+      const held = at(3, "done", { gates });
+      expect(held.state, JSON.stringify(gates)).toBe("held");
+      expect(held.percent, JSON.stringify(gates)).toBeLessThan(100);
+    }
     // A stop is not a delivery: error and interrupted hold the percent, and it
     // is the curve's own, never the ceiling and never 100.
     for (const status of ["interrupted", "error", "stale"] as const) {
-      const held = at(3, status);
+      const held = at(3, status, { gates: closed });
       expect(held.state, status).toBe("held");
       expect(held.percent, status).toBeLessThan(100);
       expect(held.percent, status).toBeGreaterThan(0);
@@ -202,6 +244,14 @@ describe("requestProgress: what the bar shows", () => {
       expect(held.percent, `${seconds} s`).toBeLessThanOrEqual(75);
       expect(held.state, `${seconds} s`).toBe("held");
     }
+    // A reply while a child is still out keeps the clock running.
+    const bg = at(3, "running", { bgPending: true });
+    expect(bg.state).toBe("running");
+    expect(bg.percent).toBe(at(3, "running").percent);
+    // A window closed with no reply is no delivery either.
+    expect(at(3, "done", { unanswered: true, gates: closed }).state).toBe(
+      "held",
+    );
   });
 
   it("a request whose beginning is unknown counts from now: 0, never a guess", () => {
@@ -272,21 +322,45 @@ describe("remainingText: the whole words, rounded up", () => {
 });
 
 describe("estimateLabel: the words where the model's name used to be", () => {
-  const label = (seconds: number, status: ItemStatus = "running") =>
-    estimateLabel({ status, startedMs: T0, nowMs: T0 + seconds * 1000 });
+  const label = (
+    seconds: number,
+    status: ItemStatus = "running",
+    extra: {
+      gates?: RequestGates;
+      bgPending?: boolean;
+      unanswered?: boolean;
+    } = {},
+  ) =>
+    estimateLabel({
+      status,
+      startedMs: T0,
+      nowMs: T0 + seconds * 1000,
+      ...extra,
+    });
+  const closed = { validacao: true, entrega: true, teste: true };
 
   it("running: pronta em ~X, updating with the clock", () => {
     expect(label(0)).toBeUndefined(); // no reading yet: writes nothing
     expect(label(1.139)).toBe("pronta em ~11s");
     expect(label(490.3)).toBe("pronta em ~5 min");
     expect(label(11296)).toBe("pronta em ~1 h 4 min");
+    // A child still out is still work: the estimate runs the same.
+    expect(label(490.3, "running", { bgPending: true })).toBe(
+      "pronta em ~5 min",
+    );
   });
 
-  it("delivered: pronta. stopped short: nothing false is written", () => {
-    expect(label(3, "done")).toBe("pronta");
-    expect(label(3, "error")).toBeUndefined();
-    expect(label(3600, "interrupted")).toBeUndefined();
-    expect(label(3600, "stale")).toBeUndefined();
+  it("delivered with the three gates closed: pronta. An open gate, or no reply, writes nothing false", () => {
+    expect(label(3, "done", { gates: closed })).toBe("pronta");
+    // A reply alone is none of "pronta"'s business (owner, 22/12).
+    expect(label(3, "done")).toBeUndefined();
+    expect(
+      label(3, "done", { gates: { validacao: true, entrega: true, teste: false } }),
+    ).toBeUndefined();
+    expect(label(3, "done", { unanswered: true, gates: closed })).toBeUndefined();
+    expect(label(3, "error", { gates: closed })).toBeUndefined();
+    expect(label(3600, "interrupted", { gates: closed })).toBeUndefined();
+    expect(label(3600, "stale", { gates: closed })).toBeUndefined();
     expect(
       estimateLabel({ status: null, startedMs: null, nowMs: T0 }),
     ).toBeUndefined();

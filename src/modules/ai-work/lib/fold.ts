@@ -56,6 +56,19 @@ export type WorkItem = {
    * otherwise, even before the agent's stream is read.
    */
   asyncLaunch?: true;
+  /**
+   * The host answered this request with a child of it still out in the
+   * background: the request reads as running until the last of its children
+   * closes, wherever in the transcript that notice lands. Only a prompt row
+   * of the main stream carries it.
+   */
+  bgPending?: true;
+  /**
+   * The request's window closed without the host's own word over it (the
+   * next request arrived on no turn end): closed unanswered, and the
+   * percent holds — a stop is not a delivery.
+   */
+  unanswered?: true;
   /** A delegation whose sub-agent ended its turn and waits for a command it left in the background. */
   waiting?: true;
   toolUseId?: string;
@@ -117,6 +130,15 @@ export type Fold = {
    */
   background: Map<string, WorkItem>;
   /**
+   * Every child of a request still out in the background, by the id the
+   * harness ends it under (a task's id or a launched agent's): the id points
+   * at the request that launched it. Ends match GLOBALLY by id — a notice
+   * lands wherever the harness delivers it, often out of order and attached
+   * to the NEXT request (measured on a live session) — so the end is never
+   * looked up in the request's own segment.
+   */
+  children: Map<string, string>;
+  /**
    * The raw command of each call that runs a shell, by item id. Never shown:
    * it is what ties an AI the command launched to the call that launched it.
    */
@@ -144,6 +166,7 @@ export function createFold(stream = "main"): Fold {
     promptFailed: false,
     signals: [],
     background: new Map(),
+    children: new Map(),
     commands: new Map(),
   };
 }
@@ -315,6 +338,7 @@ function pushToolResult(
   const backgroundTask = backgroundTaskOf(toolUseResult);
   if (backgroundTask !== null) {
     fold.background.set(backgroundTask, item);
+    registerChild(fold, backgroundTask);
     const output = asRecord(toolUseResult)?.backgroundOutputPath;
     item.backgroundTask = {
       id: backgroundTask,
@@ -324,7 +348,14 @@ function pushToolResult(
   if (DELEGATE_TOOLS.has(item.tool ?? "")) {
     const result = asRecord(toolUseResult);
     const agentId = result?.agentId;
-    if (typeof agentId === "string" && agentId !== "") item.agentId = agentId;
+    if (typeof agentId === "string" && agentId !== "") {
+      item.agentId = agentId;
+      // The launch the transcript only proves through this placeholder is a
+      // child of the request it was made under: its hand-back (or notice)
+      // ends it, wherever that lands.
+      if (result?.isAsync === true || result?.status === "async_launched")
+        registerChild(fold, agentId);
+    }
     // A background launch answers at once with "async_launched": the call's
     // result is not the agent's work, so the row reads as the agent runs.
     if (result?.isAsync === true || result?.status === "async_launched") {
@@ -336,8 +367,10 @@ function pushToolResult(
   }
   if (item.tool === "TaskStop" && block.is_error !== true) {
     const taskId = asRecord(toolUseResult)?.task_id;
-    if (typeof taskId === "string" && taskId !== "" && atMs !== null)
+    if (typeof taskId === "string" && taskId !== "" && atMs !== null) {
       fold.signals.push({ kind: "task-stop", taskId, atMs });
+      closeChild(fold, taskId);
+    }
   }
   const stats = item.change ? patchStats(toolUseResult) : null;
   if (item.change && stats) {
@@ -366,12 +399,42 @@ function promptItem(fold: Fold): WorkItem | null {
   return fold.items.find((item) => item.id === fold.openPrompt) ?? null;
 }
 
+/** Children of a request the transcript still has out in the background. */
+export function childrenOut(fold: Fold, requestId: string): number {
+  let out = 0;
+  for (const owner of fold.children.values()) if (owner === requestId) out++;
+  return out;
+}
+
+/** A child of the request the turn is on is out: tie it, so its end gates the request. */
+function registerChild(fold: Fold, id: string): void {
+  if (id === "" || fold.children.has(id)) return;
+  fold.children.set(id, fold.openPrompt ?? "");
+}
+
+/** A notice or a stop closed a child, wherever in the transcript it lands. */
+function closeChild(fold: Fold, taskId: string): void {
+  if (taskId === "") return;
+  fold.background.delete(taskId);
+  const owner = fold.children.get(taskId);
+  fold.children.delete(taskId);
+  if (owner === undefined) return;
+  const row = fold.items.find((item) => item.id === owner);
+  if (row === undefined || row.bgPending !== true) return;
+  if (childrenOut(fold, owner) > 0) return;
+  row.bgPending = undefined;
+  row.status = "done";
+}
+
 /**
  * The open request takes its honest ending: an API error beats an
- * interruption, both beat a reply that came.  calls it here; a
- * next request calls it on arrival.
+ * interruption, both beat a reply that came. The turn's own end calls it
+ * here (`answered`); a next request calls it on arrival: a window that
+ * closed with no turn over it ended with no reply, and reads as such.
+ * Answered with a child of the request still out is not done: the request
+ * keeps running (with `bgPending`) until the last of its children closes.
  */
-function settleOpenPrompt(fold: Fold): void {
+function settleOpenPrompt(fold: Fold, answered: boolean): void {
   const open = promptItem(fold);
   fold.openPrompt = null;
   if (open === null || open.status === "done") return;
@@ -379,10 +442,17 @@ function settleOpenPrompt(fold: Fold): void {
     open.status = "error";
     return;
   }
-  if (open.status === "running") {
+  if (open.status !== "running") return;
+  if (!answered) {
+    open.unanswered = true;
     open.status = "done";
     return;
   }
+  if (childrenOut(fold, open.id) > 0) {
+    open.bgPending = true;
+    return;
+  }
+  open.status = "done";
 }
 
 /** Calls still waiting whose message is not `own` never get their result: the stream went on past them. */
@@ -431,8 +501,9 @@ export function pushLine(fold: Fold, line: string): void {
     if (fold.firstPrompt === null) fold.firstPrompt = parsed.text;
     // The previous request is over the moment a new one arrives: its honest
     // ending, by what happened in its segment. Only the main stream's
-    // requests get outcomes; sub-agent prompts keep the plain shape.
-    if (fold.stream === "main") settleOpenPrompt(fold);
+    // requests get outcomes; sub-agent prompts keep the plain shape. A
+    // window closed by the next request alone is closed unanswered.
+    if (fold.stream === "main") settleOpenPrompt(fold, false);
     interruptOtherMessages(fold);
     movePastInterrupt(fold, "request");
     const item = {
@@ -465,14 +536,20 @@ export function pushLine(fold: Fold, line: string): void {
         fold.signals.push({ kind: "interrupted-notice", atMs });
     } else {
       // A command this stream left in the background is over: nothing of it
-      // is out any more.
-      if (parsed.taskId !== "") fold.background.delete(parsed.taskId);
+      // is out any more. The same id closes the child of the request that
+      // launched it, and re-settles a request held for it, whatever the
+      // notice's shape and wherever in the transcript it landed.
+      closeChild(fold, parsed.taskId);
       // The harness waking the stream over its own command names no agent.
       if (parsed.background === true) return;
+      // The hand-back is a sub-agent's end told in the report's own frame:
+      // the same word the fold speaks for a completed notice.
       if (
         atMs !== null &&
         parsed.taskId !== "" &&
-        (parsed.status === "stopped" || parsed.status === "completed")
+        (parsed.status === "stopped" ||
+          parsed.status === "completed" ||
+          parsed.notice === "handback")
       ) {
         fold.signals.push({
           kind:
@@ -490,6 +567,20 @@ export function pushLine(fold: Fold, line: string): void {
       // A line the harness injected (isMeta) is not the model going on.
       interruptOtherMessages(fold, messageId);
       movePastInterrupt(fold, "none");
+      // The host going on after its turn's end reopens the request it held
+      // for its children (work after an end is work, measured in pairs of
+      // turn ends): the next end settles it again.
+      if (fold.stream === "main" && fold.openPrompt === null) {
+        for (let i = fold.items.length - 1; i >= 0; i--) {
+          const row = fold.items[i];
+          if (row.kind !== "prompt") continue;
+          if (row.bgPending === true) {
+            row.bgPending = undefined;
+            fold.openPrompt = row.id;
+          }
+          break;
+        }
+      }
     }
     // An API error (quota, outage) is not speech: the request it belongs to
     // failed, whatever the line looks like.
@@ -503,9 +594,11 @@ export function pushLine(fold: Fold, line: string): void {
     if (parsed.model) fold.model = parsed.model;
     if (parsed.stopReason) {
       fold.lastStopReason = parsed.stopReason;
-      // The turn ended of itself: the request that opened it was answered.
+      // The turn ended of itself: the request that opened it was answered,
+      // for its children as much as for itself. The end arrives in pairs of
+      // lines: the first settles, the second finds no open request.
       if (fold.stream === "main" && TURN_OVER.has(parsed.stopReason))
-        settleOpenPrompt(fold);
+        settleOpenPrompt(fold, true);
     }
     for (const block of parsed.blocks) {
       if (

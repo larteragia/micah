@@ -14,6 +14,7 @@
 import { isCavaloSessionId } from "./cavaloTranscript";
 import type { ItemStatus, WorkItem } from "./fold";
 import { displayTitle, epochOf } from "./layout";
+import type { RequestGates } from "./progress";
 import { truncate } from "./titles";
 
 /** How a request of the person stands, in the words of the panel. */
@@ -22,6 +23,22 @@ export const REQUEST_STATE: Record<string, string> = {
   done: "respondido",
   interrupted: "interrompido",
   error: "falhou",
+};
+
+/**
+ * How a request stands against the house's law of the whole delivery (owner,
+ * 22/12: "100% é só quando estiver validade, entregue, testado"): the names
+ * the mensurador speaks, and the words the header shows. A reply with a gate
+ * open names the gate; only the whole set reads pronta.
+ */
+export const REQUEST_PHASE: Record<string, string> = {
+  em_andamento: "em andamento",
+  respondido_bg_pendente: "respondido · em 2º plano",
+  respondido_aguardando_validacao: "respondido · falta validar",
+  respondido_aguardando_entrega: "respondido · falta entregar",
+  respondido_aguardando_teste: "respondido · falta testar",
+  pronta: "pronta",
+  encerrada_sem_resposta: "encerrada sem resposta",
 };
 
 /** A request still open in a stream nobody heard of for over an hour. */
@@ -37,7 +54,19 @@ export type LastRequest = {
   title: string;
   /** How it stands. */
   state: string;
+  /**
+   * How it stands in the mensurador's own names (em_andamento,
+   * respondido_bg_pendente, respondido_aguardando_*, pronta,
+   * encerrada_sem_resposta), so tests and screens read one vocabulary.
+   */
+  phase: string;
   status: ItemStatus;
+  /** The host answered with a child of the request still out. */
+  bgPending?: true;
+  /** The request's window closed with no reply over it. */
+  unanswered?: true;
+  /** The three gates of the delivery, as they stand (absent reads all open). */
+  gates?: RequestGates;
   /** Epoch milliseconds of the request's carimbo; null when the row has none that can be read. */
   startedMs: number | null;
   /**
@@ -118,15 +147,60 @@ export function lastRequestOf(
 }
 
 /**
+ * How a request stands against the gates and its children: the mensurador's
+ * names. A reply is not a delivery: with a child out it reads as pending on
+ * the background, with a gate open it names the gate, and with all three
+ * closed, and only then, it reads pronta. A window closed with no reply is
+ * an unanswered close, and the stops keep their own words.
+ */
+export function requestPhase(args: {
+  status: ItemStatus;
+  bgPending?: boolean;
+  unanswered?: boolean;
+  gates?: RequestGates;
+}): string {
+  if (args.unanswered === true) return "encerrada_sem_resposta";
+  if (args.status === "running")
+    return args.bgPending === true ? "respondido_bg_pendente" : "em_andamento";
+  if (args.status === "done") {
+    if (args.gates?.validacao !== true) return "respondido_aguardando_validacao";
+    if (args.gates?.entrega !== true) return "respondido_aguardando_entrega";
+    if (args.gates?.teste !== true) return "respondido_aguardando_teste";
+    return "pronta";
+  }
+  return args.status;
+}
+
+const phaseWord = (phase: string): string =>
+  REQUEST_PHASE[phase] ?? requestState(phase as ItemStatus);
+
+/**
  * `items` are what the feed read, in any order. `sessionId` is the session
  * the panel reads: its shape says whether its carimbos can time a request.
+ * `gates` are the three of the house law; absent reads all open, so an
+ * answered request never reads pronta before the whole delivery is in.
  */
 export function headerFacts(args: {
   model?: string;
   items: readonly WorkItem[];
   sessionId?: string | null;
+  gates?: RequestGates;
 }): HeaderFacts {
   const ask = lastRequestOf(args.items);
+  const gates = args.gates ?? {
+    validacao: false,
+    entrega: false,
+    teste: false,
+  };
+  const phase =
+    ask === undefined
+      ? "em_andamento"
+      : requestPhase({
+          status: ask.status,
+          bgPending: ask.bgPending === true,
+          unanswered: ask.unanswered === true,
+          gates,
+        });
   return {
     model: sessionModel(args.model),
     lastRequest:
@@ -135,8 +209,12 @@ export function headerFacts(args: {
         : {
             id: ask.id,
             title: truncate(displayTitle(ask), REQUEST_MAX),
-            state: requestState(ask.status),
+            state: phaseWord(phase),
+            phase,
             status: ask.status,
+            ...(ask.bgPending === true ? { bgPending: true } : {}),
+            ...(ask.unanswered === true ? { unanswered: true } : {}),
+            gates,
             startedMs: epochOf(ask.ts),
             timed: !isCavaloSessionId(args.sessionId ?? ""),
           },

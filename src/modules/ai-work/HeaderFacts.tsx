@@ -84,7 +84,14 @@ export function HeaderFacts({
   const estimate =
     lastRequest === null
       ? undefined
-      : estimateLabel({ status: lastRequest.status, startedMs, nowMs: now });
+      : estimateLabel({
+          status: lastRequest.status,
+          startedMs,
+          nowMs: now,
+          bgPending: lastRequest.bgPending === true,
+          unanswered: lastRequest.unanswered === true,
+          gates: lastRequest.gates,
+        });
 
   return (
     <>
