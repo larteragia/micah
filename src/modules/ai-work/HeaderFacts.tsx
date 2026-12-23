@@ -28,7 +28,7 @@
 import { cn } from "@/lib/utils";
 import { Message02Icon, UserIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import type { ItemStatus } from "./lib/fold";
 import type { LastRequest } from "./lib/header";
 import { requestStart } from "./lib/header";
@@ -64,12 +64,11 @@ export function HeaderFacts({
   // a delivery freezes with it — the held percent and the held words are the
   // same last reading.
   const running = lastRequest?.status === "running";
-  const [seenAt] = useState(() => clock());
-  const [now, setNow] = useState(seenAt);
-  useEffect(() => {
-    if (!running) return;
-    return startProgressClock(() => setNow(clock()));
-  }, [running, clock]);
+  const seenAt = clock();
+  // The estimate reads the clock at render (owner, 23/12: "de tempos em
+  // tempos"): the feed's own publishes re-render while bytes arrive, and a
+  // quiet request freezes — the held rule. No timer of its own.
+  const now = clock();
 
   // When the bar counts from (lib/header.ts): the request's carimbo, else the
   // moment the panel first saw THAT request — kept per request, so the next

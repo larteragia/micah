@@ -8,6 +8,7 @@ export {
 export { labelFor } from "./lib/tabLabel";
 export {
   tabGlows,
+  tabFinished,
   tabSignal,
   type TabWork,
 } from "./lib/tabGlow";
