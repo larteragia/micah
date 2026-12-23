@@ -564,6 +564,20 @@ mod tests {
     }
 
     #[test]
+    fn a_torn_multibyte_character_never_stops_the_read() {
+        // a transcript grows continuously: a write cut mid-character leaves
+        // an invalid byte in the file, and the read still crosses every line
+        let mut buf = format!("{CALL}\n{DISPATCH}\n").into_bytes();
+        let at = buf.len() - 10;
+        buf[at] = 0xC3; // a lone lead byte, no continuation
+        buf.insert(at + 1, b'\n');
+        buf.extend_from_slice(format!("{NOTICE}\n").as_bytes());
+        let out = scan_buffer("s", &buf, None, buf.len() as u64, None);
+        let got = ids(&out);
+        // the dispatch was noticed, so only the notice crosses; no error rose
+        assert_eq!(got.len(), 1);
+        assert!(got[0].contains("task-notification"));
+    }
     // --- fix-typing-latency-0846-2026-12-23: the windowed incremental read ---
 
     fn filler_lines(n: usize) -> String {
@@ -635,18 +649,5 @@ mod tests {
         assert!(got.lines.is_empty());
         assert_eq!(got.next_offset, 1);
     }
-    fn a_torn_multibyte_character_never_stops_the_read() {
-        // a transcript grows continuously: a write cut mid-character leaves
-        // an invalid byte in the file, and the read still crosses every line
-        let mut buf = format!("{CALL}\n{DISPATCH}\n").into_bytes();
-        let at = buf.len() - 10;
-        buf[at] = 0xC3; // a lone lead byte, no continuation
-        buf.insert(at + 1, b'\n');
-        buf.extend_from_slice(format!("{NOTICE}\n").as_bytes());
-        let out = scan_buffer("s", &buf, None, buf.len() as u64, None);
-        let got = ids(&out);
-        // the dispatch was noticed, so only the notice crosses; no error rose
-        assert_eq!(got.len(), 1);
-        assert!(got[0].contains("task-notification"));
-    }
+
 }
