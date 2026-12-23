@@ -285,10 +285,31 @@ fn scan_from_slice(
     total: u64,
     mtime_ms: Option<u64>,
 ) -> Option<WorkerScanResult> {
-    if (slice.len() as u64) < window_rel + 1 {
+    if (slice.len() as u64) < window_rel {
         return None;
     }
     let mut out = scan_buffer(session_id, slice, Some(window_rel), total, mtime_ms);
+    // A live dispatch/stop/async of the window needs the call row that names
+    // it; if that row does not sit in the slice either (it can lie megabytes
+    // back — the task ran for hours), the ask falls back to the whole file.
+    // Rare: it happens once, on the tick a dispatch lands.
+    for line in &out.lines {
+        let data = line.data.as_bytes();
+        let needs_row = find(data, b"\"backgroundTaskId\":\"").is_some()
+            || find(data, b"\"task_id:\"").is_some()
+            || find(data, b"\"isAsync\":true").is_some()
+            || find(data, b"\"status\":\"async_launched\"").is_some();
+        if !needs_row {
+            continue;
+        }
+        let Some(tui) = quoted_after(data, b"\"tool_use_id\":\"").and_then(id_of) else {
+            continue;
+        };
+        let needle = format!("\"id\":\"{tui}\"");
+        if find(slice, needle.as_bytes()).is_none() {
+            return None;
+        }
+    }
     for line in &mut out.lines {
         line.pos += read_from;
     }
@@ -597,15 +618,20 @@ mod tests {
         // call row LONG before the window, dispatch inside it, no notice:
         // both lines cross, positions and resume come out absolute and
         // identical to the whole-file scan
-        let filler = filler_lines(20_000);
-        let whole = format!("{CALL}\n{filler}{DISPATCH}\n");
+        // filler A pushes the call row past where the margin starts; filler
+        // B (smaller than the margin) keeps the call row INSIDE the slice
+        let filler_a = filler_lines(1_000);
+        let filler_b = filler_lines(1_800);
+        let whole = format!("{filler_a}{CALL}\n{filler_b}{DISPATCH}\n");
         let total = whole.len() as u64;
         let expected = scan_buffer("s", whole.as_bytes(), None, total, None);
         assert_eq!(expected.lines.len(), 2);
 
         let dispatch_at = whole.find(r#"{"type":"user""#).unwrap() as u64;
         assert!(dispatch_at > CALL_ROW_MARGIN + 1);
+        let call_at = whole.find(r#"{"type":"assistant","message":{"content":[{"type":"tool_use""#).unwrap() as u64;
         let read_from = dispatch_at - CALL_ROW_MARGIN - 1;
+        assert!(call_at >= read_from);
         let slice = &whole.as_bytes()[read_from as usize..];
         let rel = dispatch_at - read_from;
         let got = scan_from_slice("s", slice, read_from, rel, total, None).unwrap();
@@ -623,16 +649,34 @@ mod tests {
     }
 
     #[test]
+    fn a_call_row_farther_than_the_margin_sends_the_ask_whole() {
+        // the task ran for hours: its call row sits megabytes back, beyond
+        // the margin — the window says so, and the caller reads whole once
+        let filler = filler_lines(20_000);
+        let whole = format!("{CALL}\n{filler}{DISPATCH}\n");
+        let total = whole.len() as u64;
+        let dispatch_at = whole.find(r#"{"type":"user""#).unwrap() as u64;
+        assert!(dispatch_at > CALL_ROW_MARGIN + 1);
+        let read_from = dispatch_at - CALL_ROW_MARGIN - 1;
+        let slice = &whole.as_bytes()[read_from as usize..];
+        let rel = dispatch_at - read_from;
+        assert!(scan_from_slice("s", slice, read_from, rel, total, None).is_none());
+    }
+
+    #[test]
     fn a_window_past_a_partial_line_starts_at_the_next_whole_line() {
         // the caller's offset rests INSIDE a line (the harness wrote half of
         // it): the fragment does not cross; the whole lines after it do
-        let buf = b"AAAA\nBBBBBBBB\nCCCC\n";
-        let total = buf.len() as u64;
+        let mut buf = b"AAAA\nBBBBBBBB\n".to_vec();
         let offset = 9u64; // inside the second line: buf[8] is 'B', not a newline
         assert_eq!(buf[(offset - 1) as usize], b'B');
-        let got = scan_from_slice("s", buf, 0, offset, total, None).unwrap();
+        buf.extend_from_slice(NOTICE.as_bytes());
+        buf.extend_from_slice(b"\n");
+        let total = buf.len() as u64;
+        let got = scan_from_slice("s", &buf, 0, offset, total, None).unwrap();
         let datas: Vec<&str> = got.lines.iter().map(|l| l.data.as_str()).collect();
-        assert_eq!(datas, vec!["CCCC"]);
+        assert_eq!(datas.len(), 1);
+        assert!(datas[0].contains("task-notification"));
         assert_eq!(got.next_offset, total);
     }
 
