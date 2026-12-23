@@ -825,13 +825,16 @@ pub fn client_command(
     let config = ensure_config()?;
     ensure_service();
     let config = config.to_string_lossy().into_owned();
+    let bin = tmux_path().ok_or_else(|| "tmux binary not found".to_string())?;
     remember_server(key);
-    client(key, cwd, program, args, session_exists(key), &config)
+    client(key, cwd, program, args, session_exists(key), &config, bin)
 }
 
-/// The argv of a tab's tmux client. Pure over what it is told, so a test
-/// never reaches the user's units or their live server (it used to: on
-/// 19/12 a unit test applied the doctrine to the production server).
+/// The argv of a tab's tmux client. Pure over what it is told (the binary
+/// included), so a test never reaches the user's units, their live server
+/// or the filesystem probe (it used to: on 19/12 a unit test applied the
+/// doctrine to the production server, and on runners without tmux the
+/// probe panicked the unit test).
 pub fn client(
     key: &str,
     cwd: Option<&str>,
@@ -839,6 +842,7 @@ pub fn client(
     args: &[String],
     exists: bool,
     config: &str,
+    bin: &str,
 ) -> Result<(String, Vec<String>), String> {
     let name = session_name(key);
     // The dedicated socket comes FIRST: without it the client would land on
@@ -862,7 +866,6 @@ pub fn client(
         out.push("--".into());
         out.push(command_string(program, args));
     }
-    let bin = tmux_path().ok_or_else(|| "tmux binary not found".to_string())?;
     Ok((bin.to_string(), out))
 }
 
@@ -1041,6 +1044,7 @@ mod tests {
             &["-i".to_string()],
             false,
             "/home/u/.cache/micah/tmux/abas.conf",
+            "/usr/bin/tmux",
         )
         .unwrap();
         assert!(program.ends_with("tmux"));
@@ -1052,7 +1056,7 @@ mod tests {
         assert!(joined.contains("abas.conf"));
 
         // A session that already lives is only attached, never recreated.
-        let (_, args) = client(key, Some("/home/u/proj"), "/bin/bash", &[], true, "/x/abas.conf")
+        let (_, args) = client(key, Some("/home/u/proj"), "/bin/bash", &[], true, "/x/abas.conf", "/usr/bin/tmux")
             .unwrap();
         assert_eq!(args.join(" "), "-L micah-aba -f /x/abas.conf attach-session -t =aba-d9b4e1aa-7c2b-4f6e-9a5d-3f8c1e2b4a70");
     }

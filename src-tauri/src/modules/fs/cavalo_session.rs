@@ -935,12 +935,18 @@ mod tests {
             ]
         );
         // With an ssh config, rsync is told to use it (-F): ssh reads its
-        // own config from the passwd home, never from $HOME.
+        // own config from the passwd home, never from $HOME. The known-hosts
+        // path is the one the LOCAL platform joins inside the target, so the
+        // expected string derives from the same join (unix sees slashes,
+        // Windows sees its own separators).
         let com_ssh = sync_args("um-host", "~/.cavalo-magico", target, " /tmp/fixture/ssh.config ").unwrap();
         let pos = com_ssh.iter().position(|a| a == "-e").unwrap();
         assert_eq!(
             com_ssh[pos + 1],
-            "ssh -F /tmp/fixture/ssh.config -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/home/u/.cavalo-magico-tui/.known_hosts"
+            format!(
+                "ssh -F /tmp/fixture/ssh.config -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={}",
+                target.join(".known_hosts").to_string_lossy()
+            )
         );
         // No host: local paths, which is how tests drive the sync.
         let local = sync_args("  ", "/tmp/fonte", target, "").unwrap();

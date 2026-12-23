@@ -306,9 +306,7 @@ fn scan_from_slice(
             continue;
         };
         let needle = format!("\"id\":\"{tui}\"");
-        if find(slice, needle.as_bytes()).is_none() {
-            return None;
-        }
+        find(slice, needle.as_bytes())?;
     }
     for line in &mut out.lines {
         line.pos += read_from;

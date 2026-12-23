@@ -1237,7 +1237,7 @@ mod tests {
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
-        let table = vec![
+        let table = [
             proc(10, 1, &["/bin/bash", &path]),
             proc(11, 10, &["claude"]),
         ];
@@ -1251,7 +1251,7 @@ mod tests {
             assert!(!learn(&mut registry, &table, 11, &bank));
         }
         // A bank that does not exist on disk teaches nothing.
-        let gone = vec![
+        let gone = [
             proc(10, 1, &["/bin/bash", "/nao/existe/la"]),
             proc(11, 10, &["claude"]),
         ];

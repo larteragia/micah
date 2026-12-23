@@ -698,14 +698,26 @@ pub(crate) fn task_output_tail(path: &str, tmp: &Path) -> Option<TaskOutput> {
     if !file.is_absolute() {
         return None;
     }
-    for part in file.components() {
-        if !matches!(part, std::path::Component::RootDir | std::path::Component::Normal(_)) {
+    // The path must sit INSIDE `tmp/claude-*`, compared by components: a
+    // string prefix with a literal '/' never matched on Windows (its tmp
+    // carries '\'), and the old components walk refused every absolute
+    // Windows path outright (their Prefix component is not RootDir/Normal).
+    // Components also refuse `..` and `.` below, so traversal dies before
+    // the disk is touched.
+    let mut parts = file.components();
+    for expected in tmp.components() {
+        if parts.next() != Some(expected) {
             return None;
         }
     }
-    let root = format!("{}{}", tmp.to_string_lossy().trim_end_matches('/'), "/claude-");
-    if !path.starts_with(&root) {
-        return None;
+    match parts.next() {
+        Some(std::path::Component::Normal(n)) if n.to_string_lossy().starts_with("claude-") => {}
+        _ => return None,
+    }
+    for part in parts {
+        if !matches!(part, std::path::Component::Normal(_)) {
+            return None;
+        }
     }
     if !file.file_name()?.to_str()?.ends_with(".output") {
         return None;
@@ -1688,6 +1700,9 @@ mod tests {
         // journal, an upper-case name, and a name with a path separator.
         std::fs::write(dir.join("journal.jsonl"), b"{}").unwrap();
         std::fs::write(dir.join("agent-ABCDEFabcdef0123.jsonl"), b"1").unwrap();
+        // A newline is a legal filename byte only on unix; Windows refuses to
+        // create it, and the filter under test is name-shape based anyway.
+        #[cfg(unix)]
         std::fs::write(dir.join("..\n.jsonl"), b"1").unwrap();
         let got = list_subagents(&dir);
         assert_eq!(got.len(), 2);

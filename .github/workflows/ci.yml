@@ -107,7 +107,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # macos-latest (macos-26) waits ~10-13 min in queue and GitHub cancels
+        # the queued job without a runner (run 51439468233; the release
+        # workflow already learned this and pins macos-15).
+        os: [windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
