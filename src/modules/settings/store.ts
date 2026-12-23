@@ -419,7 +419,11 @@ export const DEFAULT_PREFERENCES: Preferences = {
   explorerStarredPaths: [],
   explorerPlacesCollapsed: false,
   explorerGitDecorations: true,
-  terminalWebglEnabled: true,
+  // WebGL renderer off by default: under WebKitGTK the WebGL canvas is only
+  // composited on the NEXT input event, so every keystroke appears one key
+  // late (bug seen on RTX 3090 + NVIDIA 620.73.04). The DOM renderer paints
+  // immediately. Users who explicitly enable the pref keep their choice.
+  terminalWebglEnabled: false,
   terminalCursorBlink: false,
   terminalCursorStyle: "bar",
   terminalFontFamily: "",
