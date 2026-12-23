@@ -12,12 +12,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   GlobalWorkersWatch,
+  GLOBAL_INPUT_DEFER_MS,
   globalReader,
   mergeStages,
   RECENT_WINDOW_MS,
   useGlobalWorkersStore,
   type ScanFn,
 } from "./globalWorkers";
+import { markInputActivity, resetInputActivity } from "../../../lib/inputActivity";
 import { agentNamesFor } from "./agentNames";
 import type { Stage } from "./fold";
 import type { ExecutorInfo } from "./workers";
@@ -313,5 +315,51 @@ describe("mergeStages (A3)", () => {
   it("the merge contract the layout rule depends on holds", () => {
     const merged = mergeStages([], { s9: [globalStage as unknown as Stage] }, null);
     expect((merged[0] as unknown as { delegation: string | null }).delegation).toBeNull();
+  });
+});
+
+describe("GlobalWorkersWatch — defer enquanto o usuário digita (card fix-typing-latency-0846)", () => {
+  let log: string[][];
+  let lines: Map<string, string[]>;
+  let watch: GlobalWorkersWatch;
+
+  beforeEach(() => {
+    useGlobalWorkersStore.setState({ bySession: {} });
+    log = [];
+    lines = new Map();
+    lines.set(OTHER, [callRow(OTHER, "call_t1", "Rodar a verificação", 5), dispatch(OTHER, "bt1", "call_t1", 5)]);
+    watch = new GlobalWorkersWatch(
+      globalReader({ scan: scanOf(lines, log), executors: silentExecutors }),
+    );
+    resetInputActivity();
+  });
+
+  afterEach(() => {
+    watch.stop();
+    resetInputActivity();
+    useGlobalWorkersStore.setState({ bySession: {} });
+  });
+
+  it("a round typed into is not run at all (nothing is asked)", async () => {
+    markInputActivity(Date.now() - 200);
+    watch.sync([OTHER], PANEL);
+    await watch.tick();
+    expect(log.length).toBe(0);
+    expect(useGlobalWorkersStore.getState().bySession[OTHER]).toBeUndefined();
+  });
+
+  it("after the typing goes stale the round runs and delivers as before", async () => {
+    markInputActivity(Date.now() - GLOBAL_INPUT_DEFER_MS - 100);
+    watch.sync([OTHER], PANEL);
+    await watch.tick();
+    expect(log.length).toBeGreaterThan(0);
+    expect(Object.keys(useGlobalWorkersStore.getState().bySession)).toContain(OTHER);
+    expect(log[0]).toContain("Rodar a verificação");
+  });
+
+  it("with no input ever marked, rounds run as they always did", async () => {
+    watch.sync([OTHER], PANEL);
+    await watch.tick();
+    expect(log.length).toBeGreaterThan(0);
   });
 });

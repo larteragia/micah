@@ -19,7 +19,7 @@
 
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 
 use serde::{Deserialize, Serialize};
 
@@ -263,6 +263,39 @@ fn mtime_of(meta: &std::fs::Metadata) -> Option<u64> {
         .map(|d| d.as_millis() as u64)
 }
 
+/// Backward margin fetched together with an incremental window: the call
+/// row that names a live dispatch of the window usually sits BEFORE it, and
+/// the whole file must not come back just to fetch one line. A row farther
+/// back than this sends the ask to the whole-file path (rare).
+const CALL_ROW_MARGIN: u64 = 256 * 1024;
+
+/// Incremental scan over the slice that was read (`read_from..`), where
+/// `window_rel` is where the caller's offset sits INSIDE the slice — one
+/// byte was read before the offset so the scan sees the line boundary the
+/// offset rests on. The answer matches a whole-file scan exactly: positions
+/// come back absolute (slice positions lifted by `read_from`), the window
+/// alone delivers lines, and the margin alone may donate call rows. `None`
+/// says the slice is shorter than the boundary byte — the file was replaced
+/// while it was read; the caller starts over whole.
+fn scan_from_slice(
+    session_id: &str,
+    slice: &[u8],
+    read_from: u64,
+    window_rel: u64,
+    total: u64,
+    mtime_ms: Option<u64>,
+) -> Option<WorkerScanResult> {
+    if (slice.len() as u64) < window_rel + 1 {
+        return None;
+    }
+    let mut out = scan_buffer(session_id, slice, Some(window_rel), total, mtime_ms);
+    for line in &mut out.lines {
+        line.pos += read_from;
+    }
+    out.next_offset += read_from;
+    Some(out)
+}
+
 fn scan_one(req: &WorkerScanRequest) -> Result<WorkerScanResult, String> {
     // the tail validates the raw id and lowercases for the lookup only (A3)
     if !is_uuid(&req.session_id) {
@@ -287,23 +320,67 @@ fn scan_one(req: &WorkerScanRequest) -> Result<WorkerScanResult, String> {
     };
     let total = meta.len();
     let mtime_ms = mtime_of(&meta);
+
+    // An incremental ask whose offset already sits at the end of the file
+    // has nothing new to read: the stat above is the whole answer. Reading
+    // the WHOLE transcript here — every session, every round, to deliver
+    // nothing — was the burn behind the typing-latency regression (card
+    // fix-typing-latency-0846-2026-12-23).
+    if req.offset.is_some_and(|o| o == total) {
+        return Ok(WorkerScanResult {
+            session_id: req.session_id.clone(),
+            found: true,
+            lines: Vec::new(),
+            next_offset: total,
+            total,
+            mtime_ms,
+        });
+    }
+    // Whole scan: the first ask (a watch that starts again rescans whole)
+    // or a shrunken file, which was replaced and starts over.
+    let whole = match req.offset {
+        None => true,
+        Some(o) => o > total,
+    };
+    let read_from = if whole {
+        0
+    } else {
+        let offset = req.offset.unwrap_or(0);
+        offset
+            .saturating_sub(CALL_ROW_MARGIN)
+            .saturating_sub(1)
+            .min(offset)
+    };
+    if file.seek(SeekFrom::Start(read_from)).is_err() {
+        return Ok(empty_result(&req.session_id, false));
+    }
     let mut bytes = Vec::new();
     if file.read_to_end(&mut bytes).is_err() {
         return Ok(empty_result(&req.session_id, false));
     }
-    Ok(scan_buffer(
-        &req.session_id,
-        &bytes,
-        req.offset,
-        total,
-        mtime_ms,
-    ))
+    let rel = req.offset.unwrap_or(0).saturating_sub(read_from);
+    let scanned = if whole {
+        scan_buffer(&req.session_id, &bytes, req.offset, total, mtime_ms)
+    } else {
+        match scan_from_slice(&req.session_id, &bytes, read_from, rel, total, mtime_ms) {
+            Some(out) => out,
+            // the file shrank between the stat and the read: it was
+            // replaced — start over whole, the way a shrunken file reads
+            None => {
+                if file.seek(SeekFrom::Start(0)).is_err() {
+                    return Ok(empty_result(&req.session_id, false));
+                }
+                let mut bytes = Vec::new();
+                if file.read_to_end(&mut bytes).is_err() {
+                    return Ok(empty_result(&req.session_id, false));
+                }
+                scan_buffer(&req.session_id, &bytes, None, total, mtime_ms)
+            }
+        }
+    };
+    Ok(scanned)
 }
 
-/// Worker lines for several sessions in one ask: what the global box polls
-/// every round. An id the harness could not have written is refused, the
-/// way the tail refuses it; everything else that cannot be read comes back
-/// `found: false` — one unreadable file never stops the others.
 #[tauri::command]
 pub async fn claude_worker_updates(
     sessions: Vec<WorkerScanRequest>,
@@ -487,6 +564,77 @@ mod tests {
     }
 
     #[test]
+    // --- fix-typing-latency-0846-2026-12-23: the windowed incremental read ---
+
+    fn filler_lines(n: usize) -> String {
+        (0..n)
+            .map(|i| {
+                format!(
+                    r#"{{"type":"assistant","message":{{"role":"assistant","content":"linha {i} grande o bastante para encher o transcript"}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    }
+
+    #[test]
+    fn windowed_incremental_read_equals_the_whole_scan() {
+        // call row LONG before the window, dispatch inside it, no notice:
+        // both lines cross, positions and resume come out absolute and
+        // identical to the whole-file scan
+        let filler = filler_lines(20_000);
+        let whole = format!("{CALL}\n{filler}{DISPATCH}\n");
+        let total = whole.len() as u64;
+        let expected = scan_buffer("s", whole.as_bytes(), None, total, None);
+        assert_eq!(expected.lines.len(), 2);
+
+        let dispatch_at = whole.find(r#"{"type":"user""#).unwrap() as u64;
+        assert!(dispatch_at > CALL_ROW_MARGIN + 1);
+        let read_from = dispatch_at - CALL_ROW_MARGIN - 1;
+        let slice = &whole.as_bytes()[read_from as usize..];
+        let rel = dispatch_at - read_from;
+        let got = scan_from_slice("s", slice, read_from, rel, total, None).unwrap();
+        assert_eq!(got.lines.len(), 2);
+        assert_eq!(
+            got.lines.iter().map(|l| l.pos).collect::<Vec<_>>(),
+            expected.lines.iter().map(|l| l.pos).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            got.lines.iter().map(|l| &l.data).collect::<Vec<_>>(),
+            expected.lines.iter().map(|l| &l.data).collect::<Vec<_>>()
+        );
+        assert_eq!(got.next_offset, expected.next_offset);
+        assert_eq!(got.total, total);
+    }
+
+    #[test]
+    fn a_window_past_a_partial_line_starts_at_the_next_whole_line() {
+        // the caller's offset rests INSIDE a line (the harness wrote half of
+        // it): the fragment does not cross; the whole lines after it do
+        let buf = b"AAAA\nBBBBBBBB\nCCCC\n";
+        let total = buf.len() as u64;
+        let offset = 9u64; // inside the second line: buf[8] is 'B', not a newline
+        assert_eq!(buf[(offset - 1) as usize], b'B');
+        let got = scan_from_slice("s", buf, 0, offset, total, None).unwrap();
+        let datas: Vec<&str> = got.lines.iter().map(|l| l.data.as_str()).collect();
+        assert_eq!(datas, vec!["CCCC"]);
+        assert_eq!(got.next_offset, total);
+    }
+
+    #[test]
+    fn a_slice_shorter_than_the_boundary_says_start_over() {
+        let got = scan_from_slice("s", b"abc", 0, 10, 100, None);
+        assert!(got.is_none());
+    }
+
+    #[test]
+    fn an_empty_window_answers_empty_with_the_resume_where_it_was() {
+        // slice only holds the boundary byte: nothing complete past it
+        let got = scan_from_slice("s", b"\n", 0, 1, 1, None).unwrap();
+        assert!(got.lines.is_empty());
+        assert_eq!(got.next_offset, 1);
+    }
     fn a_torn_multibyte_character_never_stops_the_read() {
         // a transcript grows continuously: a write cut mid-character leaves
         // an invalid byte in the file, and the read still crosses every line

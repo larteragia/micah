@@ -24,6 +24,7 @@ import {
   registerPromptTracker,
 } from "./osc-handlers";
 import { openPty, type PtySession } from "./pty-bridge";
+import { markInputActivity } from "@/lib/inputActivity";
 import { notePtyBurst } from "./tmuxScrollbar";
 import { peekLeafAba } from "./panes";
 import "../block/block.css";
@@ -162,6 +163,7 @@ export function writeToSession(leafId: number, data: string): boolean {
   const s = sessions.get(leafId);
   if (!s || s.shellExited) return false;
   if (s.pty) {
+    markInputActivity();
     void s.pty.write(data);
     return true;
   }
@@ -177,8 +179,10 @@ export function submitToLeaf(leafId: number, text: string): void {
   const data = text.includes("\n")
     ? `\x1b[200~${text}\x1b[201~\r`
     : `${text}\r`;
-  if (s.pty) void s.pty.write(data);
-  else queuePendingInput(s, data);
+  if (s.pty) {
+    markInputActivity();
+    void s.pty.write(data);
+  } else queuePendingInput(s, data);
 }
 
 const noticeEncoder = new TextEncoder();
