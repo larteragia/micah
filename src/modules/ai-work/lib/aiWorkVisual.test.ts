@@ -1080,12 +1080,22 @@ describe("the module outside palette.ts", () => {
           `data-ai-work-layer="${layer}"[\\s\\S]{0,200}?overflow-hidden`,
         ),
       );
-    for (const layer of ["request", "progress", "estimate"])
+    for (const layer of ["request", "estimate"])
       expect(facts).toMatch(
         new RegExp(
           `data-ai-work-layer="${layer}"[\\s\\S]{0,420}?overflow-hidden`,
         ),
       );
+    // The percent's layer is the one that clips nothing (owner, 23/12: "ao
+    // dar zoom o % vai sumindo, precisa subir ele" — its digits lost their
+    // feet to the old overflow-hidden whenever the webview zoomed). Scoped to
+    // the layer's own class attribute, so the window never reaches the
+    // neighbours'.
+    expect(
+      /data-ai-work-layer="progress" className="[^"]*overflow-hidden/.exec(
+        facts,
+      ),
+    ).toBeNull();
     // The title, the name of the tab, the request and the estimate are each
     // said once — the title's line carries the model's name with it.
     expect(header).toContain("AI at Work");
@@ -1094,9 +1104,15 @@ describe("the module outside palette.ts", () => {
     expect(facts).toContain("Última requisição:");
     expect(facts).toContain("{estimate}");
     // The orange bar of the estimate is gone; the percent's line is 12 px
-    // (the percent rose a little).
+    // (the percent rose a little) — held as a floor now, so a zoomed webview
+    // can grow it a hair instead of cutting the digits (owner, 23/12).
     expect(facts).not.toMatch(/h-3\.5/);
-    expect(facts).toMatch(/data-ai-work-layer="progress"[\s\S]{0,420}?"h-3 /);
+    expect(facts).toMatch(
+      /data-ai-work-layer="progress"[\s\S]{0,420}?"min-h-3 /,
+    );
+    expect(facts).not.toMatch(
+      /data-ai-work-layer="progress"[\s\S]{0,420}?"h-3 /,
+    );
     // "Em segundo plano": one fixed height, no fold of its own, a body that
     // scrolls inside (Section's).
     const boxAt = area.indexOf('title="Em segundo plano"');

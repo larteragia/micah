@@ -154,11 +154,17 @@ export function HeaderFacts({
       </div>
       {/* The percent with the lime bar at its side, one unit (owner, 22/12),
           the whole width, one per request, so the next one starts from 0. A
-          little higher than it stood (the line of 14 px became one of 12). */}
-      <div
-        data-ai-work-layer="progress"
-        className="h-3 w-full shrink-0 overflow-hidden"
-      >
+          little higher than it stood (the line of 14 px became one of 12).
+          The line of the number and this layer sum to the same 12 px, so the
+          old `h-3` + `overflow-hidden` left the glyphs no room: when the
+          webview zooms, the rasterized digits reach past the layer's edge and
+          lost their feet (owner, 23/12: "ao dar zoom o % vai sumindo, precisa
+          subir ele"). So the layer holds a `min-h-3` and clips nothing: at
+          100 % the content still fills exactly 12 px and the header measures
+          the same; at any zoom the ink is painted whole, one pixel of ink
+          giving onto the empty top of the estimate's line below — the number
+          never loses a piece again. */}
+      <div data-ai-work-layer="progress" className="min-h-3 w-full shrink-0">
         <RequestProgress
           key={lastRequest?.id ?? "none"}
           request={lastRequest}

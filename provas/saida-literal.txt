@@ -1,0 +1,138 @@
+
+================ BUILD ANTES (/home/zigfriad/micah-wt-pctzoom-base) ================
+OK   ANTES z100: camada progress — overflow/min-height/height
+     esperado: "hidden + altura fixa 12px"
+     obtido:   {"overflow":"hidden/hidden","height":"12px","minHeight":"auto"}
+OK   ANTES z100: o número está na fonte/linha de 11px/1
+     esperado: "11px / 11px"
+     obtido:   {"fontSize":"11px","lineHeight":"11px"}
+OK   ANTES z100: retângulo do número dentro do header
+     esperado: "top/bottom do número dentro do header"
+     obtido:   {"num":{"x":12,"y":199,"w":25.078125,"h":11,"right":37.078125,"bottom":210,"top":199},"headerBottom":248}
+  [tinta ANTES running z100] inkTop=5 inkBottom=12 bordaDeCorte≈15.0 (candidatas [15,15,15]) esmagadaNaBorda=false últimaLinha=122/158 bg=243
+INFO ANTES z100: recorte do glifo pela borda (mecanismo da ordem)
+     esperado: "tinta esmagada na borda de corte em >=1 zoom (descrição do bug)"
+     obtido:   {"encostada":false,"esmagada":false}
+OK   ANTES z100: estado held exibindo "84%" (override declarado)
+     esperado: "textoNum == \"84%\" e estado held"
+     obtido:   {"textoNum":"84%","estado":"held"}
+OK   ANTES z125: camada progress — overflow/min-height/height
+     esperado: "hidden + altura fixa 12px"
+     obtido:   {"overflow":"hidden/hidden","height":"12px","minHeight":"auto"}
+OK   ANTES z125: o número está na fonte/linha de 11px/1
+     esperado: "11px / 11px"
+     obtido:   {"fontSize":"11px","lineHeight":"11px"}
+OK   ANTES z125: retângulo do número dentro do header
+     esperado: "top/bottom do número dentro do header"
+     obtido:   {"num":{"x":12,"y":199,"w":25.078125,"h":11,"right":37.078125,"bottom":210,"top":199},"headerBottom":248}
+  [tinta ANTES running z125] inkTop=5 inkBottom=15 bordaDeCorte≈18.8 (candidatas [18,19,19]) esmagadaNaBorda=false últimaLinha=146/174 bg=243
+INFO ANTES z125: recorte do glifo pela borda (mecanismo da ordem)
+     esperado: "tinta esmagada na borda de corte em >=1 zoom (descrição do bug)"
+     obtido:   {"encostada":false,"esmagada":false}
+OK   ANTES z125: estado held exibindo "84%" (override declarado)
+     esperado: "textoNum == \"84%\" e estado held"
+     obtido:   {"textoNum":"84%","estado":"held"}
+OK   ANTES z150: camada progress — overflow/min-height/height
+     esperado: "hidden + altura fixa 12px"
+     obtido:   {"overflow":"hidden/hidden","height":"12px","minHeight":"auto"}
+OK   ANTES z150: o número está na fonte/linha de 11px/1
+     esperado: "11px / 11px"
+     obtido:   {"fontSize":"11px","lineHeight":"11px"}
+OK   ANTES z150: retângulo do número dentro do header
+     esperado: "top/bottom do número dentro do header"
+     obtido:   {"num":{"x":12,"y":199,"w":25.078125,"h":11,"right":37.078125,"bottom":210,"top":199},"headerBottom":248}
+  [tinta ANTES running z150] inkTop=7 inkBottom=18 bordaDeCorte≈22.5 (candidatas [22,23,23]) esmagadaNaBorda=false últimaLinha=153/181 bg=243
+INFO ANTES z150: recorte do glifo pela borda (mecanismo da ordem)
+     esperado: "tinta esmagada na borda de corte em >=1 zoom (descrição do bug)"
+     obtido:   {"encostada":false,"esmagada":false}
+OK   ANTES z150: estado held exibindo "84%" (override declarado)
+     esperado: "textoNum == \"84%\" e estado held"
+     obtido:   {"textoNum":"84%","estado":"held"}
+OK   ANTES z200: camada progress — overflow/min-height/height
+     esperado: "hidden + altura fixa 12px"
+     obtido:   {"overflow":"hidden/hidden","height":"12px","minHeight":"auto"}
+OK   ANTES z200: o número está na fonte/linha de 11px/1
+     esperado: "11px / 11px"
+     obtido:   {"fontSize":"11px","lineHeight":"11px"}
+OK   ANTES z200: retângulo do número dentro do header
+     esperado: "top/bottom do número dentro do header"
+     obtido:   {"num":{"x":12,"y":199,"w":25.078125,"h":11,"right":37.078125,"bottom":210,"top":199},"headerBottom":248}
+  [tinta ANTES running z200] inkTop=10 inkBottom=25 bordaDeCorte≈30.0 (candidatas [30,30,30]) esmagadaNaBorda=false últimaLinha=151/187 bg=243
+INFO ANTES z200: recorte do glifo pela borda (mecanismo da ordem)
+     esperado: "tinta esmagada na borda de corte em >=1 zoom (descrição do bug)"
+     obtido:   {"encostada":false,"esmagada":false}
+OK   ANTES z200: estado held exibindo "84%" (override declarado)
+     esperado: "textoNum == \"84%\" e estado held"
+     obtido:   {"textoNum":"84%","estado":"held"}
+
+================ BUILD DEPOIS (/home/zigfriad/micah-wt-pctzoom) ================
+OK   DEPOIS z100: camada progress — overflow/min-height/height
+     esperado: "visible + min-height 12px (nunca corta)"
+     obtido:   {"overflow":"visible/visible","height":"12px","minHeight":"12px"}
+OK   DEPOIS z100: o número está na fonte/linha de 11px/1
+     esperado: "11px / 11px"
+     obtido:   {"fontSize":"11px","lineHeight":"11px"}
+OK   DEPOIS z100: retângulo do número dentro do header
+     esperado: "top/bottom do número dentro do header"
+     obtido:   {"num":{"x":12,"y":199,"w":25.078125,"h":11,"right":37.078125,"bottom":210,"top":199},"headerBottom":248}
+  [tinta DEPOIS running z100] inkTop=5 inkBottom=12 bordaDeCorte≈15.0 (candidatas [15,15,15]) esmagadaNaBorda=false últimaLinha=122/158 bg=243
+OK   DEPOIS z100: nenhum glifo esmagado na borda
+     esperado: "esmagada=false em todo zoom"
+     obtido:   {"encostada":false,"esmagada":false}
+OK   DEPOIS z100: estado held exibindo "84%" (override declarado)
+     esperado: "textoNum == \"84%\" e estado held"
+     obtido:   {"textoNum":"84%","estado":"held"}
+OK   DEPOIS z125: camada progress — overflow/min-height/height
+     esperado: "visible + min-height 12px (nunca corta)"
+     obtido:   {"overflow":"visible/visible","height":"12px","minHeight":"12px"}
+OK   DEPOIS z125: o número está na fonte/linha de 11px/1
+     esperado: "11px / 11px"
+     obtido:   {"fontSize":"11px","lineHeight":"11px"}
+OK   DEPOIS z125: retângulo do número dentro do header
+     esperado: "top/bottom do número dentro do header"
+     obtido:   {"num":{"x":12,"y":199,"w":25.078125,"h":11,"right":37.078125,"bottom":210,"top":199},"headerBottom":248}
+  [tinta DEPOIS running z125] inkTop=5 inkBottom=15 bordaDeCorte≈18.8 (candidatas [18,19,19]) esmagadaNaBorda=false últimaLinha=146/174 bg=243
+OK   DEPOIS z125: nenhum glifo esmagado na borda
+     esperado: "esmagada=false em todo zoom"
+     obtido:   {"encostada":false,"esmagada":false}
+OK   DEPOIS z125: estado held exibindo "84%" (override declarado)
+     esperado: "textoNum == \"84%\" e estado held"
+     obtido:   {"textoNum":"84%","estado":"held"}
+OK   DEPOIS z150: camada progress — overflow/min-height/height
+     esperado: "visible + min-height 12px (nunca corta)"
+     obtido:   {"overflow":"visible/visible","height":"12px","minHeight":"12px"}
+OK   DEPOIS z150: o número está na fonte/linha de 11px/1
+     esperado: "11px / 11px"
+     obtido:   {"fontSize":"11px","lineHeight":"11px"}
+OK   DEPOIS z150: retângulo do número dentro do header
+     esperado: "top/bottom do número dentro do header"
+     obtido:   {"num":{"x":12,"y":199,"w":25.078125,"h":11,"right":37.078125,"bottom":210,"top":199},"headerBottom":248}
+  [tinta DEPOIS running z150] inkTop=7 inkBottom=18 bordaDeCorte≈22.5 (candidatas [22,23,23]) esmagadaNaBorda=false últimaLinha=153/181 bg=243
+OK   DEPOIS z150: nenhum glifo esmagado na borda
+     esperado: "esmagada=false em todo zoom"
+     obtido:   {"encostada":false,"esmagada":false}
+OK   DEPOIS z150: estado held exibindo "84%" (override declarado)
+     esperado: "textoNum == \"84%\" e estado held"
+     obtido:   {"textoNum":"84%","estado":"held"}
+OK   DEPOIS z200: camada progress — overflow/min-height/height
+     esperado: "visible + min-height 12px (nunca corta)"
+     obtido:   {"overflow":"visible/visible","height":"12px","minHeight":"12px"}
+OK   DEPOIS z200: o número está na fonte/linha de 11px/1
+     esperado: "11px / 11px"
+     obtido:   {"fontSize":"11px","lineHeight":"11px"}
+OK   DEPOIS z200: retângulo do número dentro do header
+     esperado: "top/bottom do número dentro do header"
+     obtido:   {"num":{"x":12,"y":199,"w":25.078125,"h":11,"right":37.078125,"bottom":210,"top":199},"headerBottom":248}
+  [tinta DEPOIS running z200] inkTop=10 inkBottom=25 bordaDeCorte≈30.0 (candidatas [30,30,30]) esmagadaNaBorda=false últimaLinha=151/187 bg=243
+OK   DEPOIS z200: nenhum glifo esmagado na borda
+     esperado: "esmagada=false em todo zoom"
+     obtido:   {"encostada":false,"esmagada":false}
+OK   DEPOIS z200: estado held exibindo "84%" (override declarado)
+     esperado: "textoNum == \"84%\" e estado held"
+     obtido:   {"textoNum":"84%","estado":"held"}
+INFO z100: bytes idênticos entre ANTES e DEPOIS (held, header inteiro)
+     esperado: "0 byte diferente (bugfix, não redesign)"
+     obtido:   "7656 byte(s) diferente(s)"
+OK   z100: forma e posição idênticas; diferença só de antialiasing nas franjas
+     esperado: ">= 95% dos pixels byte-iguais e delta máximo <= 12/255"
+     obtido:   {"maxDelta":11,"iguais":105746,"total":108800,"diferentes":3054}
