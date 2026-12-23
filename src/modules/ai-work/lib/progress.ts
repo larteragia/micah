@@ -39,6 +39,7 @@
  * and only then; it is rounded up, never promising less.
  */
 import type { ItemStatus } from "./fold";
+import { firstOpenGate, GATE_LABEL, type RequestGates } from "./requestGates";
 
 /**
  * The calibrated curve: seconds since the request began, and the fraction of
@@ -116,9 +117,18 @@ export function requestProgress(args: {
   /** When it began: its carimbo, else when the panel first saw it. Null counts as now. */
   startedMs: number | null;
   nowMs: number;
+  /** The owner's gates (card fix-typing-latency-0846): a done request with
+   * one open holds under 100 — pronta is the whole set's word. */
+  gates?: RequestGates | null;
 }): RequestProgress {
   if (args.status === null) return { state: "none", percent: 0 };
-  if (args.status === "done") return { state: "done", percent: 100 };
+  if (args.status === "done") {
+    const gate = firstOpenGate(args.gates);
+    if (gate === null) return { state: "done", percent: 100 };
+    // Respondido, mas o portão segue aberto: trava sob o 100 e espera o
+    // humano — nunca o número mente que validou, entregou e testou.
+    return { state: "held", percent: 99 };
+  }
   const elapsed = args.startedMs === null ? 0 : args.nowMs - args.startedMs;
   const percent = curvePercent(elapsed);
   // The clock behind the bar runs only while the request runs; a status that
@@ -165,9 +175,14 @@ export function estimateLabel(args: {
   status: ItemStatus | null;
   startedMs: number | null;
   nowMs: number;
+  gates?: RequestGates | null;
 }): string | undefined {
   if (args.status === null) return undefined;
-  if (args.status === "done") return DELIVERED;
+  if (args.status === "done") {
+    const gate = firstOpenGate(args.gates);
+    if (gate === null) return DELIVERED;
+    return `falta ${GATE_LABEL[gate]}`;
+  }
   if (args.status !== "running") return undefined;
   const elapsed = args.startedMs === null ? 0 : args.nowMs - args.startedMs;
   const rest = remainingMs(elapsed);

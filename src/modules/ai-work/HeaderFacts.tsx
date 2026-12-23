@@ -34,6 +34,12 @@ import type { LastRequest } from "./lib/header";
 import { requestStart } from "./lib/header";
 import type { Palette } from "./lib/palette";
 import { estimateLabel } from "./lib/progress";
+import {
+  firstOpenGate,
+  GATE_LABEL,
+  type RequestGateName,
+  type RequestGates,
+} from "./lib/requestGates";
 import { RequestProgress } from "./RequestProgress";
 
 /** A request's state, in the tone its meaning already has in the lists. */
@@ -52,6 +58,8 @@ export function HeaderFacts({
   attention,
   palette,
   clock = Date.now,
+  gates,
+  onCloseGate,
 }: {
   lastRequest: LastRequest | null;
   /** The agent of this tab asked for the person. */
@@ -59,6 +67,10 @@ export function HeaderFacts({
   palette: Palette;
   /** The time now, in epoch milliseconds; the system's unless a test holds it. */
   clock?: () => number;
+  /** The owner's gates of this request (card fix-typing-latency-0846). */
+  gates?: RequestGates | null;
+  /** Closes one gate (the human's word: validou / entregou / testou). */
+  onCloseGate?: (requestId: string, gate: RequestGateName) => void;
 }) {
   // The tick runs only while the request runs (owner, 22/12): a stop without
   // a delivery freezes with it — the held percent and the held words are the
@@ -80,10 +92,16 @@ export function HeaderFacts({
       seen.current = { id: lastRequest.id, at: clock() };
   }
   const startedMs = requestStart(lastRequest, seen.current?.at ?? seenAt);
+  const openGate =
+    lastRequest?.status === "done" ? firstOpenGate(gates) : null;
   const estimate =
     lastRequest === null
       ? undefined
-      : estimateLabel({ status: lastRequest.status, startedMs, nowMs: now });
+      : lastRequest.status === "done"
+        ? openGate === null
+          ? "pronta"
+          : `falta ${GATE_LABEL[openGate]}`
+        : estimateLabel({ status: lastRequest.status, startedMs, nowMs: now });
 
   return (
     <>
@@ -144,7 +162,29 @@ export function HeaderFacts({
           startedMs={startedMs}
           now={now}
           palette={palette}
+          gates={gates}
         />
+        {lastRequest !== null && lastRequest.status === "done" && openGate !== null && onCloseGate !== undefined ? (
+          <span
+            data-ai-work-gates=""
+            className="flex shrink-0 items-center gap-1"
+          >
+            {(["validacao", "entrega", "teste"] as const)
+              .filter((gate) => !gates?.[gate])
+              .map((gate) => (
+                <button
+                  key={gate}
+                  type="button"
+                  data-ai-work-gate={gate}
+                  title={`Marca a requisição como ${GATE_LABEL[gate]}`}
+                  onClick={() => onCloseGate(lastRequest.id, gate)}
+                  className="rounded-full border border-border/60 px-1.5 py-px text-[11px] font-medium text-muted-foreground outline-none hover:border-primary/60 hover:text-foreground"
+                >
+                  {GATE_LABEL[gate]} ✓
+                </button>
+              ))}
+          </span>
+        ) : null}
       </div>
       <div
         data-ai-work-layer="estimate"

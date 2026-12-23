@@ -4,6 +4,7 @@ import type { LastRequest } from "./lib/header";
 import { paletteFor } from "./lib/palette";
 import { requestProgress } from "./lib/progress";
 import { RequestProgress } from "./RequestProgress";
+import type { RequestGates } from "./lib/requestGates";
 
 /**
  * The last request's estimate, rendered for real (server render, no DOM):
@@ -32,13 +33,21 @@ const request = (o: Partial<LastRequest> = {}): LastRequest => ({
 });
 
 /** The bar over `req`, counting from `from`, read at a clock held on `at`. */
-const html = (req: LastRequest | null, from: number | null = T0, at = T0) =>
+const COMPLETE_GATES = { validacao: true, entrega: true, teste: true };
+
+const html = (
+  req: LastRequest | null,
+  from: number | null = T0,
+  at = T0,
+  gates: RequestGates | null = COMPLETE_GATES,
+) =>
   renderToStaticMarkup(
     <RequestProgress
       request={req}
       startedMs={from}
       now={at}
       palette={palette}
+      gates={gates}
     />,
   );
 const fillOf = (out: string) =>
@@ -72,6 +81,8 @@ describe("the bar of the last request", () => {
           ? request({ status: "done", state: "respondido", startedMs: from })
           : request({ startedMs: from }),
         from,
+        T0,
+        percent === 100 ? COMPLETE_GATES : null,
       );
       expect(valueNow(out)).toBe(String(percent));
       expect(out).toContain(

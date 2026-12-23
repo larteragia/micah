@@ -39,8 +39,12 @@ const KNOTS: readonly (readonly [seconds: number, fraction: number])[] = [
   [11296, 0.747],
 ];
 const T0 = Date.UTC(2026, 11, 20, 15, 0, 0);
-const at = (seconds: number, status: ItemStatus = "running") =>
-  requestProgress({ status, startedMs: T0, nowMs: T0 + seconds * 1000 });
+const at = (
+  seconds: number,
+  status: ItemStatus = "running",
+  gates?: Parameters<typeof requestProgress>[0]["gates"],
+) =>
+  requestProgress({ status, startedMs: T0, nowMs: T0 + seconds * 1000, gates });
 
 /** The first moment the bar reads `percent`. */
 const firstMomentOf = (percent: number) => {
@@ -182,13 +186,36 @@ describe("requestProgress: what the bar shows", () => {
   });
 
   it("delivered is 100 — and it is the only way to 100", () => {
-    expect(at(3, "done")).toEqual({ state: "done", percent: 100 });
+    const COMPLETE = { validacao: true, entrega: true, teste: true };
+    const OPEN = { validacao: true, entrega: true, teste: false };
+    expect(at(3, "done", { validacao: true, entrega: true, teste: true })).toEqual({
+      state: "done",
+      percent: 100,
+    });
+    expect(
+      requestProgress({
+        status: "done",
+        startedMs: null,
+        nowMs: T0,
+        gates: COMPLETE,
+      }),
+    ).toEqual({ state: "done", percent: 100 });
+    expect(
+      requestProgress({
+        status: "done",
+        startedMs: T0,
+        nowMs: Number.NaN,
+        gates: COMPLETE,
+      }),
+    ).toEqual({ state: "done", percent: 100 });
+    // A lei do dono (card fix-typing-latency-0846): done com portão aberto
+    // trava em 99/held — o painel que disse 100% com agentes vivos mentia.
+    expect(
+      requestProgress({ status: "done", startedMs: null, nowMs: T0, gates: OPEN }),
+    ).toEqual({ state: "held", percent: 99 });
     expect(
       requestProgress({ status: "done", startedMs: null, nowMs: T0 }),
-    ).toEqual({ state: "done", percent: 100 });
-    expect(
-      requestProgress({ status: "done", startedMs: T0, nowMs: Number.NaN }),
-    ).toEqual({ state: "done", percent: 100 });
+    ).toEqual({ state: "held", percent: 99 });
     // A stop is not a delivery: error and interrupted hold the percent, and it
     // is the curve's own, never the ceiling and never 100.
     for (const status of ["interrupted", "error", "stale"] as const) {
@@ -272,8 +299,17 @@ describe("remainingText: the whole words, rounded up", () => {
 });
 
 describe("estimateLabel: the words where the model's name used to be", () => {
-  const label = (seconds: number, status: ItemStatus = "running") =>
-    estimateLabel({ status, startedMs: T0, nowMs: T0 + seconds * 1000 });
+  const label = (
+    seconds: number,
+    status: ItemStatus = "running",
+    gates?: Parameters<typeof estimateLabel>[0]["gates"],
+  ) =>
+    estimateLabel({
+      status,
+      startedMs: T0,
+      nowMs: T0 + seconds * 1000,
+      gates,
+    });
 
   it("running: pronta em ~X, updating with the clock", () => {
     expect(label(0)).toBeUndefined(); // no reading yet: writes nothing
@@ -283,7 +319,12 @@ describe("estimateLabel: the words where the model's name used to be", () => {
   });
 
   it("delivered: pronta. stopped short: nothing false is written", () => {
-    expect(label(3, "done")).toBe("pronta");
+    expect(label(3, "done", { validacao: true, entrega: true, teste: true })).toBe("pronta");
+    // A lei: portão aberto diz o que falta — nunca pronta.
+    expect(label(3, "done", { validacao: true, entrega: false, teste: false })).toBe(
+      "falta entregar",
+    );
+    expect(label(3, "done")).toBe("falta validar");
     expect(label(3, "error")).toBeUndefined();
     expect(label(3600, "interrupted")).toBeUndefined();
     expect(label(3600, "stale")).toBeUndefined();

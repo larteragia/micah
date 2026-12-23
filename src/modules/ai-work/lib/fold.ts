@@ -117,6 +117,13 @@ export type Fold = {
    */
   background: Map<string, WorkItem>;
   /**
+   * A request that reached its turn's end with background children still
+   * alive (card fix-typing-latency-0846 — the owner's law: nothing is
+   * `done` while a child runs). It stays `running` here, and the notice
+   * that closes the LAST child flips it to done for real.
+   */
+  bgSettled: WorkItem | null;
+  /**
    * The raw command of each call that runs a shell, by item id. Never shown:
    * it is what ties an AI the command launched to the call that launched it.
    */
@@ -141,6 +148,7 @@ export function createFold(stream = "main"): Fold {
     afterModel: "none",
     interruptions: 0,
     openPrompt: null,
+    bgSettled: null,
     promptFailed: false,
     signals: [],
     background: new Map(),
@@ -338,6 +346,7 @@ function pushToolResult(
     const taskId = asRecord(toolUseResult)?.task_id;
     if (typeof taskId === "string" && taskId !== "" && atMs !== null)
       fold.signals.push({ kind: "task-stop", taskId, atMs });
+      maybeCompleteBgSettled(fold);
   }
   const stats = item.change ? patchStats(toolUseResult) : null;
   if (item.change && stats) {
@@ -371,6 +380,45 @@ function promptItem(fold: Fold): WorkItem | null {
  * interruption, both beat a reply that came.  calls it here; a
  * next request calls it on arrival.
  */
+/**
+ * Background children of this stream still alive: commands parked in
+ * `background` (their end never announced) plus async agent launches whose
+ * end never crossed as a notice, a task stop or a hand-back. The owner's
+ * law (card fix-typing-lat-0846, ÍRIS modelo-progresso-eta.md): a request
+ * with live children is NEVER done — the panel that said "100% pronta"
+ * while Paloma and Sanni still ran was this count read as zero.
+ */
+export function liveBackgroundCount(fold: Fold): number {
+  let live = fold.background.size;
+  const closed = new Set(
+    fold.signals
+      .filter((s) => s.kind !== "interrupted-notice")
+      .map((s) => s.taskId),
+  );
+  // An async agent launch closes the CALL at once (the ack crosses), but the
+  // AGENT stays out until its notice, stop or hand-back crosses. Past an
+  // hour of silence it is obsolete (ÍRIS: IDLE_SECONDS) and stops counting —
+  // the request is not held hostage by a child the machine already forgot.
+  const newest = fold.lastLineMs ?? 0;
+  for (const item of fold.items) {
+    if (item.asyncLaunch !== true) continue;
+    const agentId = item.agentId ?? "";
+    if (agentId === "" || closed.has(agentId)) continue;
+    if (newest - (toEpochMs(item.ts) ?? 0) > 3_600_000) continue;
+    live++;
+  }
+  return live;
+}
+
+/** The parked request completes the moment its last child closes. */
+function maybeCompleteBgSettled(fold: Fold): void {
+  if (fold.bgSettled === null) return;
+  if (liveBackgroundCount(fold) === 0) {
+    if (fold.bgSettled.status === "running") fold.bgSettled.status = "done";
+    fold.bgSettled = null;
+  }
+}
+
 function settleOpenPrompt(fold: Fold): void {
   const open = promptItem(fold);
   fold.openPrompt = null;
@@ -380,6 +428,12 @@ function settleOpenPrompt(fold: Fold): void {
     return;
   }
   if (open.status === "running") {
+    // Children of the turn still alive: the request is NOT answered — it
+    // parks running (bgPending) and completes when the last one closes.
+    if (liveBackgroundCount(fold) > 0) {
+      fold.bgSettled = open;
+      return;
+    }
     open.status = "done";
     return;
   }
@@ -480,7 +534,11 @@ export function pushLine(fold: Fold, line: string): void {
           taskId: parsed.taskId,
           atMs,
         });
+        // AFTER the signal is registered: the parked request completes the
+        // moment its LAST child closes, and the count reads the signals.
+        maybeCompleteBgSettled(fold);
       }
+      maybeCompleteBgSettled(fold);
     }
     return;
   }

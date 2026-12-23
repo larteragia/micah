@@ -176,6 +176,25 @@ function taskNotice(text: string, ts: string | undefined): TaskNotice | null {
  * never does (that one is never a meta line).
  */
 function taskEvent(text: string, ts: string | undefined): TaskNotice | null {
+  // The 4th form (ÍRIS notas-integracao §1.2, card fix-typing-latency-0846):
+  // a sub-agent's HAND-BACK — a meta line that quotes the agent's message
+  // with its id and wears the [Subagent hand-back] tag. It arrives wrapped
+  // in a system-reminder, NOT under the harness's own note head, so it is
+  // looked for BEFORE that guard. Without it the agent's card stays running
+  // forever (the symptom of 21/12).
+  const handback = /<agent-message from="([A-Za-z0-9_-]+)">/.exec(text);
+  if (handback !== null && text.includes("[Subagent hand-back]")) {
+    // background stays FALSE: this is not the harness waking its own
+    // command — it is an outside agent's end, and the fold must count it
+    // (the signal is what closes the request parked on it).
+    return {
+      kind: "notice",
+      notice: "task-notification",
+      taskId: handback[1],
+      status: "completed",
+      ts,
+    };
+  }
   if (!text.startsWith(SYSTEM_NOTE)) return null;
   const at = text.indexOf("<task-notification>");
   if (at === -1) return null;

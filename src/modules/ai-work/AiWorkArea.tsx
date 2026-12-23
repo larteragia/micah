@@ -40,6 +40,7 @@ import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { TabWork } from "@/modules/tabs/lib/tabGlow";
 import { useTabWorkStore } from "@/modules/tabs/lib/tabWorkStore";
+import { useRequestGatesStore } from "@/modules/ai-work/lib/requestGates";
 import { ptyIdForLeaf, useAgentActivityStore } from "@/modules/terminal";
 import { useTheme } from "@/modules/theme";
 import {
@@ -1011,6 +1012,12 @@ export function AiWorkArea({ active, scope, tabSessions, onOpenFile }: AiWorkAre
     () => headerFacts({ model: feed.model, items, sessionId: feed.sessionId }),
     [feed.model, feed.sessionId, items],
   );
+  // The owner's gates of the request (card fix-typing-latency-0846): the
+  // human closes validação/entrega/teste; the panel never paints 100 while
+  // one stands open.
+  const gatesByRequest = useRequestGatesStore((s) => s.byRequest);
+  const closeGate = useRequestGatesStore((s) => s.closeGate);
+  const lastRequestId = facts.lastRequest?.id ?? null;
   const done = useMemo(
     () =>
       showAll
@@ -1377,6 +1384,8 @@ export function AiWorkArea({ active, scope, tabSessions, onOpenFile }: AiWorkAre
         </div>
         <HeaderFacts
           lastRequest={facts.lastRequest}
+          gates={lastRequestId === null ? null : gatesByRequest[lastRequestId] ?? null}
+          onCloseGate={(id, gate) => closeGate(id, gate)}
           attention={attention}
           palette={palette}
         />

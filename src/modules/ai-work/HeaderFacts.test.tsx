@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { HeaderFacts } from "./HeaderFacts";
 import type { LastRequest } from "./lib/header";
+import type { RequestGateName, RequestGates } from "./lib/requestGates";
 import { paletteFor } from "./lib/palette";
 
 /**
@@ -24,15 +25,26 @@ type Props = {
   attention?: boolean;
   /** The clock the facts read; held on `T0` unless a test moves it. */
   at?: number;
+  /** The owner's gates (card fix-typing-latency-0846); complete by default. */
+  gates?: RequestGates | null;
+  onCloseGate?: (id: string, gate: RequestGateName) => void;
 };
 
-const html = ({ lastRequest, attention = false, at = T0 }: Props) =>
+const html = ({
+  lastRequest,
+  attention = false,
+  at = T0,
+  gates = { validacao: true, entrega: true, teste: true },
+  onCloseGate,
+}: Props) =>
   renderToStaticMarkup(
     <HeaderFacts
       lastRequest={lastRequest}
       attention={attention}
       palette={palette}
       clock={() => at}
+      gates={gates}
+      onCloseGate={onCloseGate}
     />,
   );
 
@@ -118,6 +130,11 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       // Contando de agora (sem carimbo utilizável), tudo lê 0 — exceto a
       // entrega, que é o 100 e o único caminho até ele, e diz a sua palavra.
       if (status === "done") {
+        expect(
+          text(html({ lastRequest: request({ status, state }), gates: null })),
+        ).toBe(
+          "Última requisição: respondido conserta o cabeçalho do painel 99% falta validar",
+        );
         expect(text(out)).toBe(
           "Última requisição: respondido conserta o cabeçalho do painel 100% pronta",
         );
