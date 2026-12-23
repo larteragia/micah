@@ -294,6 +294,67 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
     expect(html({ lastRequest: null })).not.toContain("aria-valuenow");
   });
 
+  it("os portões abertos têm linha própria inteira: envolvem, não se esmagam e nada na sua estrada corta", () => {
+    // Owner, 23/12: the print of the panel showed the three chips painted one
+    // on top of the other, illegible — they shared the percent's clipped
+    // layer in the build he runs. Here each chip is a whole button on the
+    // row's own full-width line: what does not fit wraps to the next line,
+    // never folds inside itself; and no clipper sits between the row and the
+    // eye (the percent's law, kept).
+    const out = html({
+      lastRequest: request({
+        status: "done",
+        state: "respondido · falta validar",
+        phase: "respondido_aguardando_validacao",
+      }),
+      onCloseGate: () => {},
+    });
+    const rowAt = out.indexOf('data-ai-work-gates=""');
+    expect(rowAt, "a linha dos portões existe").toBeGreaterThan(-1);
+    expect(
+      out.slice(out.indexOf('data-ai-work-layer="progress"'), rowAt),
+    ).not.toContain('data-ai-work-gates=""');
+    // The row is one, after the bar's line, before the estimate's.
+    expect(rowAt).toBeGreaterThan(out.indexOf('data-ai-work-progress-text'));
+    expect(rowAt).toBeLessThan(layerAt(out, "estimate"));
+    const row = /class="([^"]*)"/.exec(
+      out.slice(rowAt, out.indexOf(">", rowAt)),
+    )?.[1]?.split(/\s+/) ?? [];
+    expect(row).toEqual(
+      expect.arrayContaining(["flex", "w-full", "flex-wrap", "items-center"]),
+    );
+    expect(row).not.toContain("overflow-hidden");
+    // Three open gates, three whole buttons, only the open ones.
+    const buttons = [...out.matchAll(/<button[^>]*class="([^"]*)"[^>]*>/g)].map(
+      (m) => m[1].split(/\s+/),
+    );
+    expect(buttons).toHaveLength(3);
+    for (const classes of buttons) {
+      expect(classes).toEqual(
+        expect.arrayContaining(["shrink-0", "whitespace-nowrap"]),
+      );
+      expect(classes).not.toContain("overflow-hidden");
+    }
+    expect(text(out)).toContain("validar ✓");
+    expect(text(out)).toContain("entregar ✓");
+    expect(text(out)).toContain("testar ✓");
+    // Gates closed by the person leave the screen: no row, no buttons. (The
+    // parent hands the request's set as its own prop — AiWorkArea — so the
+    // prop is what the row reads, as in life.)
+    const fechado = html({
+      lastRequest: request({
+        status: "done",
+        state: "pronta",
+        phase: "pronta",
+        gates: { validacao: true, entrega: true, teste: true },
+      }),
+      gates: { validacao: true, entrega: true, teste: true },
+      onCloseGate: () => {},
+    });
+    expect(fechado).not.toContain("data-ai-work-gates");
+    expect(fechado).not.toContain("<button");
+  });
+
   it("a estimativa mora onde era o modelo: pronta em ~X, atualizando com o relógio; pronta na entrega; nada em parada", () => {
     // Owner, 22/12: "uma estimativa de quanto tempo a requisição acima
     // ficará pronta", updating as the request advances.

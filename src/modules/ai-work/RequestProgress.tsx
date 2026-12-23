@@ -67,7 +67,7 @@ export function RequestProgress({
       aria-valuetext={valueText}
       data-ai-work-progress={progress.state}
       data-ai-work-progress-percent={progress.percent}
-      className="flex h-full w-full flex-col justify-start"
+      className="flex w-full flex-col justify-start"
     >
       {/* The percent and the bar on one line, the number first, the bar at
           its side running left to right (owner, 22/12). The fill's width is

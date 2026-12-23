@@ -1,0 +1,280 @@
+{
+  "gerado_em": "2026-12-23T16:44:15.047Z",
+  "tag": "DEPOIS-fix",
+  "servido_de": "/home/zigfriad/micah-wt-portoes",
+  "janelas": "550x600 · 800x600 · 550x600@1.5x (zoom 150%)",
+  "estado": "done com os 3 portoes abertos",
+  "cenas": {
+    "550": {
+      "header": {
+        "x": 8,
+        "y": 48,
+        "w": 342.7,
+        "h": 200,
+        "right": 350.7,
+        "bottom": 248
+      },
+      "layerProgress": {
+        "x": 12,
+        "y": 175.5,
+        "w": 334.7,
+        "h": 34.5,
+        "right": 346.7,
+        "bottom": 210
+      },
+      "gatesRow": {
+        "x": 12,
+        "y": 187.5,
+        "w": 334.7,
+        "h": 22.5,
+        "right": 346.7,
+        "bottom": 210
+      },
+      "chips": [
+        {
+          "gate": "validacao",
+          "texto": "validar ✓",
+          "caixa": {
+            "x": 12,
+            "y": 189.5,
+            "w": 61.5,
+            "h": 20.5,
+            "right": 73.5,
+            "bottom": 210
+          },
+          "pintadoNoCentro": "proprio"
+        },
+        {
+          "gate": "entrega",
+          "texto": "entregar ✓",
+          "caixa": {
+            "x": 79.5,
+            "y": 189.5,
+            "w": 70.8,
+            "h": 20.5,
+            "right": 150.3,
+            "bottom": 210
+          },
+          "pintadoNoCentro": "proprio"
+        },
+        {
+          "gate": "teste",
+          "texto": "testar ✓",
+          "caixa": {
+            "x": 156.3,
+            "y": 189.5,
+            "w": 56.5,
+            "h": 20.5,
+            "right": 212.8,
+            "bottom": 210
+          },
+          "pintadoNoCentro": "proprio"
+        }
+      ],
+      "pctText": {
+        "x": 12,
+        "y": 175.5,
+        "w": 334.7,
+        "h": 12,
+        "right": 346.7,
+        "bottom": 187.5
+      },
+      "pctTexto": "64%",
+      "estimate": {
+        "x": 16,
+        "y": 219.8,
+        "w": 60.4,
+        "h": 16.5,
+        "right": 76.4,
+        "bottom": 236.3
+      },
+      "estimateTexto": "falta validar",
+      "sobreposicoes": [
+        "gatesRowxchip:validacao=1260.8px2",
+        "gatesRowxchip:entrega=1451.4px2",
+        "gatesRowxchip:teste=1158.3px2"
+      ]
+    },
+    "800": {
+      "header": {
+        "x": 8,
+        "y": 48,
+        "w": 352,
+        "h": 200,
+        "right": 360,
+        "bottom": 248
+      },
+      "layerProgress": {
+        "x": 12,
+        "y": 175.5,
+        "w": 344,
+        "h": 34.5,
+        "right": 356,
+        "bottom": 210
+      },
+      "gatesRow": {
+        "x": 12,
+        "y": 187.5,
+        "w": 344,
+        "h": 22.5,
+        "right": 356,
+        "bottom": 210
+      },
+      "chips": [
+        {
+          "gate": "validacao",
+          "texto": "validar ✓",
+          "caixa": {
+            "x": 12,
+            "y": 189.5,
+            "w": 61.5,
+            "h": 20.5,
+            "right": 73.5,
+            "bottom": 210
+          },
+          "pintadoNoCentro": "proprio"
+        },
+        {
+          "gate": "entrega",
+          "texto": "entregar ✓",
+          "caixa": {
+            "x": 79.5,
+            "y": 189.5,
+            "w": 70.8,
+            "h": 20.5,
+            "right": 150.3,
+            "bottom": 210
+          },
+          "pintadoNoCentro": "proprio"
+        },
+        {
+          "gate": "teste",
+          "texto": "testar ✓",
+          "caixa": {
+            "x": 156.3,
+            "y": 189.5,
+            "w": 56.5,
+            "h": 20.5,
+            "right": 212.8,
+            "bottom": 210
+          },
+          "pintadoNoCentro": "proprio"
+        }
+      ],
+      "pctText": {
+        "x": 12,
+        "y": 175.5,
+        "w": 344,
+        "h": 12,
+        "right": 356,
+        "bottom": 187.5
+      },
+      "pctTexto": "64%",
+      "estimate": {
+        "x": 16,
+        "y": 219.8,
+        "w": 60.4,
+        "h": 16.5,
+        "right": 76.4,
+        "bottom": 236.3
+      },
+      "estimateTexto": "falta validar",
+      "sobreposicoes": [
+        "gatesRowxchip:validacao=1260.8px2",
+        "gatesRowxchip:entrega=1451.4px2",
+        "gatesRowxchip:teste=1158.3px2"
+      ]
+    },
+    "550-z150": {
+      "header": {
+        "x": 8,
+        "y": 48,
+        "w": 342.7,
+        "h": 200,
+        "right": 350.7,
+        "bottom": 248
+      },
+      "layerProgress": {
+        "x": 12,
+        "y": 175.5,
+        "w": 334.7,
+        "h": 34.5,
+        "right": 346.7,
+        "bottom": 210
+      },
+      "gatesRow": {
+        "x": 12,
+        "y": 187.5,
+        "w": 334.7,
+        "h": 22.5,
+        "right": 346.7,
+        "bottom": 210
+      },
+      "chips": [
+        {
+          "gate": "validacao",
+          "texto": "validar ✓",
+          "caixa": {
+            "x": 12,
+            "y": 189.5,
+            "w": 61.5,
+            "h": 20.5,
+            "right": 73.5,
+            "bottom": 210
+          },
+          "pintadoNoCentro": "proprio"
+        },
+        {
+          "gate": "entrega",
+          "texto": "entregar ✓",
+          "caixa": {
+            "x": 79.5,
+            "y": 189.5,
+            "w": 70.8,
+            "h": 20.5,
+            "right": 150.3,
+            "bottom": 210
+          },
+          "pintadoNoCentro": "proprio"
+        },
+        {
+          "gate": "teste",
+          "texto": "testar ✓",
+          "caixa": {
+            "x": 156.3,
+            "y": 189.5,
+            "w": 56.5,
+            "h": 20.5,
+            "right": 212.8,
+            "bottom": 210
+          },
+          "pintadoNoCentro": "proprio"
+        }
+      ],
+      "pctText": {
+        "x": 12,
+        "y": 175.5,
+        "w": 334.7,
+        "h": 12,
+        "right": 346.7,
+        "bottom": 187.5
+      },
+      "pctTexto": "64%",
+      "estimate": {
+        "x": 16,
+        "y": 219.8,
+        "w": 60.4,
+        "h": 16.5,
+        "right": 76.4,
+        "bottom": 236.3
+      },
+      "estimateTexto": "falta validar",
+      "sobreposicoes": [
+        "gatesRowxchip:validacao=1260.8px2",
+        "gatesRowxchip:entrega=1451.4px2",
+        "gatesRowxchip:teste=1158.3px2"
+      ]
+    }
+  },
+  "console_errors": []
+}

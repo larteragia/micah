@@ -92,8 +92,11 @@ export function HeaderFacts({
       seen.current = { id: lastRequest.id, at: clock() };
   }
   const startedMs = requestStart(lastRequest, seen.current?.at ?? seenAt);
-  const openGate =
-    lastRequest?.status === "done" ? firstOpenGate(gates) : null;
+  // The gates the screen reads: the parent's set (the human's marks), else
+  // the request's own — the one reading the estimate and the bar already use,
+  // so the chips can never disagree with the words beside them.
+  const gateSet = gates ?? lastRequest?.gates ?? null;
+  const openGate = lastRequest?.status === "done" ? firstOpenGate(gateSet) : null;
   const estimate =
     lastRequest === null
       ? undefined
@@ -176,10 +179,10 @@ export function HeaderFacts({
         {lastRequest !== null && lastRequest.status === "done" && openGate !== null && onCloseGate !== undefined ? (
           <span
             data-ai-work-gates=""
-            className="flex shrink-0 items-center gap-1"
+            className="flex w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 pt-0.5"
           >
             {(["validacao", "entrega", "teste"] as const)
-              .filter((gate) => !gates?.[gate])
+              .filter((gate) => !gateSet?.[gate])
               .map((gate) => (
                 <button
                   key={gate}
@@ -187,7 +190,7 @@ export function HeaderFacts({
                   data-ai-work-gate={gate}
                   title={`Marca a requisição como ${GATE_LABEL[gate]}`}
                   onClick={() => onCloseGate(lastRequest.id, gate)}
-                  className="rounded-full border border-border/60 px-1.5 py-px text-[11px] font-medium text-muted-foreground outline-none hover:border-primary/60 hover:text-foreground"
+                  className="shrink-0 whitespace-nowrap rounded-full border border-border/60 px-1.5 py-px text-[11px] font-medium text-muted-foreground outline-none hover:border-primary/60 hover:text-foreground"
                 >
                   {GATE_LABEL[gate]} ✓
                 </button>

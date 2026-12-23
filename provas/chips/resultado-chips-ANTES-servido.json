@@ -1,0 +1,286 @@
+{
+  "gerado_em": "2026-12-23T16:41:17.187Z",
+  "tag": "ANTES-servido",
+  "servido_de": "/home/zigfriad/projetos/micah-neto-typing-latency",
+  "janelas": "550x600 · 800x600 · 550x600@1.5x (zoom 150%)",
+  "estado": "done com os 3 portoes abertos",
+  "cenas": {
+    "550": {
+      "header": {
+        "x": 8,
+        "y": 48,
+        "w": 342.7,
+        "h": 200,
+        "right": 350.7,
+        "bottom": 248
+      },
+      "layerProgress": {
+        "x": 12,
+        "y": 198,
+        "w": 334.7,
+        "h": 12,
+        "right": 346.7,
+        "bottom": 210
+      },
+      "gatesRow": {
+        "x": 12,
+        "y": 210,
+        "w": 334.7,
+        "h": 20.5,
+        "right": 346.7,
+        "bottom": 230.5
+      },
+      "chips": [
+        {
+          "gate": "validacao",
+          "texto": "validar ✓",
+          "caixa": {
+            "x": 12,
+            "y": 210,
+            "w": 61.5,
+            "h": 20.5,
+            "right": 73.5,
+            "bottom": 230.5
+          },
+          "pintadoNoCentro": "span:falta validar"
+        },
+        {
+          "gate": "entrega",
+          "texto": "entregar ✓",
+          "caixa": {
+            "x": 77.5,
+            "y": 210,
+            "w": 70.8,
+            "h": 20.5,
+            "right": 148.3,
+            "bottom": 230.5
+          },
+          "pintadoNoCentro": "div:falta validar"
+        },
+        {
+          "gate": "teste",
+          "texto": "testar ✓",
+          "caixa": {
+            "x": 152.3,
+            "y": 210,
+            "w": 56.5,
+            "h": 20.5,
+            "right": 208.8,
+            "bottom": 230.5
+          },
+          "pintadoNoCentro": "div:falta validar"
+        }
+      ],
+      "pctText": {
+        "x": 12,
+        "y": 198,
+        "w": 334.7,
+        "h": 12,
+        "right": 346.7,
+        "bottom": 210
+      },
+      "pctTexto": "99%",
+      "estimate": {
+        "x": 16,
+        "y": 219.8,
+        "w": 60.4,
+        "h": 16.5,
+        "right": 76.4,
+        "bottom": 236.3
+      },
+      "estimateTexto": "falta validar",
+      "sobreposicoes": [
+        "estimativaxgatesRow=646.3px2",
+        "estimativaxchip:validacao=615.2px2",
+        "gatesRowxchip:validacao=1260.8px2",
+        "gatesRowxchip:entrega=1451.4px2",
+        "gatesRowxchip:teste=1158.3px2"
+      ]
+    },
+    "800": {
+      "header": {
+        "x": 8,
+        "y": 48,
+        "w": 352,
+        "h": 200,
+        "right": 360,
+        "bottom": 248
+      },
+      "layerProgress": {
+        "x": 12,
+        "y": 198,
+        "w": 344,
+        "h": 12,
+        "right": 356,
+        "bottom": 210
+      },
+      "gatesRow": {
+        "x": 12,
+        "y": 210,
+        "w": 344,
+        "h": 20.5,
+        "right": 356,
+        "bottom": 230.5
+      },
+      "chips": [
+        {
+          "gate": "validacao",
+          "texto": "validar ✓",
+          "caixa": {
+            "x": 12,
+            "y": 210,
+            "w": 61.5,
+            "h": 20.5,
+            "right": 73.5,
+            "bottom": 230.5
+          },
+          "pintadoNoCentro": "span:falta validar"
+        },
+        {
+          "gate": "entrega",
+          "texto": "entregar ✓",
+          "caixa": {
+            "x": 77.5,
+            "y": 210,
+            "w": 70.8,
+            "h": 20.5,
+            "right": 148.3,
+            "bottom": 230.5
+          },
+          "pintadoNoCentro": "div:falta validar"
+        },
+        {
+          "gate": "teste",
+          "texto": "testar ✓",
+          "caixa": {
+            "x": 152.3,
+            "y": 210,
+            "w": 56.5,
+            "h": 20.5,
+            "right": 208.8,
+            "bottom": 230.5
+          },
+          "pintadoNoCentro": "div:falta validar"
+        }
+      ],
+      "pctText": {
+        "x": 12,
+        "y": 198,
+        "w": 344,
+        "h": 12,
+        "right": 356,
+        "bottom": 210
+      },
+      "pctTexto": "99%",
+      "estimate": {
+        "x": 16,
+        "y": 219.8,
+        "w": 60.4,
+        "h": 16.5,
+        "right": 76.4,
+        "bottom": 236.3
+      },
+      "estimateTexto": "falta validar",
+      "sobreposicoes": [
+        "estimativaxgatesRow=646.3px2",
+        "estimativaxchip:validacao=615.2px2",
+        "gatesRowxchip:validacao=1260.8px2",
+        "gatesRowxchip:entrega=1451.4px2",
+        "gatesRowxchip:teste=1158.3px2"
+      ]
+    },
+    "550-z150": {
+      "header": {
+        "x": 8,
+        "y": 48,
+        "w": 342.7,
+        "h": 200,
+        "right": 350.7,
+        "bottom": 248
+      },
+      "layerProgress": {
+        "x": 12,
+        "y": 198,
+        "w": 334.7,
+        "h": 12,
+        "right": 346.7,
+        "bottom": 210
+      },
+      "gatesRow": {
+        "x": 12,
+        "y": 210,
+        "w": 334.7,
+        "h": 20.5,
+        "right": 346.7,
+        "bottom": 230.5
+      },
+      "chips": [
+        {
+          "gate": "validacao",
+          "texto": "validar ✓",
+          "caixa": {
+            "x": 12,
+            "y": 210,
+            "w": 61.5,
+            "h": 20.5,
+            "right": 73.5,
+            "bottom": 230.5
+          },
+          "pintadoNoCentro": "span:falta validar"
+        },
+        {
+          "gate": "entrega",
+          "texto": "entregar ✓",
+          "caixa": {
+            "x": 77.5,
+            "y": 210,
+            "w": 70.8,
+            "h": 20.5,
+            "right": 148.3,
+            "bottom": 230.5
+          },
+          "pintadoNoCentro": "div:falta validar"
+        },
+        {
+          "gate": "teste",
+          "texto": "testar ✓",
+          "caixa": {
+            "x": 152.3,
+            "y": 210,
+            "w": 56.5,
+            "h": 20.5,
+            "right": 208.8,
+            "bottom": 230.5
+          },
+          "pintadoNoCentro": "div:falta validar"
+        }
+      ],
+      "pctText": {
+        "x": 12,
+        "y": 198,
+        "w": 334.7,
+        "h": 12,
+        "right": 346.7,
+        "bottom": 210
+      },
+      "pctTexto": "99%",
+      "estimate": {
+        "x": 16,
+        "y": 219.8,
+        "w": 60.4,
+        "h": 16.5,
+        "right": 76.4,
+        "bottom": 236.3
+      },
+      "estimateTexto": "falta validar",
+      "sobreposicoes": [
+        "estimativaxgatesRow=646.3px2",
+        "estimativaxchip:validacao=615.2px2",
+        "gatesRowxchip:validacao=1260.8px2",
+        "gatesRowxchip:entrega=1451.4px2",
+        "gatesRowxchip:teste=1158.3px2"
+      ]
+    }
+  },
+  "console_errors": []
+}
