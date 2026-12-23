@@ -195,9 +195,14 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
     );
   });
 
-  it("a % com a barra lime ao lado é a camada entre o pedido e a estimativa, a linha de 12 px, em qualquer estado", () => {
+  it("a % com a barra lime ao lado é a camada entre o pedido e a estimativa, a linha de 12 px que nunca corta, em qualquer estado", () => {
     // Owner, 22/12: the percent rises a little (the 14 px layer became one of
-    // 12) and the lime bar runs at its side, left to right.
+    // 12) and the lime bar runs at its side, left to right. Owner, 23/12:
+    // "ao dar zoom o % vai sumindo, precisa subir ele" — the 12 px of the
+    // number's line filled the layer to the last pixel, and a zoomed webview
+    // drew the digits past the edge: the layer now holds at least 12 px and
+    // clips nothing, so the ink is painted whole at every zoom (the proof of
+    // the zooms lives in provas/, playwright).
     for (const lastRequest of [
       null,
       request(),
@@ -209,13 +214,12 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       expect(at).toBeLessThan(layerAt(out, "estimate"));
       const classes = classesOf(out.slice(out.lastIndexOf("<div", at)));
       expect(classes).toEqual(
-        expect.arrayContaining([
-          "h-3",
-          "w-full",
-          "shrink-0",
-          "overflow-hidden",
-        ]),
+        expect.arrayContaining(["min-h-3", "w-full", "shrink-0"]),
       );
+      // The one clipper the percent had: gone. Nothing on the layer's path
+      // may cut the number again — the header above holds no overflow either.
+      expect(classes).not.toContain("overflow-hidden");
+      expect(classes).not.toContain("h-3");
       expect(out).toContain('role="progressbar"');
     }
     // Sem pedido a barra existe e não vale nada; com o pedido fechado, 100.

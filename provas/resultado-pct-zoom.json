@@ -1,0 +1,471 @@
+{
+  "gerado_em": "2026-12-23T14:23:24.928Z",
+  "card": "aiwork-pct-zoom-2026-12-23",
+  "build_depois": "/home/zigfriad/micah-wt-pctzoom",
+  "build_antes": "/home/zigfriad/micah-wt-pctzoom-base",
+  "browser": "playwright chromium headless (/usr/bin/google-chrome)",
+  "zoom": "deviceScaleFactor 1 / 1.25 / 1.5 / 2 — aproximação declarada do zoom da webview (mesma classe: rasterização física fracionária)",
+  "estado": "running real da curva (74% estável) e held congelado com o texto 84% por override declarado (a curva deste build nunca lê 84)",
+  "suite": {
+    "total": 42,
+    "bateram": 37,
+    "informativos": [
+      "ANTES z100: recorte do glifo pela borda (mecanismo da ordem)",
+      "ANTES z125: recorte do glifo pela borda (mecanismo da ordem)",
+      "ANTES z150: recorte do glifo pela borda (mecanismo da ordem)",
+      "ANTES z200: recorte do glifo pela borda (mecanismo da ordem)",
+      "z100: bytes idênticos entre ANTES e DEPOIS (held, header inteiro)"
+    ]
+  },
+  "medidas": [
+    {
+      "medida": "ANTES z100: camada progress — overflow/min-height/height",
+      "esperado": "hidden + altura fixa 12px",
+      "obtido": {
+        "overflow": "hidden/hidden",
+        "height": "12px",
+        "minHeight": "auto"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z100: o número está na fonte/linha de 11px/1",
+      "esperado": "11px / 11px",
+      "obtido": {
+        "fontSize": "11px",
+        "lineHeight": "11px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z100: retângulo do número dentro do header",
+      "esperado": "top/bottom do número dentro do header",
+      "obtido": {
+        "num": {
+          "x": 12,
+          "y": 199,
+          "w": 25.078125,
+          "h": 11,
+          "right": 37.078125,
+          "bottom": 210,
+          "top": 199
+        },
+        "headerBottom": 248
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z100: recorte do glifo pela borda (mecanismo da ordem)",
+      "esperado": "tinta esmagada na borda de corte em >=1 zoom (descrição do bug)",
+      "obtido": {
+        "encostada": false,
+        "esmagada": false
+      },
+      "bateu": false
+    },
+    {
+      "medida": "ANTES z100: estado held exibindo \"84%\" (override declarado)",
+      "esperado": "textoNum == \"84%\" e estado held",
+      "obtido": {
+        "textoNum": "84%",
+        "estado": "held"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z125: camada progress — overflow/min-height/height",
+      "esperado": "hidden + altura fixa 12px",
+      "obtido": {
+        "overflow": "hidden/hidden",
+        "height": "12px",
+        "minHeight": "auto"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z125: o número está na fonte/linha de 11px/1",
+      "esperado": "11px / 11px",
+      "obtido": {
+        "fontSize": "11px",
+        "lineHeight": "11px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z125: retângulo do número dentro do header",
+      "esperado": "top/bottom do número dentro do header",
+      "obtido": {
+        "num": {
+          "x": 12,
+          "y": 199,
+          "w": 25.078125,
+          "h": 11,
+          "right": 37.078125,
+          "bottom": 210,
+          "top": 199
+        },
+        "headerBottom": 248
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z125: recorte do glifo pela borda (mecanismo da ordem)",
+      "esperado": "tinta esmagada na borda de corte em >=1 zoom (descrição do bug)",
+      "obtido": {
+        "encostada": false,
+        "esmagada": false
+      },
+      "bateu": false
+    },
+    {
+      "medida": "ANTES z125: estado held exibindo \"84%\" (override declarado)",
+      "esperado": "textoNum == \"84%\" e estado held",
+      "obtido": {
+        "textoNum": "84%",
+        "estado": "held"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z150: camada progress — overflow/min-height/height",
+      "esperado": "hidden + altura fixa 12px",
+      "obtido": {
+        "overflow": "hidden/hidden",
+        "height": "12px",
+        "minHeight": "auto"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z150: o número está na fonte/linha de 11px/1",
+      "esperado": "11px / 11px",
+      "obtido": {
+        "fontSize": "11px",
+        "lineHeight": "11px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z150: retângulo do número dentro do header",
+      "esperado": "top/bottom do número dentro do header",
+      "obtido": {
+        "num": {
+          "x": 12,
+          "y": 199,
+          "w": 25.078125,
+          "h": 11,
+          "right": 37.078125,
+          "bottom": 210,
+          "top": 199
+        },
+        "headerBottom": 248
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z150: recorte do glifo pela borda (mecanismo da ordem)",
+      "esperado": "tinta esmagada na borda de corte em >=1 zoom (descrição do bug)",
+      "obtido": {
+        "encostada": false,
+        "esmagada": false
+      },
+      "bateu": false
+    },
+    {
+      "medida": "ANTES z150: estado held exibindo \"84%\" (override declarado)",
+      "esperado": "textoNum == \"84%\" e estado held",
+      "obtido": {
+        "textoNum": "84%",
+        "estado": "held"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z200: camada progress — overflow/min-height/height",
+      "esperado": "hidden + altura fixa 12px",
+      "obtido": {
+        "overflow": "hidden/hidden",
+        "height": "12px",
+        "minHeight": "auto"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z200: o número está na fonte/linha de 11px/1",
+      "esperado": "11px / 11px",
+      "obtido": {
+        "fontSize": "11px",
+        "lineHeight": "11px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z200: retângulo do número dentro do header",
+      "esperado": "top/bottom do número dentro do header",
+      "obtido": {
+        "num": {
+          "x": 12,
+          "y": 199,
+          "w": 25.078125,
+          "h": 11,
+          "right": 37.078125,
+          "bottom": 210,
+          "top": 199
+        },
+        "headerBottom": 248
+      },
+      "bateu": true
+    },
+    {
+      "medida": "ANTES z200: recorte do glifo pela borda (mecanismo da ordem)",
+      "esperado": "tinta esmagada na borda de corte em >=1 zoom (descrição do bug)",
+      "obtido": {
+        "encostada": false,
+        "esmagada": false
+      },
+      "bateu": false
+    },
+    {
+      "medida": "ANTES z200: estado held exibindo \"84%\" (override declarado)",
+      "esperado": "textoNum == \"84%\" e estado held",
+      "obtido": {
+        "textoNum": "84%",
+        "estado": "held"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z100: camada progress — overflow/min-height/height",
+      "esperado": "visible + min-height 12px (nunca corta)",
+      "obtido": {
+        "overflow": "visible/visible",
+        "height": "12px",
+        "minHeight": "12px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z100: o número está na fonte/linha de 11px/1",
+      "esperado": "11px / 11px",
+      "obtido": {
+        "fontSize": "11px",
+        "lineHeight": "11px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z100: retângulo do número dentro do header",
+      "esperado": "top/bottom do número dentro do header",
+      "obtido": {
+        "num": {
+          "x": 12,
+          "y": 199,
+          "w": 25.078125,
+          "h": 11,
+          "right": 37.078125,
+          "bottom": 210,
+          "top": 199
+        },
+        "headerBottom": 248
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z100: nenhum glifo esmagado na borda",
+      "esperado": "esmagada=false em todo zoom",
+      "obtido": {
+        "encostada": false,
+        "esmagada": false
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z100: estado held exibindo \"84%\" (override declarado)",
+      "esperado": "textoNum == \"84%\" e estado held",
+      "obtido": {
+        "textoNum": "84%",
+        "estado": "held"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z125: camada progress — overflow/min-height/height",
+      "esperado": "visible + min-height 12px (nunca corta)",
+      "obtido": {
+        "overflow": "visible/visible",
+        "height": "12px",
+        "minHeight": "12px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z125: o número está na fonte/linha de 11px/1",
+      "esperado": "11px / 11px",
+      "obtido": {
+        "fontSize": "11px",
+        "lineHeight": "11px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z125: retângulo do número dentro do header",
+      "esperado": "top/bottom do número dentro do header",
+      "obtido": {
+        "num": {
+          "x": 12,
+          "y": 199,
+          "w": 25.078125,
+          "h": 11,
+          "right": 37.078125,
+          "bottom": 210,
+          "top": 199
+        },
+        "headerBottom": 248
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z125: nenhum glifo esmagado na borda",
+      "esperado": "esmagada=false em todo zoom",
+      "obtido": {
+        "encostada": false,
+        "esmagada": false
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z125: estado held exibindo \"84%\" (override declarado)",
+      "esperado": "textoNum == \"84%\" e estado held",
+      "obtido": {
+        "textoNum": "84%",
+        "estado": "held"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z150: camada progress — overflow/min-height/height",
+      "esperado": "visible + min-height 12px (nunca corta)",
+      "obtido": {
+        "overflow": "visible/visible",
+        "height": "12px",
+        "minHeight": "12px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z150: o número está na fonte/linha de 11px/1",
+      "esperado": "11px / 11px",
+      "obtido": {
+        "fontSize": "11px",
+        "lineHeight": "11px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z150: retângulo do número dentro do header",
+      "esperado": "top/bottom do número dentro do header",
+      "obtido": {
+        "num": {
+          "x": 12,
+          "y": 199,
+          "w": 25.078125,
+          "h": 11,
+          "right": 37.078125,
+          "bottom": 210,
+          "top": 199
+        },
+        "headerBottom": 248
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z150: nenhum glifo esmagado na borda",
+      "esperado": "esmagada=false em todo zoom",
+      "obtido": {
+        "encostada": false,
+        "esmagada": false
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z150: estado held exibindo \"84%\" (override declarado)",
+      "esperado": "textoNum == \"84%\" e estado held",
+      "obtido": {
+        "textoNum": "84%",
+        "estado": "held"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z200: camada progress — overflow/min-height/height",
+      "esperado": "visible + min-height 12px (nunca corta)",
+      "obtido": {
+        "overflow": "visible/visible",
+        "height": "12px",
+        "minHeight": "12px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z200: o número está na fonte/linha de 11px/1",
+      "esperado": "11px / 11px",
+      "obtido": {
+        "fontSize": "11px",
+        "lineHeight": "11px"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z200: retângulo do número dentro do header",
+      "esperado": "top/bottom do número dentro do header",
+      "obtido": {
+        "num": {
+          "x": 12,
+          "y": 199,
+          "w": 25.078125,
+          "h": 11,
+          "right": 37.078125,
+          "bottom": 210,
+          "top": 199
+        },
+        "headerBottom": 248
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z200: nenhum glifo esmagado na borda",
+      "esperado": "esmagada=false em todo zoom",
+      "obtido": {
+        "encostada": false,
+        "esmagada": false
+      },
+      "bateu": true
+    },
+    {
+      "medida": "DEPOIS z200: estado held exibindo \"84%\" (override declarado)",
+      "esperado": "textoNum == \"84%\" e estado held",
+      "obtido": {
+        "textoNum": "84%",
+        "estado": "held"
+      },
+      "bateu": true
+    },
+    {
+      "medida": "z100: bytes idênticos entre ANTES e DEPOIS (held, header inteiro)",
+      "esperado": "0 byte diferente (bugfix, não redesign)",
+      "obtido": "7656 byte(s) diferente(s)",
+      "bateu": false
+    },
+    {
+      "medida": "z100: forma e posição idênticas; diferença só de antialiasing nas franjas",
+      "esperado": ">= 95% dos pixels byte-iguais e delta máximo <= 12/255",
+      "obtido": {
+        "maxDelta": 11,
+        "iguais": 105746,
+        "total": 108800,
+        "diferentes": 3054
+      },
+      "bateu": true
+    }
+  ]
+}

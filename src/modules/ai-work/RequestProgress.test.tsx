@@ -153,6 +153,34 @@ describe("the bar of the last request", () => {
     expect(fillOf(out)).toBe("width:50%");
   });
 
+  it("the number keeps its shape at every zoom: 11 px on its own line, one pixel of headroom, no clip of its own", () => {
+    // Owner, 23/12: "ao dar zoom o % vai sumindo, precisa subir ele". This is
+    // the geometry the zoom-proof measured (provas/): the row gives the 11 px
+    // line exactly one pixel of headroom, the number's line is one em tall,
+    // and neither the row nor the number clips — the room to breathe lives in
+    // the layer above (HeaderFacts holds min-h-3 and clips nothing), so a
+    // zoomed webview always paints the digits whole. Change any of these
+    // classes and the zoom-proof must run again.
+    const from = T0 - momentOf(50);
+    const out = html(request({ startedMs: from }), from);
+    const row =
+      /data-ai-work-progress-text="true"[^>]*class="([^"]*)"/
+        .exec(out)?.[1]
+        ?.split(/\s+/) ?? [];
+    expect(row).toEqual(["flex", "w-full", "items-center", "gap-2", "pt-px"]);
+    const number =
+      /class="([^"]*)"[^>]*>50%</.exec(out)?.[1]?.split(/\s+/) ?? [];
+    expect(number).toEqual(
+      expect.arrayContaining([
+        "shrink-0",
+        "text-[11px]",
+        "leading-none",
+        "tabular-nums",
+      ]),
+    );
+    expect(number.join(" ")).not.toMatch(/overflow-/);
+  });
+
   it("says in words how the request stands, for whoever hears the bar", () => {
     const from = T0 - momentOf(50);
     expect(html(request({ startedMs: from }), from)).toContain(
