@@ -33,7 +33,7 @@ import type { ItemStatus } from "./lib/fold";
 import type { LastRequest } from "./lib/header";
 import { requestStart } from "./lib/header";
 import type { Palette } from "./lib/palette";
-import { estimateLabel, startProgressClock } from "./lib/progress";
+import { estimateLabel } from "./lib/progress";
 import { RequestProgress } from "./RequestProgress";
 
 /** A request's state, in the tone its meaning already has in the lists. */

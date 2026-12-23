@@ -710,17 +710,37 @@ html *::-webkit-scrollbar {
   box-shadow: 0 0 6px 1px color-mix(in oklab, #bef264 50%, transparent);
 }
 
-/* Owner, 23/12 (card fix-typing-latency-0846): the pulse is GONE — the
-   color IS the semaphore and it repaints only on state change. Lime,
-   standing still, says the AI is at work; orange says it finished. Zero
-   frames per second when nothing changes. */
+@keyframes micah-request-breathe {
+  0% {
+    opacity: 0.45;
+  }
+  38% {
+    opacity: 1;
+  }
+  46% {
+    opacity: 0.86;
+  }
+  60% {
+    opacity: 0.98;
+  }
+  100% {
+    opacity: 0.45;
+  }
+}
+
+/* The pulse STAYS (owner, 23/12, revogação da R2-pulso: a causa real do
+   atraso era o WebGL, provado na prática — o pulso não custa mais nada e
+   dá vida ao terminal). A semáforo é dele: lime PULSANDO = trabalhando;
+   LARANJA PARADO = a requisição terminou completamente (card
+   fix-typing-latency-0846). */
 [data-ai-work-progress="running"] [data-ai-work-progress-fill] {
-  background: var(--micah-glow-lime, #bef264);
+  animation: micah-request-breathe 2.4s ease-in-out infinite;
 }
 
 [data-ai-work-progress="done"] [data-ai-work-progress-fill] {
   background: var(--micah-glow-orange, #fb923c);
   box-shadow: 0 0 6px 1px color-mix(in oklab, #fb923c 50%, transparent);
+  animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -743,6 +763,31 @@ html *::-webkit-scrollbar {
 
 
 /* A breath: a faster rise, a small dip at the top, a slower fall. */
+
+@property --micah-breath {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0.45;
+}
+
+/* A breath: a faster rise, a small dip at the top, a slower fall. */
+@keyframes micah-tab-breathe {
+  0% {
+    --micah-breath: 0.45;
+  }
+  38% {
+    --micah-breath: 1;
+  }
+  46% {
+    --micah-breath: 0.86;
+  }
+  60% {
+    --micah-breath: 0.98;
+  }
+  100% {
+    --micah-breath: 0.45;
+  }
+}
 
 [data-tab-icon-tile] {
   --micah-glow: 0;
@@ -775,9 +820,13 @@ html *::-webkit-scrollbar {
     0 0 1px 1px color-mix(in oklab, var(--micah-glow-lime) 90%, transparent),
     0 0 9px 2px color-mix(in oklab, var(--micah-glow-lime) 50%, transparent),
     0 0 22px 7px color-mix(in oklab, var(--micah-glow-lime) 20%, transparent);
-  /* Static: the owner killed the pulse (23/12). The glow stands at one
-     opacity and repaints only when the state changes. */
-  opacity: calc(var(--micah-glow) * 0.85);
+  opacity: calc(var(--micah-glow) * var(--micah-breath));
+  animation: micah-tab-breathe 2.4s ease-in-out infinite paused;
+}
+
+/* Dark, the breathing is paused where it stands: the glow eases out of it. */
+[data-tab-icon-tile][data-micah-glow]::after {
+  animation-play-state: running;
 }
 
 /* Finished: the owner's semaphore (23/12) — orange stands still once the
@@ -805,6 +854,7 @@ html *::-webkit-scrollbar {
     transition-duration: 0.01ms;
   }
   [data-tab-icon-tile]::after {
-    opacity: calc(var(--micah-glow) * 0.85);
+    --micah-breath: 1;
+    animation: none;
   }
 }
