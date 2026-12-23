@@ -269,7 +269,7 @@ describe("GlobalWorkersWatch", () => {
   });
 });
 
-describe("mergeStages (A3)", () => {
+describe("mergeStages: o escopo da caixa é a aba (palavra do dono, 23/12)", () => {
   const ownStage = {
     agent: "task-bt2",
     delegation: "main:42",
@@ -277,41 +277,42 @@ describe("mergeStages (A3)", () => {
     status: "running" as const,
     items: [],
   };
-  const globalStage = {
+  const foreignStage = {
     agent: "task-bt1",
     delegation: "main:42", // the SAME per-fold id, by accident
-    title: "Rodar a verificação",
+    title: "Debugar api.nexusmods.com",
     status: "running" as const,
     items: [],
   };
 
-  it("cuts the delegation of global stages: a local row of the same id survives", () => {
-    const merged = mergeStages(
-      [ownStage as unknown as Stage],
-      { s1: [globalStage as unknown as Stage] },
-      null,
-    );
-    const global = merged.find((stage) => stage.agent === "task-bt1");
-    expect(global?.delegation ?? null).toBeNull();
-    expect(merged.some((stage) => stage.agent === "task-bt2")).toBe(true);
+  it("filho de sessão estranha NUNCA entra na caixa da aba", () => {
+    expect(mergeStages([], { s9: [foreignStage as unknown as Stage] }, null)).toEqual([]);
+    expect(
+      mergeStages([ownStage as unknown as Stage], { s9: [foreignStage as unknown as Stage] }, null),
+    ).toEqual([ownStage as unknown as Stage]);
+    // Nem a sessão do próprio painel, nem as das outras abas, nem as escritas
+    // há pouco: o merge que as trazia foi revogado pelo dono.
+    expect(
+      mergeStages([], { [PANEL]: [foreignStage as unknown as Stage] }, PANEL),
+    ).toEqual([]);
   });
 
-  it("dedupes by stage id, the panel's own first", () => {
-    const merged = mergeStages(
-      [ownStage as unknown as Stage],
-      { s1: [globalStage as unknown as Stage, { ...globalStage } as unknown as Stage] },
-      null,
-    );
-    expect(merged.filter((stage) => stage.agent === "task-bt1")).toHaveLength(1);
+  it("o filho da própria sessão aparece: o fold da aba é a fonte da caixa", () => {
+    const second = { ...ownStage, agent: "agent-ae1c8bdc2c5a0210b", delegation: null };
+    expect(mergeStages([ownStage as unknown as Stage])).toEqual([
+      ownStage as unknown as Stage,
+    ]);
+    expect(
+      mergeStages([ownStage as unknown as Stage, second as unknown as Stage], undefined, null),
+    ).toEqual([ownStage as unknown as Stage, second as unknown as Stage]);
   });
 
-  it("never merges the panel's own session's stages (they are its feed's)", () => {
-    const merged = mergeStages([], { [PANEL]: [globalStage as unknown as Stage] }, PANEL);
-    expect(merged).toHaveLength(0);
-  });
-
-  it("the merge contract the layout rule depends on holds", () => {
-    const merged = mergeStages([], { s9: [globalStage as unknown as Stage] }, null);
-    expect((merged[0] as unknown as { delegation: string | null }).delegation).toBeNull();
+  it("a união global de muitas sessões não ressuscita", () => {
+    const many = {
+      s1: [foreignStage as unknown as Stage],
+      s2: [{ ...foreignStage, agent: "task-x2" } as unknown as Stage],
+      [PANEL]: [ownStage as unknown as Stage],
+    };
+    expect(mergeStages([], many, null)).toEqual([]);
   });
 });

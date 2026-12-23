@@ -342,30 +342,21 @@ export class GlobalWorkersWatch {
 }
 
 /**
- * The box's stages: the panel's own, then the still-running ones of every
- * other session, deduped by stage id (a task id names its card everywhere,
- * and two sessions holding the same id wear the same name by the same
- * hash). A global stage's delegation is cut at the merge (A3): item ids
- * are per-fold (`<stream>:<n>`), so a global stage keeping its delegation
- * could suppress an UNRELATED local row of the same id in splitZones. The
- * panel's own session is never merged: its feed shows it whole.
+ * The box's stages: the session the panel follows, and nobody else's. The
+ * owner's word of 23/12 revoked the global merge he had asked for on 22/12
+ * ("o Em segundo plano aparecer apenas o da aba respectiva aberta"; "cada
+ * aba tem seu próprio AI at work"): a child of ANOTHER session never enters
+ * this tab's box, whatever session it runs in. `global` and `panelSession`
+ * stay in the signature as the seam the revoked merge used — the watch
+ * (GlobalWorkersWatch) is no longer mounted; the fold of the anchored
+ * session is the one source of the box's truth.
  */
 export function mergeStages(
   own: readonly Stage[],
-  global: Readonly<Record<string, Stage[]>>,
-  panelSession: string | null,
+  _global?: Readonly<Record<string, Stage[]>>,
+  _panelSession?: string | null,
 ): Stage[] {
-  const out: Stage[] = [...own];
-  const seen = new Set(own.map((stage) => stage.agent));
-  for (const session of Object.keys(global).sort()) {
-    if (panelSession !== null && session.toLowerCase() === panelSession.toLowerCase()) continue;
-    for (const stage of global[session]) {
-      if (seen.has(stage.agent)) continue;
-      seen.add(stage.agent);
-      out.push({ ...stage, delegation: null });
-    }
-  }
-  return out;
+  return [...own];
 }
 
 /**

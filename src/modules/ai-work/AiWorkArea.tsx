@@ -88,11 +88,7 @@ import {
 } from "react";
 import { HeaderFacts } from "./HeaderFacts";
 import { agentNamesFor } from "./lib/agentNames";
-import {
-  mergeStages,
-  useGlobalWorkersStore,
-  useGlobalWorkersWatch,
-} from "./lib/globalWorkers";
+import { mergeStages } from "./lib/globalWorkers";
 import { useCavaloMirrorSync } from "./lib/cavaloSync";
 import { formatClock, runningFor, SAO_PAULO_TZ } from "./lib/clock";
 import { type Stage, shortAgent, stageAction, type WorkItem } from "./lib/fold";
@@ -890,7 +886,7 @@ function Empty({
   );
 }
 
-export function AiWorkArea({ active, scope, tabSessions, onOpenFile }: AiWorkAreaProps) {
+export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   const { resolvedMode, activeTheme } = useTheme();
   const palette = useMemo(
     () => paletteFor(activeTheme, resolvedMode),
@@ -911,17 +907,10 @@ export function AiWorkArea({ active, scope, tabSessions, onOpenFile }: AiWorkAre
     sessionId: pick.session,
     onWork,
   });
-  // A caixa "Em segundo plano" é GLOBAL (card aiwork-caixa-global-segundo-plano):
-  // com o painel aberto, os workers ainda rodando de TODAS as outras sessões —
-  // as das abas vinculadas e as escritas recentemente, espelho incluído — entram
-  // na caixa com o nome do acervo, e saem quando o trabalho acaba. A sessão que
-  // o painel segue nunca é agregada: a feed dela a mostra inteira.
-  useGlobalWorkersWatch({
-    active,
-    tabSessions: tabSessions ?? [],
-    panelSession: pick.session,
-  });
-  const globalBySession = useGlobalWorkersStore((s) => s.bySession);
+  // The box "Em segundo plano" is the tab's own (owner, 23/12: "cada aba tem
+  // seu próprio AI at work"; "aparecer apenas o da aba respectiva aberta"):
+  // the global watch of the other sessions is no longer mounted — the fold
+  // of the session the panel follows is the box's one source.
   // The mirror of the Cavalo's TUI is refreshed while the panel is open, and
   // only if the user turned it on; off by default, nothing runs otherwise.
   const mirror = usePreferencesStore((s) => s.aiWorkTuiMirror);
@@ -981,15 +970,10 @@ export function AiWorkArea({ active, scope, tabSessions, onOpenFile }: AiWorkAre
   // Sub-agent rows have their stage; the zones take the main session's rows.
   const items = useMemo(() => feed.items.filter((i) => !i.agent), [feed.items]);
   const stages = feed.stages;
-  // The box's cards: the session's own stages first, then the still-running
-  // workers of the other sessions (mergeStages cuts a global stage's
-  // delegation, so ids per-fold never suppress a local row). A stage id names
-  // its card everywhere — two sessions holding the same id wear the same name
-  // by the same hash, so one card is the display, either way.
-  const stagesAll = useMemo(
-    () => mergeStages(stages, globalBySession, pick.session),
-    [stages, globalBySession, pick.session],
-  );
+  // The box's cards: the stages of the session the tab is anchored to, and
+  // no other session's (owner, 23/12 — the global merge he asked for on
+  // 22/12 is revoked).
+  const stagesAll = useMemo(() => mergeStages(stages), [stages]);
   // Deterministic names for every card, newest-last stage order.
   const names = useMemo(
     () => agentNamesFor(stagesAll.map((st) => st.agent)),
