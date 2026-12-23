@@ -1,0 +1,21 @@
+[
+ {
+  "passo": "estados",
+  "estado": null,
+  "status": null,
+  "pct": "0",
+  "cards": 0,
+  "texto": "Nada em andamento",
+  "estimate": null
+ },
+ {
+  "passo": "z150",
+  "pct": "0",
+  "numeroVisivel": false
+ },
+ {
+  "passo": "z200",
+  "pct": "0",
+  "numeroVisivel": false
+ }
+]

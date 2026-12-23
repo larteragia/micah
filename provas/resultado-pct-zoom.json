@@ -1,7 +1,7 @@
 {
-  "gerado_em": "2026-12-23T14:23:24.928Z",
+  "gerado_em": "2026-12-23T15:20:49.234Z",
   "card": "aiwork-pct-zoom-2026-12-23",
-  "build_depois": "/home/zigfriad/micah-wt-pctzoom",
+  "build_depois": "/home/zigfriad/micah-wt-portoes",
   "build_antes": "/home/zigfriad/micah-wt-pctzoom-base",
   "browser": "playwright chromium headless (/usr/bin/google-chrome)",
   "zoom": "deviceScaleFactor 1 / 1.25 / 1.5 / 2 — aproximação declarada do zoom da webview (mesma classe: rasterização física fracionária)",

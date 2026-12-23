@@ -65,7 +65,7 @@ OK   ANTES z200: estado held exibindo "84%" (override declarado)
      esperado: "textoNum == \"84%\" e estado held"
      obtido:   {"textoNum":"84%","estado":"held"}
 
-================ BUILD DEPOIS (/home/zigfriad/micah-wt-pctzoom) ================
+================ BUILD DEPOIS (/home/zigfriad/micah-wt-portoes) ================
 OK   DEPOIS z100: camada progress — overflow/min-height/height
      esperado: "visible + min-height 12px (nunca corta)"
      obtido:   {"overflow":"visible/visible","height":"12px","minHeight":"12px"}
