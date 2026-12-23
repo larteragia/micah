@@ -354,7 +354,7 @@ describe("GlobalWorkersWatch — defer enquanto o usuário digita (card fix-typi
     await watch.tick();
     expect(log.length).toBeGreaterThan(0);
     expect(Object.keys(useGlobalWorkersStore.getState().bySession)).toContain(OTHER);
-    expect(log[0]).toContain("Rodar a verificação");
+    expect(log[0].join("\n")).toContain("Rodar a verificação");
   });
 
   it("with no input ever marked, rounds run as they always did", async () => {
