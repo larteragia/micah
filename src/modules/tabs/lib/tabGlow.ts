@@ -67,3 +67,18 @@ export function tabGlows(input: {
   if (work.state === "open") return signal === "working" || work.fresh;
   return false;
 }
+
+/**
+ * The owner's semaphore (23/12, card fix-typing-latency-0846): the tile
+ * wears ORANGE once the tab's work ended completely — a turn that closed
+ * ("quiet") on a terminal tab with a session. Never a third invented
+ * state: working keeps the lime, nothing at all keeps nothing.
+ */
+export function tabFinished(input: {
+  tab: Tab;
+  work: TabWork | null;
+}): boolean {
+  const { tab, work } = input;
+  if (tab.kind !== "terminal" || tab.private) return false;
+  return work !== null && work.state === "quiet";
+}

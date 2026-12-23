@@ -22,6 +22,7 @@ import type { Stage } from "./fold";
 import { isCavaloSessionId } from "./cavaloTranscript";
 import { defaultReader, type LiveReader, type TailChunk, type TailReader, WorkFeed } from "./useWorkFeed";
 import { isUuid, type ExecutorInfo } from "./workers";
+import { inputIdleMs } from "@/lib/inputActivity";
 
 /** One Rust scan answer for one session (claude_worker_updates). */
 export type WorkerScanResponse = {
@@ -47,6 +48,11 @@ export const GLOBAL_FULL_EVERY = 12;
 export const GLOBAL_IDLE_EVERY = 3;
 /** Whole first reads a round takes, the rest wait for the next (the watch's own cap). */
 export const GLOBAL_FIRST_READS = 2;
+/** A round is deferred while the user typed this recently: the keystroke
+ * always wins the thread the watch would contend with (card
+ * fix-typing-latency-0846-2026-12-23). The offsets stay where they are;
+ * the round after the pause resumes incrementally, no rescan. */
+export const GLOBAL_INPUT_DEFER_MS = 1500;
 
 /** One scan ask, wrapped as the tail chunk the WorkFeed reads. */
 async function scanTail(sessionId: string, offset: number | null): Promise<TailChunk> {
@@ -252,6 +258,7 @@ export class GlobalWorkersWatch {
   /** One round: the recent listing when due, then every session at its own pace. */
   async tick(): Promise<void> {
     if (this.inRound) return;
+    if (inputIdleMs() < GLOBAL_INPUT_DEFER_MS) return;
     this.inRound = true;
     this.listing = null;
     try {

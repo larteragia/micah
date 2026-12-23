@@ -215,9 +215,15 @@ export function estimateLabel(args: {
   if (args.status === "done") {
     if (args.unanswered === true) return undefined;
     const gates = gatesOf(args.gates);
-    return gates.validacao && gates.entrega && gates.teste
-      ? DELIVERED
-      : undefined;
+    if (gates.validacao && gates.entrega && gates.teste) return DELIVERED;
+    // O que falta é o que a linha escreve (owner, 23/12): nomear o portão,
+    // nunca fingir que o passo seguinte já foi dado.
+    const missing = !gates.validacao
+      ? "validar"
+      : !gates.entrega
+        ? "entregar"
+        : "testar";
+    return `falta ${missing}`;
   }
   if (args.status !== "running") return undefined;
   const elapsed = args.startedMs === null ? 0 : args.nowMs - args.startedMs;

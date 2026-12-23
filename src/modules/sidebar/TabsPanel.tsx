@@ -26,6 +26,7 @@ import {
   NewTabMenu,
   TabIcon,
   labelFor,
+  tabFinished,
   tabGlows,
   tabPtyIds,
   tabSignal,
@@ -521,6 +522,12 @@ function TabIconTile({ tab }: { tab: Tab }) {
       data-tab-icon-tile=""
       data-micah-glow={
         tabGlows({ tab, signal, work: work ?? null }) ? "" : undefined
+      }
+      data-micah-glow-done={
+        tabFinished({ tab, work: work ?? null }) &&
+        !tabGlows({ tab, signal, work: work ?? null })
+          ? ""
+          : undefined
       }
       className="relative flex size-7 shrink-0 items-center justify-center rounded-md border border-border/50 bg-card/70"
     >

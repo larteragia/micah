@@ -20,6 +20,7 @@
 import { cn } from "@/lib/utils";
 import type { LastRequest } from "./lib/header";
 import type { Palette } from "./lib/palette";
+import type { RequestGates } from "./lib/requestGates";
 import { requestProgress } from "./lib/progress";
 
 /** How the open request reads, for whoever cannot see the bar. */
@@ -30,6 +31,7 @@ export function RequestProgress({
   startedMs,
   now,
   palette,
+  gates,
 }: {
   request: LastRequest | null;
   /** When the bar counts from: the carimbo, else the moment the panel first saw it. */
@@ -37,6 +39,9 @@ export function RequestProgress({
   /** The reading of the clock the parent holds; frozen when the request stops. */
   now: number;
   palette: Palette;
+  /** The owner's gates (card fix-typing-latency-0846): a done request with
+   * one open holds under 100 — the 100 is the whole set's word. */
+  gates?: RequestGates | null;
 }) {
   const progress = requestProgress({
     status: request?.status ?? null,
@@ -44,7 +49,7 @@ export function RequestProgress({
     nowMs: now,
     bgPending: request?.bgPending === true,
     unanswered: request?.unanswered === true,
-    gates: request?.gates,
+    gates: gates ?? request?.gates,
   });
   const valueText =
     progress.state === "none"

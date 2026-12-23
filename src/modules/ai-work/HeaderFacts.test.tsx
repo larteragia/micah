@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { HeaderFacts } from "./HeaderFacts";
 import type { LastRequest } from "./lib/header";
+import type { RequestGateName, RequestGates } from "./lib/requestGates";
 import { paletteFor } from "./lib/palette";
 
 /**
@@ -24,15 +25,27 @@ type Props = {
   attention?: boolean;
   /** The clock the facts read; held on `T0` unless a test moves it. */
   at?: number;
+  /** The owner's gates (card fix-typing-latency-0846); absent reads the
+   * request's own, and a request nobody marked reads all open. */
+  gates?: RequestGates | null;
+  onCloseGate?: (id: string, gate: RequestGateName) => void;
 };
 
-const html = ({ lastRequest, attention = false, at = T0 }: Props) =>
+const html = ({
+  lastRequest,
+  attention = false,
+  at = T0,
+  gates,
+  onCloseGate,
+}: Props) =>
   renderToStaticMarkup(
     <HeaderFacts
       lastRequest={lastRequest}
       attention={attention}
       palette={palette}
       clock={() => at}
+      gates={gates}
+      onCloseGate={onCloseGate}
     />,
   );
 
@@ -118,7 +131,7 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       }),
     });
     expect(text(portao)).toBe(
-      "Última requisição: respondido · falta validar conserta o cabeçalho do painel 0%",
+      "Última requisição: respondido · falta validar conserta o cabeçalho do painel 0% falta validar",
     );
     expect(portao).toContain('data-ai-work-progress="held"');
   });
@@ -136,9 +149,10 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       expect(out).toContain(`data-ai-work-last-request-state="${state}"`);
       // Contando de agora (sem carimbo utilizável), tudo lê 0 — e nenhum
       // estado sozinho pinta o 100: ele é da entrega inteira, com os três
-      // portões fechados.
+      // portões fechados. O done com portão aberto nomeia o que falta na
+      // linha da estimativa, e nunca pinta 100.
       expect(text(out)).toBe(
-        `Última requisição: ${state} conserta o cabeçalho do painel 0%`,
+        `Última requisição: ${state} conserta o cabeçalho do painel 0%${status === "done" ? " falta validar" : ""}`,
       );
       expect(out).toContain(
         `data-ai-work-progress="${status === "running" ? "running" : "held"}"`,
@@ -311,7 +325,7 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
           phase: "respondido_aguardando_validacao",
         }),
       }),
-    ).not.toContain("data-ai-work-estimate");
+    ).toContain('data-ai-work-estimate="falta validar"');
     const held = html({
       lastRequest: request({ status: "error", state: "falhou", startedMs: T0 }),
       at: T0 + 60_000,

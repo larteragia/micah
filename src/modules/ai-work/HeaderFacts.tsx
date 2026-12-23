@@ -28,12 +28,18 @@
 import { cn } from "@/lib/utils";
 import { Message02Icon, UserIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import type { ItemStatus } from "./lib/fold";
 import type { LastRequest } from "./lib/header";
 import { requestStart } from "./lib/header";
 import type { Palette } from "./lib/palette";
-import { estimateLabel, startProgressClock } from "./lib/progress";
+import { estimateLabel } from "./lib/progress";
+import {
+  firstOpenGate,
+  GATE_LABEL,
+  type RequestGateName,
+  type RequestGates,
+} from "./lib/requestGates";
 import { RequestProgress } from "./RequestProgress";
 
 /** A request's state, in the tone its meaning already has in the lists. */
@@ -52,6 +58,8 @@ export function HeaderFacts({
   attention,
   palette,
   clock = Date.now,
+  gates,
+  onCloseGate,
 }: {
   lastRequest: LastRequest | null;
   /** The agent of this tab asked for the person. */
@@ -59,17 +67,20 @@ export function HeaderFacts({
   palette: Palette;
   /** The time now, in epoch milliseconds; the system's unless a test holds it. */
   clock?: () => number;
+  /** The owner's gates of this request (card fix-typing-latency-0846). */
+  gates?: RequestGates | null;
+  /** Closes one gate (the human's word: validou / entregou / testou). */
+  onCloseGate?: (requestId: string, gate: RequestGateName) => void;
 }) {
   // The tick runs only while the request runs (owner, 22/12): a stop without
   // a delivery freezes with it — the held percent and the held words are the
   // same last reading.
   const running = lastRequest?.status === "running";
-  const [seenAt] = useState(() => clock());
-  const [now, setNow] = useState(seenAt);
-  useEffect(() => {
-    if (!running) return;
-    return startProgressClock(() => setNow(clock()));
-  }, [running, clock]);
+  const seenAt = clock();
+  // The estimate reads the clock at render (owner, 23/12: "de tempos em
+  // tempos"): the feed's own publishes re-render while bytes arrive, and a
+  // quiet request freezes — the held rule. No timer of its own.
+  const now = clock();
 
   // When the bar counts from (lib/header.ts): the request's carimbo, else the
   // moment the panel first saw THAT request — kept per request, so the next
@@ -81,6 +92,8 @@ export function HeaderFacts({
       seen.current = { id: lastRequest.id, at: clock() };
   }
   const startedMs = requestStart(lastRequest, seen.current?.at ?? seenAt);
+  const openGate =
+    lastRequest?.status === "done" ? firstOpenGate(gates) : null;
   const estimate =
     lastRequest === null
       ? undefined
@@ -90,7 +103,7 @@ export function HeaderFacts({
           nowMs: now,
           bgPending: lastRequest.bgPending === true,
           unanswered: lastRequest.unanswered === true,
-          gates: lastRequest.gates,
+          gates: gates ?? lastRequest.gates,
         });
 
   return (
@@ -152,7 +165,29 @@ export function HeaderFacts({
           startedMs={startedMs}
           now={now}
           palette={palette}
+          gates={gates}
         />
+        {lastRequest !== null && lastRequest.status === "done" && openGate !== null && onCloseGate !== undefined ? (
+          <span
+            data-ai-work-gates=""
+            className="flex shrink-0 items-center gap-1"
+          >
+            {(["validacao", "entrega", "teste"] as const)
+              .filter((gate) => !gates?.[gate])
+              .map((gate) => (
+                <button
+                  key={gate}
+                  type="button"
+                  data-ai-work-gate={gate}
+                  title={`Marca a requisição como ${GATE_LABEL[gate]}`}
+                  onClick={() => onCloseGate(lastRequest.id, gate)}
+                  className="rounded-full border border-border/60 px-1.5 py-px text-[11px] font-medium text-muted-foreground outline-none hover:border-primary/60 hover:text-foreground"
+                >
+                  {GATE_LABEL[gate]} ✓
+                </button>
+              ))}
+          </span>
+        ) : null}
       </div>
       <div
         data-ai-work-layer="estimate"

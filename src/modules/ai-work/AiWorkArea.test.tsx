@@ -234,9 +234,11 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
     expect(html).not.toContain("Projeto Gama");
     expect(html).not.toContain("data-ai-work-strip");
     expect(html).not.toContain("data-ai-work-candidate");
-    // No button in the header: the session description, which renamed, left
-    // with the order of 20/12 11:2x (nothing written beside the title).
-    expect(header).not.toContain("<button");
+    // No button in the header BESIDES the gates' own (card
+    // fix-typing-latency-0846): the session description button died with the
+    // order of 20/12 11:2x (nothing written beside the title).
+    for (const m of header.matchAll(/<button[^>]*>/g))
+      expect(m[0]).toContain("data-ai-work-gate");
     expect(header).not.toContain("data-ai-work-desc");
   });
 

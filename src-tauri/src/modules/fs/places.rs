@@ -482,11 +482,30 @@ fn gvfs_path_for(uri: &str) -> Option<String> {
     let read = std::fs::read_dir(&root).ok()?;
     for entry in read.flatten() {
         let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name.contains(&format!("server={host}")) && name.contains(&format!("share={share}")) {
+        if gvfs_dir_matches(&name, &host, &share) {
             return Some(format!("{root}/{}", entry.file_name().to_string_lossy()));
         }
     }
     None
+}
+
+/// Whether a gvfs fuse dirname is the mounted `host`/`share`. gvfs keeps its
+/// own escaping in the dirname (`Foto%20e%20V%C3%ADdeos` mounts as
+/// `share=foto%20e%20vídeos`: `%20` stays literal, the accent does not), so a
+/// contains of the decoded share misses a MOUNTED volume — that `None` is
+/// exactly the "nao esta montado" toast. Decoding the fuse share too accepts
+/// raw-escaped and plain dirnames alike, and the exact match stops `home`
+/// from hitting a `home2` share.
+#[cfg(not(windows))]
+fn gvfs_dir_matches(name: &str, host: &str, share: &str) -> bool {
+    if !name.contains(&format!("server={host}")) {
+        return false;
+    }
+    let Some((_head, rest)) = name.split_once("share=") else {
+        return false;
+    };
+    let fuse_share = rest.split(',').next().unwrap_or("");
+    percent_decode(fuse_share) == share
 }
 
 #[cfg(windows)]
@@ -695,6 +714,43 @@ smb://zigzag@100.64.0.10/C$ laptop\n";
         // A stray `%` is not an escape and must survive untouched.
         assert_eq!(percent_decode("100% sure"), "100% sure");
         assert_eq!(percent_decode("tail%"), "tail%");
+    }
+
+    /// gvfs keeps `%20` literal in the fuse dirname (`Foto%20e%20V%C3%ADdeos`
+    /// mounts as `share=foto%20e%20vídeos`), so the old decoded-only contains
+    /// missed a MOUNTED volume — Lei Rodrigo 23/12/2026: that was the "nao
+    /// esta montado" toast on a share that was up. The caller lowercases the
+    /// dirname, as `gvfs_path_for` does before calling this.
+    #[test]
+    #[cfg(not(windows))]
+    fn gvfs_dir_matches_decodes_the_fuse_share_too() {
+        let foto = "smb-share:server=192.168.1.231,share=foto%20e%20vídeos";
+        assert!(gvfs_dir_matches(
+            foto,
+            "192.168.1.231",
+            &percent_decode("Foto%20e%20V%C3%ADdeos").to_lowercase()
+        ));
+        // Plain dirnames keep matching.
+        assert!(gvfs_dir_matches(
+            "smb-share:server=192.168.1.231,share=documents",
+            "192.168.1.231",
+            "documents"
+        ));
+        // An alternate gvfs spelling, fully escaped, decodes to the same share.
+        let escaped = "smb-share:server=192.168.1.231,share=foto%20e%20v%C3%ADdeos".to_lowercase();
+        assert!(gvfs_dir_matches(&escaped, "192.168.1.231", "foto e vídeos"));
+        // Exact share: `home` must not hit `home2`.
+        assert!(!gvfs_dir_matches(
+            "smb-share:server=192.168.1.231,share=home2",
+            "192.168.1.231",
+            "home"
+        ));
+        // Wrong host never matches.
+        assert!(!gvfs_dir_matches(
+            "smb-share:server=10.0.0.5,share=documents",
+            "192.168.1.231",
+            "documents"
+        ));
     }
 
     #[test]

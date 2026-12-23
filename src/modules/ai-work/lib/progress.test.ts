@@ -352,11 +352,18 @@ describe("estimateLabel: the words where the model's name used to be", () => {
 
   it("delivered with the three gates closed: pronta. An open gate, or no reply, writes nothing false", () => {
     expect(label(3, "done", { gates: closed })).toBe("pronta");
-    // A reply alone is none of "pronta"'s business (owner, 22/12).
-    expect(label(3, "done")).toBeUndefined();
+    // A reply alone is none of "pronta"'s business (owner, 22/12): the open
+    // gate is what the line names now (owner, 23/12 — o que falta aparece).
+    expect(label(3, "done")).toBe("falta validar");
     expect(
       label(3, "done", { gates: { validacao: true, entrega: true, teste: false } }),
-    ).toBeUndefined();
+    ).toBe("falta testar");
+    expect(
+      label(3, "done", { gates: { validacao: false, entrega: true, teste: true } }),
+    ).toBe("falta validar");
+    expect(
+      label(3, "done", { gates: { validacao: true, entrega: false, teste: true } }),
+    ).toBe("falta entregar");
     expect(label(3, "done", { unanswered: true, gates: closed })).toBeUndefined();
     expect(label(3, "error", { gates: closed })).toBeUndefined();
     expect(label(3600, "interrupted", { gates: closed })).toBeUndefined();
