@@ -41,3 +41,8 @@ Diagnóstico medido (P1, completo em docs/ronda-planos/fix-typing-latency-0846-2
 - Medição P1: docs/ronda-planos/fix-typing-latency-0846-2026-12-23/p1-medicao.md
 - Instrumentos do rig: pentium5 /tmp/neto-0846/ (stamper.py, typist.sh, sampler.sh) — xdotool/XTEST no Xvfb :99 apenas (ydotool/uinput PROIBIDO: entrega no foco da sessão GNOME real — incidente 149787).
 - Incidente registrado para o host: ~132 chars "60x…" de teste caíram no PROMPT não-submetido da sessão claude de aba-5914d7f7 (rajas ydotool; nenhum Enter; limpeza bloqueada por LEI 29 — o host apaga ao voltar à aba) + 1 aba vazia no Brave.
+
+## EXTENSÃO (ordem do Rodrigo 23/12 manhã): semáforo estático + % correto + ETA leve
+- R1/R2/R4 WIP commitado (2ca635b local / ca4f572 santiago): os DOIS pulsos infinite mortos no CSS (micah-request-breathe da barra, micah-tab-breathe do glow das abas); semáforo estático verde-limão = trabalhando / LARANJA = terminou (barra + tile das abas com data-micah-glow-done via tabFinished); timer de 250ms do header removido (ETA lê o relógio no render; congela no silêncio). Lei do 100% intacta.
+- R3 (plano na retomada, pós-liberação de carga — contrato da ÍRIS lido em /home/ubuntu/CavaloMagico/docs/ronda-planos/progresso-requisicao-2026-12-22/): (1) fold.ts settleOpenPrompt — done vira CONJUNTO (filhos vivos globais → running+bgPending); (2) transcript.ts taskEvent — 4ª forma hand-back; (3) progress/header — portões validacao/entrega/teste, rótulos respondido_aguardando_*, clamp <99, "pronta" reservado; (4) portar readTurns → lib/mensurador.ts (EMA α=0.3 buckets bg/simples, N≥5, curva como fallback, filtrar Cavalo); (5) as 5 provas de aceite da ÍRIS.
+- Lei (verbatim): "100% é só quando estiver validade, entregue, testado".
