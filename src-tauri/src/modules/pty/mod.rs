@@ -306,6 +306,12 @@ fn claimed_for(claude: &Option<claude_proc::ClaudeProcess>) -> Option<String> {
     claimed.into_iter().next()
 }
 
+/// Marker error: the aba commands are infallible (every failure mode is
+/// state, returned as `None`), but `tauri::command` demands a `Result`
+/// while a `State<'_>` argument borrows.
+#[derive(Debug, serde::Serialize)]
+pub struct AbaError;
+
 /// Scroll geometry of one aba pane for the renderer's scrollbar. `None` is
 /// the benign "no answer this frame" (session closed, server gone, pane
 /// dead): state, not a fault — the renderer keeps the last thumb (O1).
@@ -313,7 +319,7 @@ fn claimed_for(claude: &Option<claude_proc::ClaudeProcess>) -> Option<String> {
 pub async fn aba_scroll_state(
     state: tauri::State<'_, PtyState>,
     key: String,
-) -> Result<Option<aba::AbaPaneState>, ()> {
+) -> Result<Option<aba::AbaPaneState>, AbaError> {
     if !aba::enabled() {
         return Ok(None);
     }
@@ -354,7 +360,7 @@ pub async fn aba_scroll(
     key: String,
     linhas: u32,
     direcao: String,
-) -> Result<Option<aba::AbaPaneState>, ()> {
+) -> Result<Option<aba::AbaPaneState>, AbaError> {
     let down = match direcao.as_str() {
         "up" => false,
         "down" => true,
