@@ -749,6 +749,37 @@ html *::-webkit-scrollbar {
   }
 }
 
+/* On a light panel the lime reads 1.05 to 1.2:1 and vanishes (the orange,
+   under 2.1). It stays the tabs' lime, inside an edge of its own hue, 3:1 or
+   more on every light theme; there the breathing is the lime's, not the
+   edge's. On the dark ones the lime alone clears 3:1 at its faintest. */
+[data-ai-work-progress-tom="light"] [data-ai-work-progress-fill] {
+  box-shadow: 0 0 0 1px #4d7c0f;
+}
+
+[data-ai-work-progress-tom="light"][data-ai-work-progress="done"]
+  [data-ai-work-progress-fill] {
+  box-shadow: 0 0 0 1px #c2410c;
+}
+
+@keyframes micah-request-breathe-claro {
+  0%,
+  100% {
+    background-color: color-mix(in oklab, #bef264 45%, white);
+  }
+  38%,
+  60% {
+    background-color: #bef264;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-ai-work-progress-tom="light"][data-ai-work-progress="running"]
+    [data-ai-work-progress-fill] {
+    animation-name: micah-request-breathe-claro;
+  }
+}
+
 /* Tab glow: the tile of a tab's icon while its AI is at work (tabs/lib/tabGlow).
    Paint only: three shadows, a veil and opacity on a pseudo-element of the
    tile, so the row measures the same lit or dark. The shadows never move;
@@ -831,8 +862,20 @@ html *::-webkit-scrollbar {
 
 /* Finished: the owner's semaphore (23/12) — orange stands still once the
    tab's work ended completely, so a column of parallel AIs reads at a
-   glance who is still at it (lime) and who is done (orange). */
+   glance who is still at it (lime) and who is done (orange). The glow is
+   lit like the wait's own (H9: without it the ::after sat at opacity 0 and
+   only a pale border survived, near-invisible in the light theme) and it
+   stands still. Its orange is the tile's own tom: light takes the palette's
+   orange-600 — the orange itself, 3:1 or more against the panel's
+   background, measured by the proof; dark keeps the #fb923c of the family. */
+[data-tab-icon-tile][data-micah-glow-done] {
+  --micah-glow: 1;
+  border-color: var(--micah-glow-orange, #fb923c);
+}
+
 [data-tab-icon-tile][data-micah-glow-done]::after {
+  /* The delivery stands still: paused, and the glow's own product — 0.85. */
+  animation-play-state: paused;
   opacity: calc(var(--micah-glow) * 0.85);
   background: radial-gradient(
     circle at 50% 45%,
@@ -845,8 +888,56 @@ html *::-webkit-scrollbar {
     0 0 22px 7px color-mix(in oklab, var(--micah-glow-orange, #fb923c) 20%, transparent);
 }
 
-[data-tab-icon-tile][data-micah-glow-done] {
-  border-color: color-mix(in oklab, var(--micah-glow-orange, #fb923c) 55%, var(--border));
+/* The wait that is the person's (card 5): the lilás of the agents' names,
+   the indigo of the palette's agent role by the tile's own tom — the
+   Tailwind v4 variable of each step (indigo-700 light, indigo-400 dark;
+   nord's dark keeps indigo-300 in the palette's agent role, a simplification
+   the card declares). The done glow's orange is set by the same tom (H9). It
+   does not breathe: a wait stands still. And it does not lean on the color
+   alone: a 6 px dot at the corner keeps it legible in reduced motion and to
+   a daltonic eye. */
+[data-tab-icon-tile][data-tom="light"] {
+  --micah-glow-wait: var(--color-indigo-700);
+  --micah-glow-orange: var(--color-orange-600);
+}
+
+[data-tab-icon-tile][data-tom="dark"] {
+  --micah-glow-wait: var(--color-indigo-400);
+  --micah-glow-orange: #fb923c;
+}
+
+[data-tab-icon-tile][data-micah-glow-wait] {
+  --micah-glow: 1;
+  border-color: color-mix(in oklab, var(--micah-glow-wait) 55%, var(--border));
+}
+
+[data-tab-icon-tile][data-micah-glow-wait]::after {
+  /* The wait stands still: paused, and its opacity is the glow's own, not
+     the breath's product. */
+  animation-play-state: paused;
+  opacity: var(--micah-glow);
+  background: radial-gradient(
+    circle at 50% 45%,
+    color-mix(in oklab, var(--micah-glow-wait) 34%, transparent),
+    transparent 74%
+  );
+  box-shadow:
+    0 0 1px 1px color-mix(in oklab, var(--micah-glow-wait) 90%, transparent),
+    0 0 9px 2px color-mix(in oklab, var(--micah-glow-wait) 50%, transparent),
+    0 0 22px 7px color-mix(in oklab, var(--micah-glow-wait) 20%, transparent);
+}
+
+[data-tab-icon-tile][data-micah-glow-wait]::before {
+  content: "";
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  z-index: 1;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--micah-glow-wait);
+  box-shadow: 0 0 0 2px var(--card);
 }
 
 @media (prefers-reduced-motion: reduce) {

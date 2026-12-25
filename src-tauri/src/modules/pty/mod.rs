@@ -243,6 +243,10 @@ pub struct AbaStatus {
     /// names for it, else the one its command line names, else claimed from
     /// the transcripts it has written since it started.
     pub claude_session: Option<String>,
+    /// Whether `claude_session` is the word of the process itself (its
+    /// registry, else its command line). An id claimed from the transcripts
+    /// it wrote is the folder's guess: proof of nothing, it binds nothing.
+    pub claude_session_sure: bool,
     /// tmux's own pane cwd tracking (the OSC 7 that never crosses tmux).
     pub cwd: Option<String>,
 }
@@ -278,17 +282,37 @@ pub async fn pty_aba_status(keys: Vec<String>) -> Vec<AbaStatus> {
                     .as_ref()
                     .and_then(|c| c.drives().map(str::to_string))
                     .or_else(|| claimed_for(&claude));
-                AbaStatus {
+                aba_status_of(
                     session,
+                    &claude,
                     claude_session,
-                    claude: claude.is_some(),
-                    cwd: if session { aba::pane_path(key) } else { None },
-                }
+                    if session { aba::pane_path(key) } else { None },
+                )
             })
             .collect()
     })
     .await
     .unwrap_or_default()
+}
+
+/// The status of one aba key, from what the `/proc` walk found. Pure: the
+/// claim (`claimed_for`) is computed by the caller and handed in.
+fn aba_status_of(
+    session: bool,
+    claude: &Option<claude_proc::ClaudeProcess>,
+    claude_session: Option<String>,
+    cwd: Option<String>,
+) -> AbaStatus {
+    AbaStatus {
+        session,
+        claude_session,
+        claude_session_sure: claude
+            .as_ref()
+            .and_then(|c| c.drives())
+            .is_some(),
+        claude: claude.is_some(),
+        cwd,
+    }
 }
 
 /// The transcript claim for a claude that names no session (neither its
@@ -751,5 +775,47 @@ mod gate_tests {
         gated_write(&flag, Some("aba-k"), &writer, b"tecla", &cancel).unwrap();
         assert_eq!(*log.lock().unwrap(), vec!["cancel-falhou:aba-k", "write:tecla"]);
         assert!(!flag.load(std::sync::atomic::Ordering::Acquire));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mounted status says `sure` only when the id is the word of the
+    /// process itself (its registry, else its command line); an id claimed
+    /// from the transcripts a claude wrote is a guess and binds nothing.
+    #[test]
+    fn the_session_id_is_sure_only_when_the_process_answers_what_it_drives() {
+        let id = "0a1b2c3d-1a2b-4c3d-8e4f-001122334455".to_string();
+        let registry = Some(claude_proc::ClaudeProcess {
+            pid: 11,
+            session: None,
+            driving: Some(id.clone()),
+            config_dir: None,
+            started_ms: 0,
+        });
+        let status = aba_status_of(true, &registry, Some(id.clone()), None);
+        assert!(status.claude_session_sure);
+        assert_eq!(status.claude_session.as_deref(), Some(id.as_str()));
+        let command_line = Some(claude_proc::ClaudeProcess {
+            pid: 11,
+            session: Some(id.clone()),
+            driving: None,
+            config_dir: None,
+            started_ms: 0,
+        });
+        assert!(aba_status_of(true, &command_line, Some(id.clone()), None).claude_session_sure);
+        let claimed = Some(claude_proc::ClaudeProcess {
+            pid: 11,
+            session: None,
+            driving: None,
+            config_dir: None,
+            started_ms: 0,
+        });
+        let status = aba_status_of(true, &claimed, Some(id.clone()), None);
+        assert!(!status.claude_session_sure);
+        // No claude at all: nothing is sure, whatever the id field says.
+        assert!(!aba_status_of(true, &None, Some(id), None).claude_session_sure);
     }
 }

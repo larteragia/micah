@@ -2,9 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { LastRequest } from "./lib/header";
 import { paletteFor } from "./lib/palette";
-import { requestProgress } from "./lib/progress";
 import { RequestProgress } from "./RequestProgress";
-import type { RequestGates } from "./lib/requestGates";
 
 /**
  * The last request's estimate, rendered for real (server render, no DOM):
@@ -20,7 +18,6 @@ import type { RequestGates } from "./lib/requestGates";
  */
 
 const palette = paletteFor(null, "dark");
-const T0 = Date.UTC(2026, 11, 20, 15, 0, 0);
 
 const request = (o: Partial<LastRequest> = {}): LastRequest => ({
   id: "main:4",
@@ -28,45 +25,18 @@ const request = (o: Partial<LastRequest> = {}): LastRequest => ({
   state: "em andamento",
   phase: "em_andamento",
   status: "running",
-  startedMs: T0,
-  timed: true,
   ...o,
 });
 
-/** The bar over `req`, counting from `from`, read at a clock held on `at`. */
-const COMPLETE_GATES = { validacao: true, entrega: true, teste: true };
-
-const html = (
-  req: LastRequest | null,
-  from: number | null = T0,
-  at = T0,
-  gates?: RequestGates | null,
-) =>
-  renderToStaticMarkup(
-    <RequestProgress
-      request={req}
-      startedMs={from}
-      now={at}
-      palette={palette}
-      gates={gates}
-    />,
-  );
+const html = (req: LastRequest | null) =>
+  renderToStaticMarkup(<RequestProgress request={req} palette={palette} />);
+/** What the AI declared. */
+const dito = (porcento: number) => ({ declarado: { porcento, atMs: null } });
 const fillOf = (out: string) =>
   /data-ai-work-progress-fill="true" style="([^"]*)"/.exec(out)?.[1] ?? "";
 const valueNow = (out: string) => /aria-valuenow="(\d+)"/.exec(out)?.[1];
 /** What a person reads between the tags, with the markup gone. */
 const visible = (out: string) => out.replace(/<[^>]+>/g, "").trim();
-
-/** The first moment (in ms) the estimate reads `percent`. */
-const momentOf = (percent: number) => {
-  for (let ms = 0; ms < 120_000; ms++)
-    if (
-      requestProgress({ status: "running", startedMs: 0, nowMs: ms })
-        .percent === percent
-    )
-      return ms;
-  return -1;
-};
 
 describe("the bar of the last request", () => {
   it.each([
@@ -76,7 +46,6 @@ describe("the bar of the last request", () => {
   ])(
     "reads %s on the bar, in the accessibility value, in the width and as the visible number",
     (_, percent) => {
-      const from = T0 - (percent === 100 ? 20_000 : momentOf(percent));
       const out = html(
         percent === 100
           ? request({
@@ -84,12 +53,8 @@ describe("the bar of the last request", () => {
               state: "requisição encerrada",
               phase: "pronta",
               gates: { validacao: true, entrega: true, teste: true },
-              startedMs: from,
             })
-          : request({ startedMs: from }),
-        from,
-        T0,
-        percent === 100 ? COMPLETE_GATES : null,
+          : request(dito(percent)),
       );
       expect(valueNow(out)).toBe(String(percent));
       expect(out).toContain(
@@ -112,7 +77,7 @@ describe("the bar of the last request", () => {
       const out = html(req);
       expect(out).toContain('role="progressbar"');
       expect(out).toContain(
-        'aria-label="Estimativa do tempo da última requisição"',
+        'aria-label="Progresso da última requisição"',
       );
       expect(out).toContain(
         "aria-valuemin={0}".replace("{", '"').replace("}", '"'),
@@ -127,7 +92,7 @@ describe("the bar of the last request", () => {
     const out = html(null);
     expect(out).not.toContain("aria-valuenow");
     expect(out).toContain('data-ai-work-progress="none"');
-    expect(out).toContain('data-ai-work-progress-percent="0"');
+    expect(out).not.toContain("data-ai-work-progress-percent");
     // The line of number+bar is drawn only when there is a request to read.
     expect(out).not.toContain("data-ai-work-progress-fill");
     expect(out).not.toContain("aria-valuetext");
@@ -138,8 +103,7 @@ describe("the bar of the last request", () => {
 
   it("the number and the bar are on ONE line, the number first, the bar 2 px at its side", () => {
     // Owner, 22/12: the percent rises a little and the bar runs at its side.
-    const from = T0 - momentOf(50);
-    const out = html(request({ startedMs: from }), from);
+    const out = html(request(dito(50)));
     const number = out.indexOf(">50%<");
     expect(number).toBeGreaterThan(-1);
     // Same line: the number sits inside the line's own block, and the fill
@@ -179,8 +143,7 @@ describe("the bar of the last request", () => {
     // the layer above (HeaderFacts holds min-h-3 and clips nothing), so a
     // zoomed webview always paints the digits whole. Change any of these
     // classes and the zoom-proof must run again.
-    const from = T0 - momentOf(50);
-    const out = html(request({ startedMs: from }), from);
+    const out = html(request(dito(50)));
     const row =
       /data-ai-work-progress-text="true"[^>]*class="([^"]*)"/
         .exec(out)?.[1]
@@ -200,9 +163,8 @@ describe("the bar of the last request", () => {
   });
 
   it("says in words how the request stands, for whoever hears the bar", () => {
-    const from = T0 - momentOf(50);
-    expect(html(request({ startedMs: from }), from)).toContain(
-      'aria-valuetext="50% do tempo estimado, em andamento"',
+    expect(html(request(dito(50)))).toContain(
+      'aria-valuetext="50% declarado, em andamento"',
     );
     expect(
       html(
@@ -221,55 +183,26 @@ describe("the bar of the last request", () => {
         status: "done",
         state: "respondido · falta validar",
         phase: "respondido_aguardando_validacao",
-        startedMs: T0 - 60_000,
+        ...dito(99),
       }),
-      T0 - 60_000,
     );
     expect(portao).toContain('data-ai-work-progress="held"');
     expect(portao).toContain(
-      'aria-valuetext="65% do tempo estimado, respondido · falta validar"',
+      'aria-valuetext="99% declarado, respondido · falta validar"',
     );
-    // A stop is not a delivery: held, with the words of how it stands.
-    const held = html(
-      request({
-        status: "stale",
-        state: "sem atividade",
-        startedMs: T0 - 3_600_000,
-      }),
-      T0 - 3_600_000,
-    );
-    expect(held).toContain('data-ai-work-progress="held"');
-    // An hour in, the curve reads 74.4% (progress.test.ts pins the same point).
-    expect(held).toContain(
-      'aria-valuetext="74% do tempo estimado, sem atividade"',
-    );
-    const failed = html(
-      request({ status: "error", state: "falhou", startedMs: T0 }),
-      T0,
-    );
-    expect(failed).toContain('data-ai-work-progress="held"');
-  });
-
-  it("the start is handed in resolved: the carimbo when the carimbos time it, else when the panel saw it", () => {
-    // The resolution lives in HeaderFacts; here a `from` of now reads 0.
-    expect(valueNow(html(request({ timed: false }), 0, 0))).toBe("0");
-    expect(
-      valueNow(html(request({ timed: true, startedMs: T0 }), T0, T0)),
-    ).toBe("0");
-    // A carimbo in the future (a clock that moved) reads the same as now.
-    expect(
-      valueNow(html(request({ startedMs: T0 + 60_000 }), T0 + 60_000, T0)),
-    ).toBe("0");
+    // Nothing declared: no value, no bar, and the words say so.
+    const mudo = html(request({ status: "stale", state: "sem atividade" }));
+    expect(mudo).toContain('data-ai-work-progress="undeclared"');
+    expect(mudo).toContain('aria-valuetext="sem estimativa, sem atividade"');
+    expect(mudo).not.toContain("aria-valuenow");
+    expect(visible(mudo)).toBe("");
   });
 
   it("the shape carries no color: the lime, the glow and the breathing are the tabs' own, in globals.css", () => {
     // Owner, 22/12: "uma barra verde limão pulsante igual ao símbolo dos
     // ícones nas abas". The CSS dresses the fill by its data attribute; the
     // component only draws the shape and the width.
-    const out = html(
-      request({ startedMs: T0 - momentOf(50) }),
-      T0 - momentOf(50),
-    );
+    const out = html(request(dito(50)));
     const fill =
       /data-ai-work-progress-fill="true"[^>]*class="([^"]*)"/
         .exec(out)?.[1]

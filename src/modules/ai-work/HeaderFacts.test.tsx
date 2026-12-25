@@ -28,7 +28,11 @@ type Props = {
   /** The owner's gates (card fix-typing-latency-0846); absent reads the
    * request's own, and a request nobody marked reads all open. */
   gates?: RequestGates | null;
-  onCloseGate?: (id: string, gate: RequestGateName) => void;
+  onCloseGate?: (
+    sessionId: string,
+    requestKey: string,
+    gate: RequestGateName,
+  ) => void;
 };
 
 const html = ({
@@ -40,11 +44,12 @@ const html = ({
 }: Props) =>
   renderToStaticMarkup(
     <HeaderFacts
-      lastRequest={lastRequest}
+      lastRequest={
+        lastRequest && gates ? { ...lastRequest, gates } : lastRequest
+      }
       attention={attention}
       palette={palette}
-      clock={() => at}
-      gates={gates}
+      now={at}
       onCloseGate={onCloseGate}
     />,
   );
@@ -59,12 +64,12 @@ const text = (markup: string) =>
 
 const request = (o: Partial<LastRequest> = {}): LastRequest => ({
   id: "main:4",
+  requestKey: "u:11223344-5566-4777-8899-aabbccddeeff",
+  sessionId: "0a1b2c3d-1a2b-4c3d-8e4f-001122334455",
   title: "conserta o cabeçalho do painel",
   state: "em andamento",
   phase: "em_andamento",
   status: "running",
-  startedMs: null,
-  timed: true,
   ...o,
 });
 
@@ -91,9 +96,9 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
     expect(out).toContain('data-ai-work-last-request-status="running"');
     expect(layerAt(out, "request")).toBeGreaterThan(-1);
     // A etiqueta e o estado numa linha, o pedido na de baixo, com a linha
-    // inteira para si; e na camada da barra, o 0% do primeiro instante.
+    // inteira para si; e, sem nada declarado, número nenhum.
     expect(text(out)).toBe(
-      "Última requisição: em andamento conserta o cabeçalho do painel 0%",
+      "Última requisição: em andamento conserta o cabeçalho do painel sem estimativa",
     );
   });
 
@@ -113,10 +118,10 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       );
       expect(out).toContain("Última requisição:");
     }
-    // A barra lê 0% no primeiro instante da aberta e 100% na fechada — e a
-    // fechada entrega a palavra da entrega.
+    // Sem declaração a aberta não tem número; a fechada lê 100% e a palavra
+    // da entrega.
     expect(text(open)).toBe(
-      "Última requisição: em andamento conserta o cabeçalho do painel 0%",
+      "Última requisição: em andamento conserta o cabeçalho do painel sem estimativa",
     );
     expect(text(closed)).toBe(
       "Última requisição: pronta conserta o cabeçalho do painel 100% pronta",
@@ -131,9 +136,9 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       }),
     });
     expect(text(portao)).toBe(
-      "Última requisição: respondido · falta validar conserta o cabeçalho do painel 0% falta validar",
+      "Última requisição: respondido · falta validar conserta o cabeçalho do painel falta validar",
     );
-    expect(portao).toContain('data-ai-work-progress="held"');
+    expect(portao).toContain('data-ai-work-progress="undeclared"');
   });
 
   it("os estados do pedido e o que a barra diz de cada um: 100 é só da entrega inteira", () => {
@@ -147,15 +152,13 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       const out = html({ lastRequest: request({ status, state }) });
       expect(out).toContain(`data-ai-work-last-request-status="${status}"`);
       expect(out).toContain(`data-ai-work-last-request-state="${state}"`);
-      // Contando de agora (sem carimbo utilizável), tudo lê 0 — e nenhum
-      // estado sozinho pinta o 100: ele é da entrega inteira, com os três
-      // portões fechados. O done com portão aberto nomeia o que falta na
-      // linha da estimativa, e nunca pinta 100.
+      // Nenhum estado sozinho escreve número: o 100 é da entrega inteira, e
+      // o resto é da AI. O done com portão aberto nomeia o que falta.
       expect(text(out)).toBe(
-        `Última requisição: ${state} conserta o cabeçalho do painel 0%${status === "done" ? " falta validar" : ""}`,
+        `Última requisição: ${state} conserta o cabeçalho do painel ${status === "done" ? "falta validar" : "sem estimativa"}`,
       );
       expect(out).toContain(
-        `data-ai-work-progress="${status === "running" ? "running" : "held"}"`,
+        'data-ai-work-progress="undeclared"',
       );
     }
     // A entrega inteira (os três portões) é o único caminho até o 100.
@@ -289,18 +292,28 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
         phase: "respondido_aguardando_validacao",
       }),
     });
-    expect(portao).toContain('data-ai-work-progress="held"');
+    expect(portao).toContain('data-ai-work-progress="undeclared"');
     expect(portao).not.toContain('style="width:100%"');
     expect(html({ lastRequest: null })).not.toContain("aria-valuenow");
   });
 
-  it("os portões abertos têm linha própria inteira: envolvem, não se esmagam e nada na sua estrada corta", () => {
+  it("pedido sem nome em disco não mostra botão de portão", () => {
+    const out = html({
+      lastRequest: request({
+        status: "done",
+        requestKey: undefined,
+      }),
+      onCloseGate: () => {},
+    });
+    expect(out).not.toContain("data-ai-work-gate");
+  });
+
+  it("os portões abertos têm linha própria inteira: não se esmagam e nada na sua estrada corta", () => {
     // Owner, 23/12: the print of the panel showed the three chips painted one
     // on top of the other, illegible — they shared the percent's clipped
     // layer in the build he runs. Here each chip is a whole button on the
-    // row's own full-width line: what does not fit wraps to the next line,
-    // never folds inside itself; and no clipper sits between the row and the
-    // eye (the percent's law, kept).
+    // row's own line, the last of the header, below the estimate (briefing of
+    // 23/12): the three fit the narrowest panel, and nothing clips them.
     const out = html({
       lastRequest: request({
         status: "done",
@@ -314,20 +327,20 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
     expect(
       out.slice(out.indexOf('data-ai-work-layer="progress"'), rowAt),
     ).not.toContain('data-ai-work-gates=""');
-    // The row is one, after the bar's line, before the estimate's.
+    // The row is one, after the bar's line and the estimate's.
     expect(rowAt).toBeGreaterThan(out.indexOf('data-ai-work-progress-text'));
-    expect(rowAt).toBeLessThan(layerAt(out, "estimate"));
+    expect(rowAt).toBeGreaterThan(layerAt(out, "estimate"));
     const row = /class="([^"]*)"/.exec(
       out.slice(rowAt, out.indexOf(">", rowAt)),
     )?.[1]?.split(/\s+/) ?? [];
     expect(row).toEqual(
-      expect.arrayContaining(["flex", "w-full", "flex-wrap", "items-center"]),
+      expect.arrayContaining(["flex", "h-5", "shrink-0", "items-center"]),
     );
     expect(row).not.toContain("overflow-hidden");
     // Three open gates, three whole buttons, only the open ones.
-    const buttons = [...out.matchAll(/<button[^>]*class="([^"]*)"[^>]*>/g)].map(
-      (m) => m[1].split(/\s+/),
-    );
+    const buttons = [
+      ...out.slice(rowAt).matchAll(/<button[^>]*class="([^"]*)"[^>]*>/g),
+    ].map((m) => m[1].split(/\s+/));
     expect(buttons).toHaveLength(3);
     for (const classes of buttons) {
       expect(classes).toEqual(
@@ -335,9 +348,11 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       );
       expect(classes).not.toContain("overflow-hidden");
     }
-    expect(text(out)).toContain("validar ✓");
-    expect(text(out)).toContain("entregar ✓");
-    expect(text(out)).toContain("testar ✓");
+    // Still to do: never the mark of a thing done.
+    expect(text(out)).not.toContain("✓");
+    expect(text(out)).toContain("○ validar");
+    expect(text(out)).toContain("○ entregar");
+    expect(text(out)).toContain("○ testar");
     // Gates closed by the person leave the screen: no row, no buttons. (The
     // parent hands the request's set as its own prop — AiWorkArea — so the
     // prop is what the row reads, as in life.)
@@ -352,55 +367,28 @@ describe("as três últimas camadas do cabeçalho: a última requisição, a % c
       onCloseGate: () => {},
     });
     expect(fechado).not.toContain("data-ai-work-gates");
-    expect(fechado).not.toContain("<button");
   });
 
-  it("a estimativa mora onde era o modelo: pronta em ~X, atualizando com o relógio; pronta na entrega; nada em parada", () => {
-    // Owner, 22/12: "uma estimativa de quanto tempo a requisição acima
-    // ficará pronta", updating as the request advances.
-    const timed = request({ startedMs: T0 });
-    // At the last knot of the curve the remaining time reads 1 h 4 min
-    // (progress.test.ts pins the same point), from the request's own carimbo.
-    const running = html({ lastRequest: timed, at: T0 + 11_296_000 });
-    expect(running).toContain('data-ai-work-estimate="pronta em ~1 h 4 min"');
-    expect(text(running)).toContain("pronta em ~1 h 4 min");
-    // The clock moved on: the words move with it (the same reading the bar draws).
-    expect(text(html({ lastRequest: timed, at: T0 + 490_300 }))).toContain(
-      "pronta em ~5 min",
+  it("o que a AI declarou: o resumo no lugar do pedido, a % e o prazo; parou, a % fica e o prazo sai", () => {
+    const declarado = { porcento: 40, fimMs: T0 + 20 * 60_000, atMs: T0 };
+    const anda = html({ lastRequest: request({ declarado }) });
+    expect(anda).toContain('style="width:40%"');
+    expect(anda).toContain(
+      'data-ai-work-estimate="pronta em ~20 min (até 12:20)"',
     );
-    // Delivered with the three gates closed: the word of the 100%. A reply
-    // alone (the gates open, the default) or a stop: nothing false is written.
     expect(
-      text(
-        html({
-          lastRequest: request({
-            status: "done",
-            state: "pronta",
-            phase: "pronta",
-            gates: { validacao: true, entrega: true, teste: true },
-          }),
-        }),
-      ),
-    ).toContain("pronta");
-    expect(
-      html({
-        lastRequest: request({
-          status: "done",
-          state: "respondido · falta validar",
-          phase: "respondido_aguardando_validacao",
-        }),
+      html({ lastRequest: request({ declarado }), at: T0 + 21 * 60_000 }),
+    ).toContain('data-ai-work-estimate="atrasou: era até 12:20"');
+    const parou = html({
+      lastRequest: request({
+        status: "stale",
+        state: "sem atividade",
+        declarado,
       }),
-    ).toContain('data-ai-work-estimate="falta validar"');
-    const held = html({
-      lastRequest: request({ status: "error", state: "falhou", startedMs: T0 }),
-      at: T0 + 60_000,
     });
-    expect(held).not.toContain("data-ai-work-estimate");
-    // The untimed mirror counts from when the panel saw it: no reading yet at
-    // that same instant, so it writes nothing (never more than the truth).
-    expect(html({ lastRequest: request({ timed: false }) })).not.toContain(
-      "data-ai-work-estimate",
-    );
+    expect(parou).toContain('data-ai-work-progress="held"');
+    expect(parou).toContain('style="width:40%"');
+    expect(parou).not.toContain("data-ai-work-estimate");
     expect(html({ lastRequest: null })).not.toContain("data-ai-work-estimate");
   });
 

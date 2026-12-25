@@ -24,13 +24,23 @@ import {
   ensureAllLeafAbas,
   newLeafKey,
   setLeafAba as setLeafAbaInTree,
-  setLeafResume as setLeafResumeInTree,
   siblingLeafOf,
   splitLeaf,
   swapLeafInDirection,
 } from "@/modules/terminal/lib/panes";
 import { disposeSession } from "@/modules/terminal/lib/useTerminalSession";
+import {
+  clearRecomecarErro,
+  forgetMissingAnchor,
+} from "@/modules/spaces/lib/claudeResumeBoot";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { liveLeaves } from "./liveSessions";
+import {
+  claimSession as applyClaimSession,
+  claudeGone as applyClaudeGone,
+  recomecar as applyRecomecar,
+  type SessionClaim,
+} from "./sessionOwner";
 
 // Matches the renderer slot pool size — over this we'd evict an active leaf.
 export const MAX_PANES_PER_TAB = 4;
@@ -58,6 +68,11 @@ export type TerminalTab = TabBase & {
    * pane's own events (a Claude in it, a new session of it) rewrite it.
    */
   sessao?: string;
+  /**
+   * A session this tab named and lost to another: only the notice that the
+   * conversation shows elsewhere. Memory only, never serialized.
+   */
+  sessaoCedida?: string;
 };
 
 export type EditorTab = TabBase & {
@@ -166,8 +181,6 @@ export type TabPatch = Partial<{
   url: string;
   /** Empty string resets a terminal tab to its cwd-derived name. */
   customTitle: string;
-  /** Session the terminal tab binds to (AI at Work). Terminal tabs only. */
-  sessao: string;
   overrideLanguage: string | null;
   /** Media tabs only, like the two below. */
   nome: string;
@@ -1199,7 +1212,6 @@ export function useTabs(initial?: Partial<TerminalTab>) {
               customTitle:
                 patch.customTitle === "" ? undefined : patch.customTitle,
             }),
-            ...(patch.sessao !== undefined && { sessao: patch.sessao }),
           };
         }
         if (x.kind === "preview") {
@@ -1267,22 +1279,6 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     });
   }, []);
 
-  /** Anchor (or clear) the Claude session id living in a leaf. Lives in the
-   * paneTree, not in a side store, so every persistence flush carries it. */
-  const setLeafResume = useCallback((leafId: number, resume: string | null) => {
-    setTabs((curr) => {
-      let changed = false;
-      const next = curr.map((t) => {
-        if (t.kind !== "terminal" || !hasLeaf(t.paneTree, leafId)) return t;
-        const paneTree = setLeafResumeInTree(t.paneTree, leafId, resume);
-        if (paneTree === t.paneTree) return t;
-        changed = true;
-        return { ...t, paneTree };
-      });
-      return changed ? next : curr;
-    });
-  }, []);
-
   /** Give a keyless leaf its tmux identity, persisted with the tree (lazy
    * path for leaves that reached the session layer without one). */
   const setLeafAba = useCallback((leafId: number, aba: string) => {
@@ -1297,6 +1293,32 @@ export function useTabs(initial?: Partial<TerminalTab>) {
       });
       return changed ? next : curr;
     });
+  }, []);
+
+  /** Settle one claim of a Claude session by the owner rule. The live
+   * snapshot is read before the update: inside setTabs the batch is already
+   * queued and every claim of one batch must judge the same state. */
+  const claimSession = useCallback((claim: SessionClaim) => {
+    const live = liveLeaves();
+    setTabs((curr) => applyClaimSession(curr, claim, live));
+  }, []);
+
+  /** The tab's claude ended: hand the tab back to its own session, when it
+   * has one, and keep the notice when it has none. */
+  const claudeGone = useCallback((leafId: number) => {
+    setTabs((curr) => applyClaudeGone(curr, leafId));
+  }, []);
+
+  /** The person's hand on the panel's button (etapa 2 do card 7): called
+   * only after the new conversation was actually typed into the pane — the
+   * pure rule erases the link then, and the leaf leaves the missing set.
+   * The click itself marks the restart first (noteRecomecando), so a double
+   * click never starts the conversation twice. */
+  const recomecar = useCallback((leafId: number, session: string) => {
+    setTabs((curr) => applyRecomecar(curr, leafId, session));
+    forgetMissingAnchor(leafId);
+    // The cure is whole: the leaf's failure phrase goes with the link.
+    clearRecomecarErro(leafId);
   }, []);
 
   const focusPane = useCallback((tabId: number, leafId: number) => {
@@ -1494,8 +1516,10 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     updateTab,
     selectByIndex,
     setLeafCwd,
-    setLeafResume,
     setLeafAba,
+    claimSession,
+    claudeGone,
+    recomecar,
     focusPane,
     focusNextPaneInTab,
     swapActivePaneInDirection,

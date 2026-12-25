@@ -33,6 +33,10 @@
  */
 import type { Theme } from "@/modules/theme";
 
+/** What every clickable thing of the panel wears: the hand, and a focus ring drawn inside, where no box clips it. */
+export const FOCO =
+  "cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary";
+
 export type Variant = "light" | "dark";
 
 export type PaletteRole =

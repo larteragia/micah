@@ -1,29 +1,28 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  liveLeaves,
+  noteLive,
+  resetLiveSessions,
+} from "@/modules/tabs/lib/liveSessions";
+import type { SessionClaim } from "@/modules/tabs/lib/sessionOwner";
+import {
   type HeaderReader,
   isKnownMaintenance,
   MAINTENANCE_PROMPT_MARKER,
   MAINTENANCE_PROMPT_PREFIX,
   pickRealSession,
 } from "./maintenanceSession";
+import { ORIGIN_LABEL, acceptedPick, type SessionPick } from "./sessionPick";
 import {
-  ORIGIN_LABEL,
-  reanchorDecision,
-  resolveSession,
-  type SessionPick,
-} from "./sessionPick";
-import {
-  anchorTarget,
   type ClaudeProcess,
   LIVE_RECHECK_MS,
   LIVE_WAIT_MS,
   LiveResolver,
-  pickLive,
-  pickWithMaintenance,
-  recentSessionOf,
+  recentSessionsOf,
   RESOLVE_RECHECK_MS,
   RESOLVE_RETRY_MS,
   ScopeResolver,
+  settleLive,
   type Timers,
 } from "./useSessionScope";
 
@@ -366,31 +365,6 @@ describe("LiveResolver", () => {
   });
 });
 
-describe("pickLive", () => {
-  it("only the session of the pane on screen outranks the anchor", () => {
-    expect(pickLive(null, 7)).toBeNull();
-    expect(pickLive({ leafId: 7, session: null, why: null }, 7)).toBeNull();
-    expect(
-      pickLive({ leafId: 7, session: "s", why: "live-recent" }, 8),
-    ).toBeNull();
-    expect(
-      pickLive({ leafId: 7, session: "s", why: "live-recent" }, null),
-    ).toBeNull();
-    expect(
-      pickLive({ leafId: 7, session: "s", why: "live-recent" }, 7),
-    ).toEqual({
-      session: "s",
-      why: "live-recent",
-    });
-    expect(
-      pickLive({ leafId: 7, session: "s", why: "live-process" }, 7),
-    ).toEqual({
-      session: "s",
-      why: "live-process",
-    });
-  });
-});
-
 describe("the memory extractor never takes the panel from real work", () => {
   const extractorHeader = () =>
     `${MAINTENANCE_PROMPT_PREFIX} /repo). ${MAINTENANCE_PROMPT_MARKER}:\n\n<trecho sintetico>`;
@@ -399,58 +373,49 @@ describe("the memory extractor never takes the panel from real work", () => {
     if (id.startsWith("real-")) return "pedido de trabalho real";
     return null;
   };
+  const bound = (session: string): SessionPick => {
+    // The pick of a bound tab is its accepted state (etapa 2): the directory
+    // no longer decides, so the extractor scenario runs on the binding.
+    const none = { session: null, why: "none" } satisfies SessionPick;
+    return acceptedPick({
+      tabId: 7,
+      cedida: null,
+      bound: session,
+      anchored: none,
+      needsTui: false,
+      tui: null,
+      cwd: "/repo",
+    });
+  };
 
-  it("with the extractor newest and real work present, the panel follows the real session", async () => {
-    const t = fakeTimers();
-    // The listing, newest first, extractor on top.
-    const lookup = async () =>
-      pickRealSession(
+  it("with the extractor newest and real work present, the bound real session shows amarrada", async () => {
+    // The listing itself keeps dropping the extractor: the real one is picked,
+    // and the extractor stays known maintenance for the pick.
+    expect(
+      await pickRealSession(
         [{ session_id: "ext-1" }, { session_id: "real-1" }],
         read,
-      );
-    const r = new ScopeResolver(lookup, t.timers);
-    r.start("/repo");
-    await flush();
-    expect(r.getSnapshot()).toEqual({
-      session: "real-1",
-      forCwd: "/repo",
-      resolving: false,
-    });
-    const pick = pickWithMaintenance(
-      resolveSession(
-        { session: null, why: "none" },
-        { session: r.getSnapshot().session, forCwd: "/repo" },
-        "/repo",
       ),
-    );
-    expect(pick).toEqual({ session: "real-1", why: "auto-recent" });
+    ).toBe("real-1");
     expect(isKnownMaintenance("ext-1")).toBe(true);
+    // The listing order no longer decides anything: the tab bound to the
+    // real work keeps it.
+    expect(bound("real-1")).toEqual({ session: "real-1", why: "amarrada" });
   });
 
   it("with nothing but the extractor, it shows as maintenance, never as work, and anchors nothing", async () => {
-    const t = fakeTimers();
-    const lookup = async () => pickRealSession([{ session_id: "ext-2" }], read);
-    const r = new ScopeResolver(lookup, t.timers);
-    r.start("/repo");
-    await flush();
-    const base = resolveSession(
-      { session: null, why: "none" },
-      { session: r.getSnapshot().session, forCwd: "/repo" },
-      "/repo",
+    expect(await pickRealSession([{ session_id: "ext-2" }], read)).toBe(
+      "ext-2",
     );
-    expect(base).toEqual({ session: "ext-2", why: "auto-recent" });
-    const pick = pickWithMaintenance(base);
+    const pick = bound("ext-2");
     expect(pick).toEqual({ session: "ext-2", why: "maintenance" });
     expect(ORIGIN_LABEL[pick.why]).toBe("manutenção de memória");
-    // Only a live why rewrites an anchor: maintenance replaces it, so the
-    // housekeeping never anchors a pane, even alone in the directory.
-    expect(anchorTarget(pick)).toBeNull();
-    const live = pickLive(
-      { leafId: 7, session: "ext-2", why: "live-recent" },
-      7,
-    );
-    if (live === null) throw new Error("pickLive devolveu null");
-    expect(anchorTarget(pickWithMaintenance(live))).toBeNull();
+    // Housekeeping claims nothing, even alone in the directory.
+    const claimSession = vi.fn();
+    settleLive({ leafId: 7, session: "ext-2", why: "live-recent" }, new Map(), {
+      claimSession,
+    });
+    expect(claimSession).not.toHaveBeenCalled();
   });
 
   it("born between two polls, the extractor does not switch the panel nor rewrite the anchor", async () => {
@@ -483,18 +448,19 @@ describe("the memory extractor never takes the panel from real work", () => {
     });
     expect(told).toBe(1);
     expect(isKnownMaintenance("ext-3")).toBe(true);
-    // The anchor keeps the real session; the extractor never anchors.
-    const live = pickLive(r.getSnapshot(), 7);
-    if (live === null) throw new Error("pickLive devolveu null");
-    expect(anchorTarget(pickWithMaintenance(live))).toBe("real-3");
-    expect(anchorTarget({ session: "ext-3", why: "maintenance" })).toBeNull();
+    // The claim is for the real session, never for the extractor.
+    const claimSession = vi.fn();
+    settleLive(r.getSnapshot(), new Map(), { claimSession });
+    expect(claimSession.mock.calls).toEqual([
+      [{ leafId: 7, session: "real-3", proof: "palpite" }],
+    ]);
   });
 });
 
 describe("a session another pane's live claude drives never feeds this panel", () => {
-  it("the automatic match asks the host to drop live-claimed sessions", async () => {
+  it("the watch's listing asks the host to drop live-claimed sessions", async () => {
     invoke.mockResolvedValue([]);
-    await expect(recentSessionOf("/repo")).resolves.toBeNull();
+    await expect(recentSessionsOf("/repo")).resolves.toEqual([]);
     expect(invoke).toHaveBeenCalledWith(
       "claude_sessions_recent",
       expect.objectContaining({ cwd: "/repo", excludeLive: true }),
@@ -541,35 +507,35 @@ describe("a session another pane's live claude drives never feeds this panel", (
       session: null,
       why: null,
     });
-    expect(pickLive(liveA.getSnapshot(), 9)).toBeNull();
-    // The pane whose claude is alive keeps following it over anything.
-    expect(pickLive(liveA.getSnapshot(), 7)).toEqual({
-      session: "s-outro",
-      why: "live-process",
-    });
   });
 
-  it("with the live-claimed session dropped by the host, the dead pane falls to its own anchor", async () => {
-    const t = fakeTimers();
-    // The listing the host returns already comes exclusion-clean: the
-    // session the sibling pane's claude drives never reaches this lookup.
-    const r = new ScopeResolver(async () => null, t.timers);
-    r.start("/repo");
-    await flush();
-    const auto = r.getSnapshot();
+  it("with no claude of its own and no anchor, the pane shows none, never the sibling's session", () => {
     const anchored = {
       session: "s-propria",
       why: "single-anchored",
     } satisfies SessionPick;
     expect(
-      resolveSession(
+      acceptedPick({
+        tabId: 9,
+        cedida: null,
+        bound: null,
         anchored,
-        auto.forCwd === null
-          ? null
-          : { session: auto.session, forCwd: auto.forCwd },
-        "/repo",
-      ),
+        needsTui: false,
+        tui: null,
+        cwd: "/repo",
+      }),
     ).toEqual(anchored);
+    expect(
+      acceptedPick({
+        tabId: 9,
+        cedida: null,
+        bound: null,
+        anchored: { session: null, why: "none" },
+        needsTui: false,
+        tui: null,
+        cwd: "/repo",
+      }),
+    ).toEqual({ session: null, why: "none" });
   });
 });
 
@@ -609,14 +575,15 @@ describe("the session the harness's registry says the CLI drives outranks what t
     // Nothing new to say on the next ask.
     await t.advance(LIVE_RECHECK_MS);
     expect(told).toBe(1);
-    // The anchor of the pane and the re-binding of a bound tab (bound to the
-    // auditor's session, as the tab of 21/12 was) follow it: ids are uuids there.
-    const live = pickLive(r.getSnapshot(), 7);
-    if (live === null) throw new Error("pickLive devolveu null");
-    expect(anchorTarget(live)).toBe("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
-    expect(reanchorDecision("22222222-3333-4444-5555-666666666666", live)).toBe(
-      "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-    );
+    // The pane claims it with the proof of a process.
+    const claimSession = vi.fn();
+    settleLive(r.getSnapshot(), new Map(), { claimSession });
+    expect(claimSession).toHaveBeenCalledWith({
+      leafId: 7,
+      session: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      proof: "processo",
+    });
+    noteLive(7, null, "pty");
   });
 
   it("the registry wins over the command line: a session resumed inside the TUI is the one followed", async () => {
@@ -713,5 +680,112 @@ describe("the session the harness's registry says the CLI drives outranks what t
       session: "sessao-escrita",
       why: "live-recent",
     });
+  });
+});
+
+describe("settleLive: a claim is made of an answer, never of what is on screen", () => {
+  const X = "0a1b2c3d-1a2b-4c3d-8e4f-001122334455";
+  const Y = "11223344-5566-4777-8899-aabbccddeeff";
+  const setup = () => {
+    resetLiveSessions();
+    const claims: SessionClaim[] = [];
+    const gone: number[] = [];
+    const noted = new Map<number, string>();
+    const say = (
+      session: string | null,
+      why: "live-process" | "live-recent" | null = session === null
+        ? null
+        : "live-process",
+    ) =>
+      settleLive({ leafId: 11, session, why }, noted, {
+        claimSession: (claim) => claims.push(claim),
+        claudeGone: (leafId) => gone.push(leafId),
+      });
+    return { claims, gone, say };
+  };
+
+  it("the process is noted and claimed, and asks again at every answer", () => {
+    const { claims, say } = setup();
+    say(X.toUpperCase());
+    say(X);
+    expect(liveLeaves().get(11)).toBe(X);
+    expect(claims).toEqual([
+      { leafId: 11, session: X, proof: "processo" },
+      { leafId: 11, session: X, proof: "processo" },
+    ]);
+  });
+
+  it("the claude that ended leaves no live proof behind", () => {
+    const { gone, say } = setup();
+    say(X);
+    say(null);
+    expect(liveLeaves().has(11)).toBe(false);
+    expect(gone).toEqual([11]);
+    say(null);
+    expect(gone).toEqual([11]);
+  });
+
+  it("a proof this reader did not write is not its to erase", () => {
+    const { gone, say } = setup();
+    noteLive(11, X, "pty");
+    say(null);
+    expect(liveLeaves().get(11)).toBe(X);
+    say(X);
+    noteLive(11, Y, "pty");
+    say(null);
+    expect(liveLeaves().get(11)).toBe(Y);
+    expect(gone).toEqual([]);
+  });
+
+  it("what the CLI wrote is a guess: claimed, never noted", () => {
+    const { claims, say } = setup();
+    say(X, "live-recent");
+    expect(liveLeaves().size).toBe(0);
+    expect(claims).toEqual([{ leafId: 11, session: X, proof: "palpite" }]);
+  });
+
+  it("memory housekeeping claims nothing", async () => {
+    const { claims, say } = setup();
+    await pickRealSession(
+      [{ session_id: Y }],
+      async () =>
+        `${MAINTENANCE_PROMPT_PREFIX} /repo). ${MAINTENANCE_PROMPT_MARKER}`,
+    );
+    expect(isKnownMaintenance(Y)).toBe(true);
+    say(Y);
+    expect(claims).toEqual([]);
+  });
+
+  it("the resolver tells every answer, and never a lookup that failed", async () => {
+    const t = fakeTimers();
+    let fail = false;
+    const r = new LiveResolver(
+      {
+        process: async () => {
+          if (fail) throw new Error("sem resposta");
+          return {
+            pid: 1,
+            session: null,
+            driving: X,
+            config_dir: null,
+            started_ms: 0,
+          };
+        },
+        written: async () => null,
+      },
+      t.timers,
+    );
+    const heard: (string | null)[] = [];
+    r.onAnswer = (answer) => heard.push(answer.session);
+    r.start(11, "/repo");
+    await flush();
+    await t.advance(LIVE_RECHECK_MS);
+    await flush();
+    expect(heard).toEqual([X, X]);
+    fail = true;
+    await t.advance(LIVE_RECHECK_MS);
+    await flush();
+    expect(heard).toEqual([X, X]);
+    r.stop();
   });
 });

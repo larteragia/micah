@@ -23,8 +23,9 @@
  * shows the last three). No list of the other tabs: the owner asked for "o nome da
  * aba respectiva apenas e não de todas" (19/12).
  *
- * "Sendo feito agora" is 300 px tall, empty or full (owner, 20/12 00:10),
- * and holds what is in execution: the calls still waiting, the sub-agents
+ * "Em segundo plano" is 200 px tall, empty or full (briefing, 23/12), like the
+ * header, "Requisições" and "Modificações"; "Feito" takes what is left. It
+ * holds what is in execution: the calls still waiting, the sub-agents
  * that are working or that ended their turn waiting for a command of their
  * own in the background, and the work the session itself left in the
  * background (lib/workers.ts: a command the harness still has out, an AI
@@ -38,10 +39,24 @@
 
 import { cn } from "@/lib/utils";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import {
+  missingAnchors,
+  ressonarAncorasAusentes,
+} from "@/modules/spaces/lib/claudeResumeBoot";
 import type { TabWork } from "@/modules/tabs/lib/tabGlow";
+import { semaforo } from "@/modules/tabs/lib/semaforo";
+import { useRespostaPessoaStore } from "@/modules/tabs/lib/respostaPessoa";
 import { useTabWorkStore } from "@/modules/tabs/lib/tabWorkStore";
-import { useRequestGatesStore } from "@/modules/ai-work/lib/requestGates";
-import { ptyIdForLeaf, useAgentActivityStore } from "@/modules/terminal";
+import { useAtencaoStore } from "./lib/atencao";
+import {
+  gatesOf,
+  useRequestGatesStore,
+} from "@/modules/ai-work/lib/requestGates";
+import {
+  ptyIdForLeaf,
+  tabAgentStatus,
+  useAgentActivityStore,
+} from "@/modules/terminal";
 import { useTheme } from "@/modules/theme";
 import {
   Alert01Icon,
@@ -59,7 +74,6 @@ import {
   Globe02Icon,
   HourglassIcon,
   Link01Icon,
-  Loading03Icon,
   Notebook01Icon,
   PencilEdit01Icon,
   Robot01Icon,
@@ -67,6 +81,7 @@ import {
   Search01Icon,
   SearchList01Icon,
   SentIcon,
+  Settings01Icon,
   StopCircleIcon,
   Task01Icon,
   TaskAdd01Icon,
@@ -88,35 +103,57 @@ import {
   useState,
 } from "react";
 import { HeaderFacts } from "./HeaderFacts";
-import { agentNamesFor } from "./lib/agentNames";
+import { Blocos, Leitor, SaidaDaTarefa } from "./Leitor";
+import { useAgentNames } from "./lib/agentNames";
 import { mergeStages } from "./lib/globalWorkers";
+import { linhasDeComando, type CmdRow } from "./lib/mudancas";
 import { useCavaloMirrorSync } from "./lib/cavaloSync";
-import { formatClock, runningFor, SAO_PAULO_TZ } from "./lib/clock";
+import { formatClock, quietFor, runningFor, SAO_PAULO_TZ } from "./lib/clock";
+import { type Nota, notaDe, notaTexto } from "./lib/declaracao";
 import { type Stage, shortAgent, stageAction, type WorkItem } from "./lib/fold";
-import { headerFacts, REQUEST_STATE } from "./lib/header";
+import { headerFacts, lastRequestOf, requestRowWord } from "./lib/header";
+import { type Alvo, leituraDoCabecalho, leituraDoItem } from "./lib/leitura";
+import { requestReading } from "./lib/requestReading";
 import {
-  clipDone,
+  editRowsFrom,
+  localizar,
+  type EditRow,
+  type Leitura,
+  type Stat,
+} from "./lib/localizar";
+import { currentWorkspaceEnv } from "@/modules/workspace";
+import {
+  type Altura,
+  clipDoneGroups,
   displayTitle,
   epochOf,
+  type FeitoGroup,
+  faixaDeAltura,
+  feitoGroups,
+  lastDoneKey,
   newestAskedFirst,
   newestOnTop,
-  newestTouchedFirst,
   splitZones,
   type TopItem,
   topKey,
   type Zone,
 } from "./lib/layout";
 import { realSessions } from "./lib/maintenanceSession";
-import { type Palette, type PaletteRole, paletteFor } from "./lib/palette";
+import {
+  FOCO,
+  type Palette,
+  type PaletteRole,
+  paletteFor,
+} from "./lib/palette";
 import { sectionCollapsed, writeSectionCollapsed } from "./lib/sections";
-import { isCavaloTuiTab, projectLabel } from "./lib/sessionPick";
+import { isCavaloTuiTab, offeredSessions } from "./lib/sessionPick";
 import { onStageRows } from "./lib/stageCard";
 import {
   type RecentSession,
   type TabScope,
   useSessionScope,
 } from "./lib/useSessionScope";
-import { useWorkFeed } from "./lib/useWorkFeed";
+import { EMPTY_FEED, useWorkFeed } from "./lib/useWorkFeed";
 
 /**
  * `scope` is the tab the panel is about, and the only tab it is told of: no
@@ -134,6 +171,9 @@ export type AiWorkAreaProps = {
 /** Rows on screen at once; the rest behind one click. A very long session
  * must not pay for thousands of DOM nodes nobody is looking at. */
 const RENDER_LIMIT = 500;
+/** The one "show the earlier ones" button, Feito's as much as Modificações' (U9). */
+const BOTAO_MAIS =
+  "mt-1 w-full cursor-pointer rounded-md px-2 py-1.5 text-left text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary";
 /** How long a binding move stays on screen. */
 const AVISO_MS = 12000;
 /** How long an arriving row blinks. */
@@ -191,7 +231,7 @@ const STAGE_ROLE: Record<
 const STAGE_TEXT: Record<Stage["status"], string> = {
   running: "em andamento",
   done: "concluído",
-  error: "erro",
+  error: "falhou",
   interrupted: "interrompido",
   stale: "sem atividade",
 };
@@ -203,9 +243,16 @@ const STAGE_TEXT: Record<Stage["status"], string> = {
  */
 const STAGE_WAITING = "em segundo plano";
 
-/** "sem atividade há N h": whole hours, said by the row and by the card. */
-const staleText = (hours: number | undefined): string =>
-  `${STAGE_TEXT.stale} há ${hours ?? 1} h`;
+/**
+ * Why a work is not running: its process is gone and nothing announced it, or
+ * nothing on this machine can say. A request only counts its silence.
+ */
+const staleText = (work: Partial<WorkItem>): string =>
+  work.unproved
+    ? "sem como confirmar"
+    : work.kind === "prompt"
+      ? `${STAGE_TEXT.stale} há ${work.staleHours ?? 1} h`
+      : "encerrou sem aviso";
 
 /** A 20px rounded badge with an icon on a tint. */
 function Badge({ tone, icon }: { tone: string; icon: IconSvgElement }) {
@@ -232,7 +279,7 @@ function StateIcon({
   if (status === "running")
     return (
       <HugeiconsIcon
-        icon={Loading03Icon}
+        icon={Settings01Icon}
         size={13}
         className={cn(
           "motion-reduce:animate-none animate-spin",
@@ -260,73 +307,70 @@ function StateIcon({
 function Selo({
   tone,
   icon,
+  titulo,
   children,
 }: {
   tone: string;
   icon: IconSvgElement;
+  /** Set: the word goes to title and aria-label, only the icon is drawn (U11). */
+  titulo?: string;
   children: ReactNode;
 }) {
   return (
     <span
+      title={titulo}
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-px text-[11px] font-medium",
+        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-px text-[11px] font-medium",
+        titulo === undefined ? "px-1.5" : "px-1",
         tone,
       )}
     >
-      <HugeiconsIcon icon={icon} size={12} />
-      {children}
+      <HugeiconsIcon
+        icon={icon}
+        size={12}
+        role={titulo === undefined ? undefined : "img"}
+        aria-label={titulo}
+      />
+      {titulo === undefined ? children : null}
     </span>
   );
 }
 
-/** Entrance and exit of a call, short and with secrets masked. */
-function Detail({ item, palette }: { item: WorkItem; palette: Palette }) {
-  const block = (label: string, text: string): ReactNode =>
-    text ? (
-      <div className="mt-1.5">
-        <div className={cn("text-[11px] font-semibold", palette.meta)}>
-          {label}
-        </div>
-        <pre
-          className={cn(
-            "mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/60 p-2 font-mono text-[11px] leading-relaxed text-foreground",
-            palette.inset,
-          )}
-        >
-          {text}
-        </pre>
-      </div>
-    ) : null;
+/** "calado há 2 h 05": alive, and with nothing new since. */
+function Calado({
+  palette,
+  children,
+}: {
+  palette: Palette;
+  children: string;
+}) {
   return (
-    <div className="px-2 pb-2 pl-10">
-      {block("Entrada", item.input)}
-      {block("Saída", item.output)}
-    </div>
+    <span data-ai-work-calado={children} className="shrink-0">
+      <Selo tone={palette.pill} icon={HourglassIcon}>
+        {children}
+      </Selo>
+    </span>
   );
 }
 
 /** One action of the session, the same row in a zone and on a stage. */
 function Row({
   item,
-  open,
   background,
   now,
   onActivate,
   palette,
 }: {
   item: WorkItem;
-  open: boolean;
   background: boolean;
   /** The clock the times are read against, to know which day is today. */
   now: number;
   onActivate: (item: WorkItem, ctrl: boolean) => void;
   palette: Palette;
 }) {
-  const expandable = item.kind === "tool" && !item.file;
   const running = item.status === "running";
   const interrupted = item.status === "interrupted";
   const stale = item.status === "stale";
-  const rowRef = useRef<HTMLDivElement | null>(null);
   const badge =
     item.kind === "prompt"
       ? "bg-primary/10 text-primary"
@@ -340,12 +384,6 @@ function Row({
               ? palette.stale.badge
               : palette.neutralBadge;
 
-  // The detail opens under the row: bring the whole of it into view, or
-  // a row near the end would open half outside the list.
-  useEffect(() => {
-    if (open) rowRef.current?.scrollIntoView({ block: "nearest" });
-  }, [open]);
-
   // A row that just landed blinks once: the eye finds the arrival without
   // reading. prefers-reduced-motion turns it off with the class.
   const [fresh, setFresh] = useState(true);
@@ -355,10 +393,11 @@ function Row({
   }, []);
 
   const timer = running ? runningFor(now - (epochOf(item.ts) ?? now)) : "";
+  const quiet =
+    running && item.kind === "tool" ? quietFor(item.quietSince, now) : "";
 
   return (
     <div
-      ref={rowRef}
       data-ai-work-item={item.tool ?? item.kind}
       data-ai-work-status={item.status}
       data-ai-work-ts={item.ts ?? ""}
@@ -375,7 +414,7 @@ function Row({
         type="button"
         onClick={(e) => onActivate(item, e.ctrlKey || e.metaKey)}
         title={item.file?.path ?? item.title}
-        className="flex h-[30px] w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        className="flex h-[30px] w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
       >
         <Badge tone={badge} icon={typeIcon(item)} />
         <span
@@ -397,6 +436,7 @@ function Row({
             {timer}
           </span>
         ) : null}
+        {quiet !== "" ? <Calado palette={palette}>{quiet}</Calado> : null}
         {item.change ? (
           <span className="flex shrink-0 gap-1.5 text-[11px] font-semibold tabular-nums">
             <span className={palette.done.text}>+{item.change.added}</span>
@@ -408,9 +448,14 @@ function Row({
             {STAGE_TEXT.interrupted}
           </Selo>
         ) : null}
+        {item.status === "error" && item.backgroundTask !== undefined ? (
+          <span className={cn("shrink-0 text-[11px]", palette.error.text)}>
+            {STAGE_TEXT.error}
+          </span>
+        ) : null}
         {stale ? (
           <Selo tone={palette.stale.pill} icon={HourglassIcon}>
-            {staleText(item.staleHours)}
+            {staleText(item)}
           </Selo>
         ) : null}
         <span className={cn("shrink-0 text-[11px] tabular-nums", palette.meta)}>
@@ -423,15 +468,7 @@ function Row({
             <StateIcon status={item.status} palette={palette} />
           ) : null}
         </span>
-        {expandable ? (
-          <HugeiconsIcon
-            icon={open ? ArrowDown01Icon : ArrowRight01Icon}
-            size={14}
-            className={cn("shrink-0", palette.meta)}
-          />
-        ) : null}
       </button>
-      {open ? <Detail item={item} palette={palette} /> : null}
     </div>
   );
 }
@@ -440,13 +477,19 @@ function Row({
 function StageCard({
   stage,
   name,
+  nota,
+  owner,
   now,
   onPeek,
   palette,
 }: {
   stage: Stage;
-  /** The curated name of the sub-agent (list[hash(id) % N]). */
+  /** The name the app gave it at birth; null until it answers. */
   name: string | null;
+  /** The grade the host gave it. */
+  nota?: Nota;
+  /** The name of the sub-agent that launched this command, when one did. */
+  owner?: string;
   /** The clock the times are read against, to know which day is today. */
   now: number;
   /** Opens the card's rows in the side visualization. */
@@ -483,6 +526,8 @@ function StageCard({
           ) ?? now),
       )
     : "";
+  const quiet =
+    running || stage.unproved ? quietFor(stage.quietSince, now) : "";
 
   return (
     <div
@@ -507,7 +552,7 @@ function StageCard({
         type="button"
         onClick={onPeek}
         title={[stage.title, stage.model].filter(Boolean).join(" · ")}
-        className="flex w-full cursor-pointer items-start gap-2 px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        className="flex w-full cursor-pointer items-start gap-2 px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
       >
         <span className="mt-px">
           {/* A task is a command at work; an agent, a sub-agent or an executor, wears the robot. */}
@@ -539,7 +584,7 @@ function StageCard({
               </Selo>
             ) : stage.status === "stale" ? (
               <Selo tone={palette.stale.pill} icon={HourglassIcon}>
-                {staleText(stage.staleHours)}
+                {staleText({ unproved: stage.unproved })}
               </Selo>
             ) : (
               <span
@@ -574,12 +619,22 @@ function StageCard({
           ) : null}
           <span
             className={cn(
-              "flex min-w-0 items-center gap-1.5 text-[11px] tabular-nums",
+              "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums",
               palette.meta,
             )}
           >
+            {owner !== undefined ? (
+              <>
+                <span data-ai-work-owner={owner}>de {owner}</span>
+                {worker?.kind === "task" && since === "" ? null : (
+                  <span aria-hidden="true">·</span>
+                )}
+              </>
+            ) : null}
             {worker?.kind === "task" ? null : (
-              <span>{stage.items.length} ações</span>
+              <span>
+                {stage.items.length} {stage.items.length === 1 ? "ação" : "ações"}
+              </span>
             )}
             {since !== "" ? (
               <>
@@ -600,6 +655,19 @@ function StageCard({
                 ) : (
                   <span data-ai-work-timer>{since}</span>
                 )}
+              </>
+            ) : null}
+            {quiet !== "" ? <Calado palette={palette}>{quiet}</Calado> : null}
+            {nota !== undefined && !running ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  data-ai-work-nota={nota.nota}
+                  title={nota.motivo}
+                  className={cn("font-semibold", palette.title)}
+                >
+                  {notaTexto(nota)}
+                </span>
               </>
             ) : null}
             {added > 0 || removed > 0 ? (
@@ -644,15 +712,12 @@ function StageCard({
 function PeekRows({
   stage,
   clock,
-  expanded,
   activate,
   palette,
 }: {
   stage: Stage;
   /** The clock the times are read against. */
   clock: number;
-  /** The id of the row currently unfolded, if any. */
-  expanded: string | null;
   /** Opens the row's detail: the same `Row.onActivate` every list hands over. */
   activate: (item: WorkItem, ctrl: boolean) => void;
   palette: Palette;
@@ -664,7 +729,6 @@ function PeekRows({
         <Row
           key={item.id}
           item={item}
-          open={expanded === item.id}
           background
           now={clock}
           onActivate={activate}
@@ -748,7 +812,7 @@ export function Section({
                 writeSectionCollapsed(sectionKey, next);
               }}
               className={cn(
-                "ml-auto flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                "ml-auto flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary",
                 palette.metaSurface,
               )}
             >
@@ -781,18 +845,16 @@ export function Section({
 /** One request of the owner, with its honest state and its check. */
 function ReqRow({
   item,
-  open,
   now,
   onActivate,
   palette,
 }: {
   item: WorkItem;
-  open: boolean;
   now: number;
   onActivate: (item: WorkItem, ctrl: boolean) => void;
   palette: Palette;
 }) {
-  const done = item.status === "done";
+  const done = item.status === "done" && item.unanswered !== true;
   const failed = item.status === "error";
   return (
     <div
@@ -803,7 +865,7 @@ function ReqRow({
         type="button"
         onClick={(e) => onActivate(item, e.ctrlKey || e.metaKey)}
         title={item.title}
-        className="flex h-[26px] w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        className="flex h-[26px] w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
       >
         <span
           className={cn(
@@ -819,8 +881,8 @@ function ReqRow({
           {failed ? <HugeiconsIcon icon={Cancel01Icon} size={11} /> : null}
           {item.status === "running" ? (
             <HugeiconsIcon
-              icon={Loading03Icon}
-              size={11}
+              icon={Settings01Icon}
+              size={13}
               className={cn(
                 palette.running.text,
                 "motion-reduce:animate-none animate-spin",
@@ -845,13 +907,18 @@ function ReqRow({
           {displayTitle(item)}
         </span>
         <span className={cn("shrink-0 text-[11px]", palette.meta)}>
-          {REQUEST_STATE[item.status] ?? item.status}
+          {/* Field by field: the feed settles a request in place, and the
+              compiler would keep the old word for the same `item`. */}
+          {requestRowWord({
+            status: item.status,
+            bgPending: item.bgPending,
+            unanswered: item.unanswered,
+          })}
         </span>
         <span className={cn("shrink-0 text-[11px] tabular-nums", palette.meta)}>
           <span data-ai-work-clock>{formatClock(epochOf(item.ts), now)}</span>
         </span>
       </button>
-      {open ? <Detail item={item} palette={palette} /> : null}
     </div>
   );
 }
@@ -867,10 +934,10 @@ function Empty({
 }) {
   return (
     <div
-      className="flex flex-1 flex-col items-center justify-center gap-1 px-6 py-10 text-center"
+      className="flex flex-1 flex-col items-center justify-center gap-1 px-6 py-4 text-center group-data-[ai-work-altura=baixa]/painel:justify-start"
       data-ai-work-empty={title}
     >
-      <span className="mb-2 flex h-14 w-14 items-center justify-center rounded-full bg-accent">
+      <span className="mb-2 flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-accent group-data-[ai-work-altura=baixa]/painel:hidden">
         <HugeiconsIcon
           icon={Comment01Icon}
           size={26}
@@ -908,6 +975,10 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
     sessionId: pick.session,
     onWork,
   });
+  // A frame where the feed still holds the session the tab had before the
+  // rule moved it shows nothing: the accepted state is the pick, and the
+  // rows of a conversation that is no longer this tab's never appear.
+  const view = feed.sessionId === pick.session ? feed : EMPTY_FEED;
   // The box "Em segundo plano" is the tab's own (owner, 23/12: "cada aba tem
   // seu próprio AI at work"; "aparecer apenas o da aba respectiva aberta"):
   // the global watch of the other sessions is no longer mounted — the fold
@@ -919,7 +990,15 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   // Precisa de você: the same source the tab icon reads (agent-signal), so
   // the header says one truth about the tab's agents.
   const phases = useAgentActivityStore((s) => s.phases);
-  const attentionPtyIds = useMemo(
+  const agents = useAgentActivityStore((s) => s.agents);
+  // The tab's ptys are read at the moment the signal is judged, never cached
+  // apart from it: the registry lives outside React (ptyIdForLeaf), and a memo
+  // keyed only on the leaves froze an empty list when the pty was born after
+  // the panel (the boot of etapa 2b) — the signal arrived at the right pty and
+  // the button stayed dark, because no change of the leaves ever re-read it.
+  // Inside these memos, each change of phases/agents — the signal itself —
+  // reads the registry again: no new clock, no re-read per terminal byte.
+  const ptysDaAba = useCallback(
     () =>
       scope.visibleLeafIds
         .map((leafId) => ptyIdForLeaf(leafId))
@@ -927,17 +1006,54 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
     [scope.visibleLeafIds],
   );
   const attention = useMemo(
-    () => attentionPtyIds.some((id) => phases[id] === "attention"),
-    [attentionPtyIds, phases],
+    () => ptysDaAba().some((id) => phases[id] === "attention"),
+    [ptysDaAba, phases],
+  );
+  // The same signal the tile answers to (AX2, H11): the panel's semaphore
+  // judges by the detector's word, not by silence.
+  const signalDaAba = useMemo(
+    () => tabAgentStatus(phases, agents, ptysDaAba()).state,
+    [phases, agents, ptysDaAba],
   );
   const mirrorState = useCavaloMirrorSync(active, mirror);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [alvo, setAlvo] = useState<Alvo | null>(null);
   const [showAll, setShowAll] = useState(false);
+  // Modificações inteiras, sobre o mesmo clique do Feito (U9).
+  const [tudoMod, setTudoMod] = useState(false);
+  const [altura, setAltura] = useState<Altura>("media");
+  const rolagemRef = useRef<HTMLDivElement | null>(null);
+  // Not a container query: under the app's CSS zoom WebKitGTK compares the
+  // painted height, Chromium the logical one. clientHeight is logical in both.
+  useEffect(() => {
+    const node = rolagemRef.current;
+    if (!node) return;
+    const medir = () => setAltura(faixaDeAltura(node.clientHeight));
+    medir();
+    const observer = new ResizeObserver(medir);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const [peek, setPeek] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [searchIdx, setSearchIdx] = useState(0);
   const [pendingNew, setPendingNew] = useState(0);
+  // Grupos do Feito recolhidos, pela chave estável do pedido (requestKey):
+  // em memória, não sobrevive a reabrir o painel — declarado no card 6.
+  const [recolhidos, setRecolhidos] = useState<ReadonlySet<string>>(new Set());
+  const toggleGroup = useCallback((key: string) => {
+    setRecolhidos((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+  // Linhas de edição cujo clique achou o arquivo apagado ou movido.
+  const [apagados, setApagados] = useState<ReadonlySet<string>>(new Set());
+  // O aviso que o Leitor do pedido diz ("apagado ou movido"), junto do id do
+  // item que o abriu: outro Leitor nasce sem aviso nenhum.
+  const [aviso, setAviso] = useState<{ id: string; texto: string } | null>(null);
   const cavaloTui = isCavaloTuiTab(scope.tabTitle, pick.why);
   const peekBodyRef = useRef<HTMLDivElement | null>(null);
   const peekFollowRef = useRef(true);
@@ -969,18 +1085,21 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   }, [active]);
 
   // Sub-agent rows have their stage; the zones take the main session's rows.
-  const items = useMemo(() => feed.items.filter((i) => !i.agent), [feed.items]);
-  const stages = feed.stages;
+  const items = useMemo(() => view.items.filter((i) => !i.agent), [view.items]);
+  const stages = view.stages;
   // The box's cards: the stages of the session the tab is anchored to, and
   // no other session's (owner, 23/12 — the global merge he asked for on
   // 22/12 is revoked).
   const stagesAll = useMemo(() => mergeStages(stages), [stages]);
-  // Deterministic names for every card, newest-last stage order.
-  const names = useMemo(
-    () => agentNamesFor(stagesAll.map((st) => st.agent)),
-    [stagesAll],
-  );
+  const names = useAgentNames(view.sessionId, stagesAll);
   const zones = useMemo(() => splitZones(items, stagesAll), [items, stagesAll]);
+  // "Feito" por requisição (card 6): grupos com cabeçalho clicável, o mais
+  // novo em cima; o pedido em execução não gera linha aqui — Requisições o
+  // segura, com a engrenagem.
+  const groups = useMemo(
+    () => feitoGroups(items, stagesAll, view.firstPrompt),
+    [items, stagesAll, view.firstPrompt],
+  );
   // The owner's own asks, the newest on top like every list of the panel
   // (the feed holds them oldest first): each with its honest state in the
   // Requisicoes box.
@@ -988,30 +1107,104 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
     () => newestAskedFirst(items.filter((i) => i.kind === "prompt")),
     [items],
   );
+  // "Modificações" linha a linha (card 6): uma linha por edição, também das
+  // dos sub-agentes (o feed traz as linhas deles), mais nova em cima. As
+  // janelas de comando do plugin (etapa 4) entram na mesma lista, lidas na
+  // rodada da atenção; a leitura igual mantém a referência (AX6) e o join
+  // só refaz quando algo mudou.
+  const mudancas = useAtencaoStore((s) => s.mudancas);
+  const editsDoFeed = useMemo(() => editRowsFrom(view.items), [view.items]);
+  // U1: one list, one clock — edits and commands together by their hour, the
+  // newest on top; no kind of row cuts in front of the other.
+  const editRows = useMemo(() => {
+    const todas = [
+      ...editsDoFeed,
+      ...linhasDeComando(view.items, mudancas, view.sessionId),
+    ];
+    todas.sort((a, b) => (epochOf(a.ts) ?? 0) - (epochOf(b.ts) ?? 0));
+    return newestOnTop(todas);
+  }, [editsDoFeed, view.items, mudancas, view.sessionId]);
+  // U9: the box draws the newest RENDER_LIMIT lines and says the rest, like
+  // Feito — measured: a real session carries hundreds of edits.
+  const modVis = tudoMod
+    ? editRows
+    : editRows.slice(0, RENDER_LIMIT);
+  const modHidden = tudoMod ? 0 : editRows.length - modVis.length;
   // What the header says of the session: its model and its last request,
   // read off the same rows as the "Requisições" box (lib/header.ts). Decided
-  // here, once per change of the rows: nothing in the header sweeps them again
-  // (the bar of the estimate reads the clock on its own, O(1) per tick).
-  const facts = useMemo(
-    () => headerFacts({ model: feed.model, items, sessionId: feed.sessionId }),
-    [feed.model, feed.sessionId, items],
-  );
+  // here, once per change of the rows: nothing in the header sweeps them again.
   // The owner's gates of the request (card fix-typing-latency-0846): the
-  // human closes validação/entrega/teste; the panel never paints 100 while
-  // one stands open.
-  const gatesByRequest = useRequestGatesStore((s) => s.byRequest);
+  // human closes validação/entrega/teste, kept under the feed's session and
+  // the request's own key, and the facts carry them.
+  const gatesBySession = useRequestGatesStore((s) => s.bySession);
   const closeGate = useRequestGatesStore((s) => s.closeGate);
-  const lastRequestId = facts.lastRequest?.id ?? null;
+  const facts = useMemo(() => {
+    const gates = gatesOf(
+      gatesBySession,
+      view.sessionId,
+      lastRequestOf(items)?.requestKey,
+    );
+    return headerFacts({
+      model: view.model,
+      items,
+      sessionId: view.sessionId,
+      gates: gates ?? undefined,
+    });
+  }, [view.model, view.sessionId, items, gatesBySession]);
+  // The tab's own semaphore (card 5): the same judge the tile answers to,
+  // over the reading this feed publishes — the header names its reason in
+  // the estimate's layer, where "Precisa de você" already lives.
+  const workDaAba = useTabWorkStore((s) =>
+    scope.tabId === null ? undefined : s.byTab[scope.tabId],
+  );
+  const atencaoDaAba = useAtencaoStore((s) =>
+    view.sessionId === null ? undefined : s.porSessao[view.sessionId],
+  );
+  const respostaEmDaAba = useRespostaPessoaStore((s) =>
+    view.sessionId === null ? null : (s.porSessao[view.sessionId] ?? null),
+  );
+  const deliveredAt = useRequestGatesStore((s) => s.deliveredAt);
+  const seenBySession = useRequestGatesStore((s) => s.seenBySession);
+  const semaforoDaAba = useMemo(() => {
+    const sessao = view.sessionId;
+    const key = workDaAba?.pedido?.key;
+    return semaforo({
+      tab: { kind: "terminal" },
+      signal: signalDaAba,
+      work: workDaAba ?? null,
+      atencao: atencaoDaAba ?? null,
+      gates: gatesOf(gatesBySession, sessao, key),
+      entregueEm:
+        sessao !== null && key !== undefined
+          ? (deliveredAt[sessao]?.[key] ?? null)
+          : null,
+      vistoEm:
+        sessao !== null ? (seenBySession[sessao] ?? null) : null,
+      respostaEm: respostaEmDaAba,
+      agora: clock,
+    });
+  }, [
+    workDaAba,
+    atencaoDaAba,
+    respostaEmDaAba,
+    gatesBySession,
+    deliveredAt,
+    seenBySession,
+    view.sessionId,
+    signalDaAba,
+    clock,
+  ]);
   const done = useMemo(
     () =>
       showAll
-        ? { visible: zones.done, hidden: 0 }
-        : clipDone(zones.done, RENDER_LIMIT),
-    [zones.done, showAll],
+        ? { visible: groups, hidden: 0 }
+        : clipDoneGroups(groups, RENDER_LIMIT),
+    [groups, showAll],
   );
-  // The newest thing done is the one on top: it is what a new happening
-  // replaces there, and what re-arms the follow of the zone.
-  const lastDoneKey = zones.done.length ? topKey(zones.done[0]) : "";
+  // The newest finished action of the whole box (T8) is what a new happening
+  // replaces: it re-arms the follow of the zone even when the action landed
+  // in the same group as the one before it.
+  const ultimoFeitoKey = useMemo(() => lastDoneKey(groups), [groups]);
 
   // "Feito" follows its start while the person has not scrolled down to read.
   // The newest thing lands on top; whatever makes the list grow (rows
@@ -1030,7 +1223,7 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
     observer.observe(content);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [lastDoneKey]);
+  }, [ultimoFeitoKey]);
 
   // Only the person's scrolling leaves the start: the list's own jump lands there.
   const onScroll = useCallback(() => {
@@ -1043,10 +1236,10 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   // The follow paused on the person's scroll: arrivals count as news, and the
   // chip waits at the start until they are read (newest always on top).
   useEffect(() => {
-    if (lastDoneKey === "") return;
+    if (ultimoFeitoKey === "") return;
     if (!followRef.current) setPendingNew((n) => n + 1);
     else setPendingNew(0);
-  }, [lastDoneKey]);
+  }, [ultimoFeitoKey]);
 
   const catchUp = useCallback(() => {
     const node = listRef.current;
@@ -1100,7 +1293,7 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
         if (top.kind === "stage") {
           setPeek(top.stage.agent);
         } else {
-          setExpanded(top.item.id);
+          setAlvo({ tipo: "item", id: top.item.id });
         }
       }
     },
@@ -1137,31 +1330,163 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   const activate = useCallback(
     (item: WorkItem, ctrl: boolean) => {
       // Ctrl+clique abre o arquivo direto (o dono pediu o atalho); clique
-      // simples expande o detalhe na própria lista.
+      // simples abre o conteúdo inteiro no leitor.
       if (ctrl && item.file) {
         onOpenFile(item.file.path, item.file.line);
         return;
       }
-      // Opening a detail grows the list below the chosen row: nothing must
-      // jump back to the end and push that row out of view.
-      followRef.current = false;
-      nowFollowRef.current = false;
-      setExpanded((current) => (current === item.id ? null : item.id));
+      setAlvo({ tipo: "item", id: item.id });
     },
     [onOpenFile],
   );
 
-  // A new session starts a new list: nothing of the previous one stays open.
-  const listedSession = useRef<string | null>(null);
+  // A new session, or another tab (two tabs can both have none), starts a new
+  // list: nothing of the previous one stays open. The same string is the
+  // vista the clicks of L5 are judged against.
+  const listed = useRef<string | null>(null);
   useEffect(() => {
-    if (listedSession.current === feed.sessionId) return;
-    listedSession.current = feed.sessionId;
-    setExpanded(null);
+    const agora = `${scope.tabId} ${view.sessionId}`;
+    if (listed.current === agora) return;
+    listed.current = agora;
+    setAlvo(null);
     setShowAll(false);
+    setTudoMod(false);
     setPeek(null);
     followRef.current = true;
     nowFollowRef.current = true;
   });
+
+  // A marca lilás é a resposta do boot (card 7), e o transcript volta — uma
+  // NAS montada, um arquivo restaurado — com o app aberto (2f, C1). O painel
+  // re-sonda as folhas marcadas da aba que mostra em dois gatilhos: a aba
+  // ativada (o painel passa a lê-la) e o feed achando a conversa (a fase
+  // sai de "missing"). Mesma consulta do boot; achada viva: a marca sai e a
+  // retomada entra pelo caminho de sempre (a porta registrada pelo
+  // autoresume); inconclusivo: nada mexe. Nenhum relógio novo, nenhuma
+  // consulta sem gatilho: o efeito sai antes de perguntar.
+  const ressonarAba = useRef<number | null>(null);
+  const ressonarFase = useRef<string | null>(null);
+  useEffect(() => {
+    const ativou = ressonarAba.current !== scope.tabId;
+    ressonarAba.current = scope.tabId;
+    const saiuDeMissing =
+      ressonarFase.current === "missing" &&
+      view.phase !== "missing" &&
+      view.phase !== "idle" &&
+      view.phase !== "loading";
+    ressonarFase.current = view.phase;
+    if (!ativou && !saiuDeMissing) return;
+    const marcadas = scope.anchoredLeaves.filter((r) =>
+      missingAnchors().has(r.leafId),
+    );
+    if (marcadas.length === 0) return;
+    void ressonarAncorasAusentes(
+      marcadas.map((r) => ({ leafId: r.leafId, sessionId: r.resume })),
+    );
+  });
+
+  // A leitura do clique, uma só para as duas listas (U8): stat e read com os
+  // mesmos invokes, e a corrida de 3 s (NAS_MS) dentro do localizar.
+  const opsDeLeitura = useMemo(
+    () => ({
+      stat: (p: string) =>
+        invoke<Stat>("fs_stat", {
+          path: p,
+          workspace: currentWorkspaceEnv(),
+        }).catch(() => null),
+      read: async (p: string) => {
+        const res = await invoke<
+          | { kind: "text"; content: string }
+          | { kind: "binary" }
+          | { kind: "toolarge" }
+          | { kind: "unreadable"; missing: boolean }
+        >("fs_read_file", { path: p, workspace: currentWorkspaceEnv() });
+        if (res.kind === "text") return { text: res.content };
+        if (res.kind === "unreadable" && res.missing) return null;
+        return { binary: true } satisfies Leitura;
+      },
+    }),
+    [],
+  );
+  // Emenda L5 (auditoria): o clique que resolve depois que a pessoa trocou
+  // de aba não abre nada nem mexe no Leitor da outra aba, e de dois cliques
+  // seguidos em linhas diferentes vale o último. A vista do clique é o que
+  // `listed` guarda (a aba e a sessão que o painel mostra); a vez é um
+  // contador — cada clique invalida os que vieram antes dele.
+  const cliques = useRef(0);
+  const abrirNoLugar = useCallback(
+    (
+      path: string,
+      place: { line?: number | null; anchor?: string },
+      id: string,
+      key: string,
+    ) => {
+      // O que o clique viu, e qual clique é este, presos antes da corrida.
+      const vista = listed.current;
+      const clique = ++cliques.current;
+      return localizar(path, place, opsDeLeitura).then((found) => {
+        // L5: só o último clique, e só na mesma vista, entra aqui — nem o
+        // Leitor da aba em que o painel agora está é tocado.
+        if (clique !== cliques.current || vista !== listed.current) return;
+        if (found.leitor) {
+          setApagados((prev) => new Set(prev).add(key));
+          setAviso({ id, texto: "apagado ou movido" });
+          setAlvo({ tipo: "item", id });
+          return;
+        }
+        // The file is there: a "apagado" said earlier of this row leaves (T9).
+        setApagados((prev) => {
+          if (!prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+        onOpenFile(path, found.line ?? undefined);
+      });
+    },
+    [onOpenFile, opsDeLeitura],
+  );
+
+  /**
+   * O clique de uma linha de edição relocaliza (card 6): o arquivo é pedido
+   * (`fs_stat`), lido quando cabe, e o trecho novo é procurado em torno da
+   * linha original; o editor abre no ponto de hoje. Arquivo ausente abre o
+   * Leitor com o conteúdo da edição e o selo do porquê — destino de rename
+   * nunca é inventado. Grande (mais de 1 MB) ou binário abre na linha do dia
+   * sem procurar (L1) — o tamanho só se sabe no clique, e o title da linha
+   * diz os dois casos. A NAS não segura o painel: corrida de 3 s (NAS_MS).
+   */
+  const openEdit = useCallback(
+    (row: EditRow) => {
+      void abrirNoLugar(
+        row.path,
+        {
+          line: row.line,
+          ...(row.anchor !== undefined ? { anchor: row.anchor } : {}),
+        },
+        row.item.id,
+        row.key,
+      );
+    },
+    [abrirNoLugar],
+  );
+
+  /**
+   * O clique numa linha de comando (etapa 4): o mesmo caminho seguro das
+   * edições (U8) — um arquivo que sumiu depois abre o Leitor com "apagado",
+   * não o editor. O gancho já disse apagado, ou a linha é o "+N arquivos"
+   * (U5): nenhum arquivo tem — o Leitor do comando o segura.
+   */
+  const openCmd = useCallback(
+    (row: CmdRow) => {
+      if (row.deleted || row.path === "") {
+        setAlvo({ tipo: "item", id: row.item.id });
+        return;
+      }
+      void abrirNoLugar(row.path, { line: row.line }, row.item.id, row.key);
+    },
+    [abrirNoLugar],
+  );
 
   // The binding moved: say so. A re-anchor (the tab's own pane moved to
   // another session, or the person picked one after the transcript went
@@ -1191,7 +1516,9 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   }, [reanchor]);
 
   // The transcript of the bound session is gone: the person chooses the next
-  // one from the recent list of the project (never an automatic switch).
+  // one from the recent list of the project (never an automatic switch). A
+  // session the owner rule gives to another tab is not even offered: the
+  // pick only lands when the rule accepts it.
   const openChooser = useCallback(async () => {
     setChoosing(true);
     const cwd = scope.cwd;
@@ -1203,22 +1530,28 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
             excludeLive: true,
           })
         : [];
-      setCandidates(await realSessions(res ?? []));
+      const livres = await realSessions(res ?? []);
+      setCandidates(offeredSessions(livres, scope.tabId, scope.ownerOf));
     } catch {
       setCandidates([]);
     }
-  }, [scope.cwd]);
+  }, [scope.cwd, scope.ownerOf, scope.tabId]);
 
   const bindCandidate = useCallback(
     (session: string) => {
       suppressAviso.current = true;
       setChoosing(false);
       setCandidates(null);
-      const bind = scope.bindSessao;
-      if (scope.tabId !== null && bind)
-        bind(scope.tabId, session.toLowerCase());
+      const claim = scope.claimSession;
+      if (claim !== undefined && scope.activeLeafId !== null) {
+        claim({
+          leafId: scope.activeLeafId,
+          session: session.toLowerCase(),
+          proof: "escolha",
+        });
+      }
     },
-    [scope.bindSessao, scope.tabId],
+    [scope.claimSession, scope.activeLeafId],
   );
 
   const hidden = done.hidden;
@@ -1226,23 +1559,27 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
   // block, or a flex line would squeeze an agent card below its rows.
   const emptyList =
     pick.session === null ||
-    feed.phase === "idle" ||
-    feed.phase === "loading" ||
-    feed.phase === "missing" ||
-    feed.items.length === 0;
-  // Busca do Feito: filtra pelo titulo, setas movem, Enter abre.
+    view.phase === "idle" ||
+    view.phase === "loading" ||
+    view.phase === "missing" ||
+    view.items.length === 0;
+  // Busca do Feito: filtra pelo titulo, setas movem, Enter abre. A busca
+  // corre sobre as linhas dos grupos (o recolher não a esconde).
   const matched = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (q === "") return null;
-    return zones.done.filter((top) =>
-      (top.kind === "row" ? displayTitle(top.item) : top.stage.title)
-        .toLowerCase()
-        .includes(q),
-    );
-  }, [zones.done, query]);
+    return groups
+      .flatMap((g) => g.tops)
+      .filter((top) =>
+        (top.kind === "row" ? displayTitle(top.item) : top.stage.title)
+          .toLowerCase()
+          .includes(q),
+      );
+  }, [groups, query]);
   matchedRef.current = matched ?? [];
   const peekStage =
     peek === null ? null : (stagesAll.find((st) => st.agent === peek) ?? null);
+  const peekNota = notaDe(view.notas, names.get(peek ?? "") ?? null);
 
   // The peek's rows read like the stage body they came from: newest row on
   // top, so a new one lands at the start while the person has not scrolled
@@ -1262,7 +1599,6 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
       <Row
         key={top.item.id}
         item={top.item}
-        open={expanded === top.item.id}
         background={false}
         now={clock}
         onActivate={activate}
@@ -1273,8 +1609,20 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
         key={top.stage.agent}
         stage={top.stage}
         name={names.get(top.stage.agent) ?? null}
+        nota={notaDe(view.notas, names.get(top.stage.agent) ?? null)}
+        owner={
+          top.stage.worker?.owner === undefined
+            ? undefined
+            : (names.get(top.stage.worker.owner) ??
+              shortAgent(top.stage.worker.owner))
+        }
         now={clock}
         onPeek={() => {
+          // A task is one call: what there is to read is its command and its output.
+          if (top.stage.worker?.kind === "task") {
+            setAlvo({ tipo: "item", id: top.stage.items[0].id });
+            return;
+          }
           nowFollowRef.current = false;
           followRef.current = false;
           setPeek(top.stage.agent);
@@ -1283,17 +1631,114 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
       />
     );
 
+  /** One request's group: a header that folds it and names it, rows like today's. */
+  const renderGroup = (group: FeitoGroup) => {
+    const closed = recolhidos.has(group.key);
+    const pedido = group.prompt;
+    const hora = (
+      <span className={cn("shrink-0 text-[11px] tabular-nums", palette.meta)}>
+        <span data-ai-work-clock>
+          {formatClock(epochOf(group.ts), clock)}
+        </span>
+      </span>
+    );
+    return (
+      <div key={group.key} data-ai-work-group={group.key}>
+        <div className="flex items-center">
+          <button
+            type="button"
+            data-ai-work-group-fold={closed ? "1" : "0"}
+            onClick={() => toggleGroup(group.key)}
+            aria-expanded={!closed}
+            aria-label={
+              closed
+                ? `Abrir o grupo de ${group.header}`
+                : `Recolher o grupo de ${group.header}`
+            }
+            title={closed ? "Abrir" : "Recolher"}
+            className={cn(
+              "flex h-[30px] w-6 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary",
+              palette.meta,
+            )}
+          >
+            <HugeiconsIcon
+              icon={closed ? ArrowRight01Icon : ArrowDown01Icon}
+              size={13}
+            />
+          </button>
+          {pedido === undefined ? (
+            // T10: with no request read, the header says its name and nothing
+            // else — no button that does nothing.
+            <span
+              data-ai-work-group-header={group.header}
+              title={group.header}
+              className="flex h-[30px] min-w-0 flex-1 items-center gap-2 truncate px-1.5 text-left text-xs font-medium"
+            >
+              <span className="min-w-0 flex-1 truncate">{group.header}</span>
+              {hora}
+            </span>
+          ) : (
+            <button
+              type="button"
+              data-ai-work-group-header={group.header}
+              onClick={() => activate(pedido, false)}
+              title={pedido.title}
+              className={cn(
+                "flex h-[30px] min-w-0 flex-1 cursor-pointer items-center gap-2 truncate rounded-md px-1.5 text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary",
+                palette.title,
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{group.header}</span>
+              {hora}
+            </button>
+          )}
+        </div>
+        {closed ? null : (
+          <div className="flex flex-col">{group.tops.map(renderTop)}</div>
+        )}
+      </div>
+    );
+  };
+
+  const itemAberto =
+    alvo?.tipo === "item"
+      ? (view.items.find((i) => i.id === alvo.id) ??
+        stagesAll.flatMap((st) => st.items).find((i) => i.id === alvo.id))
+      : undefined;
+  const lido = (() => {
+    if (alvo === null) return null;
+    if (alvo.tipo === "item")
+      return itemAberto === undefined ? null : leituraDoItem(itemAberto);
+    const pedido = facts.lastRequest;
+    if (alvo.tipo === "progresso" && pedido?.id !== alvo.pedido) return null;
+    return leituraDoCabecalho(alvo.tipo, {
+      modelo: facts.model,
+      aba: scope.tabTitle ?? "aba",
+      pasta: scope.cwd,
+      sessao: view.sessionId,
+      pedido,
+      leitura: requestReading({
+        request: pedido,
+        nowMs: clock,
+      }),
+      agora: clock,
+    });
+  })();
+  /** No conversation to show: the reason comes before the empty boxes. */
+  const semConversa = pick.session === null || view.phase === "missing";
+  const caixa = cn("h-[200px] shrink-0", semConversa && "order-1");
+
   return (
     <section
       onKeyDown={onPanelKey}
       className={cn(
-        "relative flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-2",
+        "group/painel relative h-full min-h-0 [--spacing:4px]",
         palette.surface,
       )}
       aria-label="AI at Work"
-      data-ai-work-phase={feed.phase}
+      data-ai-work-phase={view.phase}
       data-ai-work-tab={scope.tabId ?? ""}
-      data-ai-work-session={feed.sessionId ?? ""}
+      data-ai-work-session={view.sessionId ?? ""}
       data-ai-work-origin={pick.why}
       data-ai-work-mirror={
         mirrorState.ok === null
@@ -1301,154 +1746,179 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
           : `${mirrorState.ok ? "ok" : "falha"}:${mirrorState.failures}:${(mirrorState.detail ?? "").slice(0, 140)}`
       }
       data-ai-work-tz={SAO_PAULO_TZ}
-      data-ai-work-count={feed.items.length}
+      data-ai-work-count={view.items.length}
       data-ai-work-stages={stages.length}
+      data-ai-work-altura={altura}
     >
-      <header
-        data-ai-work-model={feed.model ?? ""}
-        data-ai-work-header=""
+      <div
+        ref={rolagemRef}
+        tabIndex={-1}
+        data-ai-work-scroll=""
+        inert={lido !== null || peekStage !== null}
         className={cn(
-          "sticky top-0 z-10 -mt-2 flex h-[200px] shrink-0 flex-col gap-0.5 px-1 pb-1 pt-2",
-          palette.surface,
+          "flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-2 outline-none",
+          altura !== "baixa" && "scroll-pt-[208px]",
         )}
       >
-        <div
-          data-ai-work-layer="title"
-          className="flex h-8 shrink-0 items-center gap-2 overflow-hidden px-1"
+        <header
+          data-ai-work-model={view.model ?? ""}
+          data-ai-work-header=""
+          className={cn(
+            "z-20 -mt-2 flex h-[200px] shrink-0 flex-col px-1 pb-1 pt-2",
+            // The strip under it covers the gap to the first box: a list that
+            // scrolls ends there, not against the last line of the header.
+            altura !== "baixa" &&
+              "sticky -top-2 after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-2 after:bg-inherit after:content-['']",
+            palette.surface,
+          )}
         >
-          <h1
-            className={cn(
-              "shrink-0 text-[13px] font-normal",
-              palette.titleSoft,
-            )}
+          <div
+            data-ai-work-layer="title"
+            className="flex h-5 shrink-0 items-center gap-2 overflow-hidden px-1"
           >
-            AI at Work
-          </h1>
-          {/* The model's name moved up here, the title's opposite side, near
+            <h1
+              className={cn(
+                "shrink-0 text-[13px] font-normal",
+                palette.titleSoft,
+              )}
+            >
+              AI at Work
+            </h1>
+            {/* The model's name moved up here, the title's opposite side, near
               the right edge (owner, 22/12) — it used to sit under the
               percent, on the header's last line. It gives way, and the call
               for attention never does: that one stayed on the last line's
               right end (HeaderFacts). */}
-          {facts.model !== null ? (
-            <span
-              data-ai-work-model-name={facts.model}
-              title={`Modelo da sessão: ${facts.model}`}
+            {facts.model !== null ? (
+              <button
+                type="button"
+                data-ai-work-model-name={facts.model}
+                title={`Modelo da sessão: ${facts.model}`}
+                onClick={() => setAlvo({ tipo: "modelo" })}
+                className={cn(
+                  "ml-auto min-w-0 truncate rounded-full border px-2 py-px font-mono text-[11px]",
+                  FOCO,
+                  palette.pill,
+                )}
+              >
+                {facts.model}
+              </button>
+            ) : null}
+          </div>
+          <div
+            data-ai-work-layer="tab"
+            className="mt-4 flex h-[18px] shrink-0 overflow-hidden"
+          >
+            <button
+              type="button"
+              data-ai-work-tab-name={scope.tabTitle ?? ""}
+              title={scope.cwd ?? ""}
+              onClick={() => setAlvo({ tipo: "aba" })}
               className={cn(
-                "ml-auto min-w-0 truncate rounded-full border px-2 py-px font-mono text-[11px]",
-                palette.pill,
+                "min-w-0 truncate rounded-md px-1 text-left text-[13px] font-medium leading-[18px]",
+                FOCO,
+                palette.accent.text,
               )}
             >
-              {facts.model}
+              {scope.tabTitle ?? "aba"}
+            </button>
+            {cavaloTui ? (
+              <p
+                data-ai-work-cavalo-tui="1"
+                className={cn(
+                  "min-w-0 flex-1 truncate text-[11px] leading-[18px]",
+                  palette.metaSurface,
+                )}
+              >
+                Sessão do Cavalo na outra máquina · painel central vem em card
+                próprio (cavalo-painel-central-2026-12-19)
+              </p>
+            ) : null}
+          </div>
+          <HeaderFacts
+            lastRequest={facts.lastRequest}
+            onCloseGate={closeGate}
+            onAbrir={setAlvo}
+            attention={attention}
+            palette={palette}
+            now={clock}
+            cor={semaforoDaAba.cor}
+            motivo={semaforoDaAba.motivo}
+          />
+        </header>
+
+        {searchOpen ? (
+          <input
+            data-ai-work-search={query}
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSearchIdx(0);
+            }}
+            placeholder="Buscar no feito (↑↓ Enter Esc)"
+            className="shrink-0 rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+          />
+        ) : null}
+
+        {reanchor !== null ? (
+          <p
+            data-ai-work-reanchor={reanchor.slice(0, 8)}
+            className="flex shrink-0 items-center gap-2 rounded-xl border border-border bg-card px-3 py-1.5 text-[11px] text-foreground"
+          >
+            <HugeiconsIcon
+              icon={Alert01Icon}
+              size={13}
+              className={cn("mt-px shrink-0", palette.meta)}
+            />
+            <span className="min-w-0 flex-1">
+              Sessão trocada para{" "}
+              <span className="font-mono">{reanchor.slice(0, 8)}</span>.
             </span>
-          ) : null}
-        </div>
-        <div
-          data-ai-work-layer="tab"
-          className="flex h-10 shrink-0 flex-col justify-center gap-0.5 overflow-hidden"
-        >
-          <span
-            data-ai-work-tab-name={scope.tabTitle ?? ""}
-            className={cn(
-              "truncate text-[13px] font-medium",
-              palette.accent.text,
-            )}
-            title={scope.cwd ?? ""}
-          >
-            {scope.tabTitle ?? "aba"}
-          </span>
-          {cavaloTui ? (
-            <p
-              data-ai-work-cavalo-tui="1"
-              className={cn("truncate text-[11px]", palette.metaSurface)}
+            <button
+              type="button"
+              aria-label="Dispensar o aviso"
+              onClick={() => setReanchor(null)}
+              className={cn(
+                "cursor-pointer text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary",
+                palette.metaSurface,
+              )}
             >
-              Sessão do Cavalo no santiago · painel central vem em card próprio
-              (cavalo-painel-central-2026-12-19)
-            </p>
-          ) : null}
-        </div>
-        <HeaderFacts
-          lastRequest={facts.lastRequest}
-          gates={lastRequestId === null ? null : gatesByRequest[lastRequestId] ?? null}
-          onCloseGate={(id, gate) => closeGate(id, gate)}
-          attention={attention}
-          palette={palette}
-        />
-      </header>
+              <HugeiconsIcon icon={Cancel01Icon} size={13} />
+            </button>
+          </p>
+        ) : null}
 
-      {searchOpen ? (
-        <input
-          data-ai-work-search={query}
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setSearchIdx(0);
-          }}
-          placeholder="Buscar no feito (↑↓ Enter Esc)"
-          className="shrink-0 rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-        />
-      ) : null}
-
-      {reanchor !== null ? (
-        <p
-          data-ai-work-reanchor={reanchor.slice(0, 8)}
-          className="flex shrink-0 items-center gap-2 rounded-xl border border-border bg-card px-3 py-1.5 text-[11px] text-foreground"
-        >
-          <HugeiconsIcon
-            icon={Alert01Icon}
-            size={13}
-            className={cn("mt-px shrink-0", palette.meta)}
-          />
-          <span className="min-w-0 flex-1">
-            Sessão trocada para{" "}
-            <span className="font-mono">{reanchor.slice(0, 8)}</span>.
-          </span>
-          <button
-            type="button"
-            aria-label="Dispensar o aviso"
-            onClick={() => setReanchor(null)}
-            className={cn(
-              "cursor-pointer text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
-              palette.metaSurface,
-            )}
+        {view.phase === "error" ? (
+          <p
+            className="flex shrink-0 items-start gap-2 break-words rounded-xl border border-border bg-card px-3 py-2 text-[11px] text-foreground"
+            role="alert"
           >
-            <HugeiconsIcon icon={Cancel01Icon} size={13} />
-          </button>
-        </p>
-      ) : null}
+            <HugeiconsIcon
+              icon={Cancel01Icon}
+              size={13}
+              className={cn("mt-px shrink-0", palette.error.text)}
+            />
+            Não consegui ler a sessão: {view.error}
+          </p>
+        ) : null}
+        {view.truncated ? (
+          <p className="flex shrink-0 items-center gap-2 break-words rounded-xl border border-border bg-card px-3 py-2 text-[11px] text-foreground">
+            <HugeiconsIcon
+              icon={Alert01Icon}
+              size={13}
+              className={cn("shrink-0", palette.meta)}
+            />
+            Sessão muito longa: mostrando as últimas ações.
+          </p>
+        ) : null}
 
-      {feed.phase === "error" ? (
-        <p
-          className="flex shrink-0 items-start gap-2 break-words rounded-xl border border-border bg-card px-3 py-2 text-[11px] text-foreground"
-          role="alert"
-        >
-          <HugeiconsIcon
-            icon={Cancel01Icon}
-            size={13}
-            className={cn("mt-px shrink-0", palette.error.text)}
-          />
-          Não consegui ler a sessão: {feed.error}
-        </p>
-      ) : null}
-      {feed.truncated ? (
-        <p className="flex shrink-0 items-center gap-2 break-words rounded-xl border border-border bg-card px-3 py-2 text-[11px] text-foreground">
-          <HugeiconsIcon
-            icon={Alert01Icon}
-            size={13}
-            className={cn("shrink-0", palette.meta)}
-          />
-          Sessão muito longa: mostrando as últimas ações.
-        </p>
-      ) : null}
-
-      {pick.session !== null ? (
         <Section
           title="Requisições"
           count={reqs.length}
           live={reqs.some((r) => r.status === "running")}
           palette={palette}
-          sectionKey="requisicoes"
-          className="max-h-[200px] shrink-0"
-          bodyClassName={reqs.length === 0 ? "flex flex-col" : undefined}
+          name="requisicoes"
+          className={caixa}
         >
           {reqs.length === 0 ? (
             <p
@@ -1463,7 +1933,6 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
                 <ReqRow
                   key={item.id}
                   item={item}
-                  open={expanded === item.id}
                   now={clock}
                   onActivate={activate}
                   palette={palette}
@@ -1472,226 +1941,524 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
             </div>
           )}
         </Section>
-      ) : null}
 
-      <Section
-        title="Em segundo plano"
-        name="agora"
-        count={zones.now.length}
-        live={zones.now.length > 0}
-        palette={palette}
-        zone="now"
-        className="h-[300px] shrink-0"
-        bodyRef={nowListRef}
-        onBodyScroll={onNowScroll}
-      >
-        {zones.now.length > 0 ? (
-          <div ref={nowContentRef} className="flex flex-col gap-1">
-            {zones.now.map(renderTop)}
-          </div>
-        ) : (
-          <p
-            data-ai-work-now-empty
-            className={cn("px-2 py-1.5 text-[11px]", palette.meta)}
-          >
-            Nada em andamento
-          </p>
-        )}
-      </Section>
-
-      <Section
-        title={emptyList ? undefined : "Feito"}
-        count={zones.done.length}
-        palette={palette}
-        zone="done"
-        sectionKey="feito"
-        list
-        className="min-h-[88px] flex-1"
-        bodyRef={listRef}
-        onBodyScroll={onScroll}
-        bodyClassName={emptyList ? "flex flex-col" : undefined}
-      >
-        {pick.session === null ? (
-          scope.tabId === null ? (
-            <Empty title="Nenhuma aba de terminal aberta." palette={palette} />
-          ) : pick.why === "ambiguous" ? (
-            <Empty
-              title="Dois painéis com sessão e nenhum focado."
-              hint="Clique no painel cuja IA você quer acompanhar."
-              palette={palette}
-            />
-          ) : resolving ? (
-            <Empty title="Procurando a sessão desta aba…" palette={palette} />
+        <Section
+          title="Em segundo plano"
+          name="agora"
+          count={zones.now.length}
+          live={zones.now.some(
+            (top) =>
+              (top.kind === "stage" ? top.stage : top.item).status ===
+              "running",
+          )}
+          palette={palette}
+          zone="now"
+          className={caixa}
+          bodyRef={nowListRef}
+          onBodyScroll={onNowScroll}
+        >
+          {zones.now.length > 0 ? (
+            <div ref={nowContentRef} className="flex flex-col gap-1">
+              {zones.now.map(renderTop)}
+            </div>
           ) : (
-            <Empty
-              title={
-                scope.cwd
-                  ? `Nenhuma sessão neste projeto (${projectLabel(scope.cwd)}).`
-                  : "Nenhuma sessão nesta aba."
-              }
-              hint="Sem conversa nos registros do micah e do Claude. Abra o micah ou o claude nesta aba: o que ele fizer aparece aqui."
-              palette={palette}
-            />
-          )
-        ) : feed.phase === "idle" || feed.phase === "loading" ? (
-          <Empty title="Lendo a sessão…" palette={palette} />
-        ) : feed.phase === "missing" ? (
-          <div data-ai-work-missing className="flex flex-1 flex-col">
-            <Empty
-              title="O transcript dessa sessão não existe mais."
-              hint="A aba continua amarrada a ela; nada é trocado sem você pedir."
-              palette={palette}
-            />
-            <div className="flex flex-col gap-1 px-4 pb-3">
-              {choosing ? (
-                candidates === null ? (
-                  <p className={cn("px-1 py-1 text-[11px]", palette.meta)}>
-                    Procurando sessões…
+            <p
+              data-ai-work-now-empty
+              className={cn("px-2 py-1.5 text-[11px]", palette.meta)}
+            >
+              Nada em andamento
+            </p>
+          )}
+        </Section>
+
+        <Section
+          title={emptyList ? undefined : "Feito"}
+          count={groups.reduce((n, g) => n + g.tops.length, 0)}
+          palette={palette}
+          zone="done"
+          sectionKey="feito"
+          list
+          className={cn(
+            "flex-1",
+            semConversa
+              ? "min-h-[220px]"
+              : altura === "alta"
+                ? "min-h-[132px]"
+                : "min-h-[200px]",
+          )}
+          bodyRef={listRef}
+          onBodyScroll={onScroll}
+          bodyClassName={emptyList ? "flex flex-col" : undefined}
+        >
+          {pick.session === null ? (
+            scope.tabId === null ? (
+              <Empty
+                title="Nenhuma aba de terminal aberta."
+                palette={palette}
+              />
+            ) : pick.why === "ambiguous" ? (
+              <Empty
+                title="Dois painéis com sessão e nenhum focado."
+                hint="Clique no painel cuja IA você quer acompanhar."
+                palette={palette}
+              />
+            ) : pick.why === "de-outra-aba" ? (
+              <Empty
+                title={`Esta conversa é da aba "${scope.cedida?.dona ?? "outra aba"}".`}
+                hint={
+                  scope.cedida !== null
+                    ? `A conversa ${scope.cedida.session.slice(0, 8)} só aparece na aba dona. Abra o claude aqui para esta aba ter a sua.`
+                    : "Abra o claude aqui para esta aba ter a sua."
+                }
+                palette={palette}
+              />
+            ) : resolving ? (
+              <Empty title="Procurando a sessão desta aba…" palette={palette} />
+            ) : scope.recomecando && scope.onRecomecar ? (
+              <div data-ai-work-recomecando className="flex flex-1 flex-col">
+                <Empty
+                  title="Começando outra conversa nesta aba."
+                  hint="Quando o claude novo abrir, ela aparece aqui."
+                  palette={palette}
+                />
+                <div className="flex flex-col gap-1 px-4 pb-3">
+                  <button
+                    type="button"
+                    data-ai-work-recomecar
+                    disabled
+                    className="cursor-default self-start rounded-md px-2 py-1 text-[11px] font-medium text-primary opacity-50 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+                  >
+                    Começar outra conversa
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <Empty
+                title="Nenhuma sessão nesta aba."
+                hint="Sem conversa nos registros do micah e do Claude. Abra o micah ou o claude nesta aba: o que ele fizer aparece aqui."
+                palette={palette}
+              />
+            )
+          ) : view.phase === "idle" || view.phase === "loading" ? (
+            <Empty title="Lendo a sessão…" palette={palette} />
+          ) : view.phase === "missing" ? (
+            scope.sessaoVivaDe?.(pick.session) ? (
+              <div data-ai-work-nova className="flex flex-1 flex-col">
+                <Empty
+                  title="Conversa nova nesta aba."
+                  hint="O primeiro pedido aparece aqui."
+                  palette={palette}
+                />
+              </div>
+            ) : (
+            <div data-ai-work-missing className="flex flex-1 flex-col">
+              <Empty
+                title="A conversa desta aba não foi encontrada em lugar nenhum."
+                hint="Pode ter nascido em outra máquina ou ter sido apagada. Nada foi inventado."
+                palette={palette}
+              />
+              <div className="flex flex-col gap-1 px-4 pb-3">
+                {scope.recomecarErroDe?.(pick.session) ? (
+                  <p
+                    data-ai-work-recomecar-erro
+                    className={cn("px-1 py-0.5 text-[11px]", palette.meta)}
+                  >
+                    {scope.recomecarErroDe(pick.session)}
                   </p>
-                ) : candidates.length === 0 ? (
-                  <p className={cn("px-1 py-1 text-[11px]", palette.meta)}>
-                    Nenhuma outra sessão recente neste projeto.
-                  </p>
+                ) : null}
+                {scope.onRecomecar && pick.session !== null ? (
+                  <button
+                    type="button"
+                    data-ai-work-recomecar
+                    onClick={() => {
+                      if (pick.session !== null) scope.onRecomecar?.(pick.session);
+                    }}
+                    className="cursor-pointer self-start rounded-md px-2 py-1 text-[11px] font-medium text-primary outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+                  >
+                    Começar outra conversa
+                  </button>
+                ) : null}
+                {choosing ? (
+                  candidates === null ? (
+                    <p className={cn("px-1 py-1 text-[11px]", palette.meta)}>
+                      Procurando sessões…
+                    </p>
+                  ) : candidates.length === 0 ? (
+                    <p className={cn("px-1 py-1 text-[11px]", palette.meta)}>
+                      Nenhuma outra sessão recente neste projeto.
+                    </p>
+                  ) : (
+                    candidates.slice(0, 12).map((id) => (
+                      <button
+                        key={id}
+                        type="button"
+                        data-ai-work-candidate={id}
+                        onClick={() => bindCandidate(id)}
+                        className={cn(
+                          "flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] outline-none transition-colors duration-[var(--dur-base)] hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary",
+                          palette.title,
+                        )}
+                      >
+                        <span className="font-mono">{id.slice(0, 8)}</span>
+                      </button>
+                    ))
+                  )
                 ) : (
-                  candidates.slice(0, 12).map((id) => (
-                    <button
-                      key={id}
-                      type="button"
-                      data-ai-work-candidate={id}
-                      onClick={() => bindCandidate(id)}
-                      className={cn(
-                        "flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] outline-none transition-colors duration-[var(--dur-base)] hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary/40",
-                        palette.title,
-                      )}
-                    >
-                      <span className="font-mono">{id.slice(0, 8)}</span>
-                    </button>
-                  ))
-                )
-              ) : (
+                  <button
+                    type="button"
+                    onClick={() => void openChooser()}
+                    className="cursor-pointer self-start rounded-md px-2 py-1 text-[11px] font-medium text-primary outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+                  >
+                    Trocar sessão
+                  </button>
+                )}
+              </div>
+            </div>
+            )
+          ) : view.items.length === 0 ? (
+            <Empty title="A sessão ainda não fez nada." palette={palette} />
+          ) : (
+            <div ref={listContentRef}>
+              {pendingNew > 0 && !searchOpen ? (
                 <button
                   type="button"
-                  onClick={() => void openChooser()}
-                  className="cursor-pointer self-start rounded-md px-2 py-1 text-[11px] font-medium text-primary outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary/40"
+                  data-ai-work-novos={pendingNew}
+                  onClick={catchUp}
+                  className={cn(
+                    "sticky top-0 z-10 mb-1 w-full cursor-pointer rounded-full border border-border px-2 py-1 text-center text-[11px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary",
+                    palette.pill,
+                  )}
                 >
-                  Trocar sessão
+                  {pendingNew} novos
                 </button>
-              )}
+              ) : null}
+              {groups.length === 0 ? (
+                <p className={cn("px-2 py-2 text-[11px]", palette.meta)}>
+                  Nada feito ainda nesta sessão.
+                </p>
+              ) : null}
+              {matched !== null
+                ? matched.map((top, i) => (
+                    <div
+                      key={top.kind === "row" ? top.item.id : top.stage.agent}
+                      data-ai-work-search-hit={
+                        i === searchIdx ? "1" : undefined
+                      }
+                    >
+                      {renderTop(top)}
+                    </div>
+                  ))
+                : done.visible.map(renderGroup)}
+              {hidden > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAll(true)}
+                  className={cn(BOTAO_MAIS, palette.meta)}
+                >
+                  Mostrar as {hidden} ações anteriores
+                </button>
+              ) : null}
             </div>
-          </div>
-        ) : feed.items.length === 0 ? (
-          <Empty title="A sessão ainda não fez nada." palette={palette} />
-        ) : (
-          <div ref={listContentRef}>
-            {pendingNew > 0 && !searchOpen ? (
-              <button
-                type="button"
-                data-ai-work-novos={pendingNew}
-                onClick={catchUp}
-                className={cn(
-                  "sticky top-0 z-10 mb-1 w-full cursor-pointer rounded-full border border-border px-2 py-1 text-center text-[11px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
-                  palette.pill,
-                )}
-              >
-                {pendingNew} novos
-              </button>
-            ) : null}
-            {zones.done.length === 0 ? (
-              <p className={cn("px-2 py-2 text-[11px]", palette.meta)}>
-                Nada feito ainda nesta sessão.
-              </p>
-            ) : null}
-            {matched !== null
-              ? matched.map((top, i) => (
-                  <div
-                    key={top.kind === "row" ? top.item.id : top.stage.agent}
-                    data-ai-work-search-hit={i === searchIdx ? "1" : undefined}
-                  >
-                    {renderTop(top)}
-                  </div>
-                ))
-              : done.visible.map(renderTop)}
-            {hidden > 0 ? (
-              <button
-                type="button"
-                onClick={() => setShowAll(true)}
-                className={cn(
-                  "mt-1 w-full cursor-pointer rounded-md px-2 py-1.5 text-left text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/40",
-                  palette.meta,
-                )}
-              >
-                Mostrar as {hidden} ações anteriores
-              </button>
-            ) : null}
-          </div>
-        )}
-      </Section>
+          )}
+        </Section>
 
-      {feed.changes.length > 0 ? (
         <Section
           title="Modificações"
-          sectionKey="modificacoes"
-          count={feed.changes.length}
-          live={false}
+          name="modificacoes"
+          count={editRows.length}
           palette={palette}
-          className="max-h-[200px] shrink-0"
+          className={caixa}
         >
-          <div
-            data-ai-work-changes
-            className="flex max-h-[164px] flex-wrap gap-1.5 overflow-y-auto px-1 py-1.5"
-          >
-            {newestTouchedFirst(feed.changes).map((file) => (
-              <button
-                key={file.path}
-                type="button"
-                data-ai-work-change={file.path}
-                title={file.path}
-                onClick={() => onOpenFile(file.path, file.last.file?.line)}
-                className={cn(
-                  "flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-[11px] text-foreground outline-none transition-colors duration-[var(--dur-base)] focus-visible:ring-2 focus-visible:ring-primary/40",
-                  palette.chip,
-                  palette.chipHover,
-                )}
-              >
-                <span className="truncate font-mono">{file.name}</span>
-                <span
-                  className={cn(
-                    "shrink-0 font-semibold tabular-nums",
-                    palette.chipAdded,
-                  )}
-                >
-                  +{file.added}
-                </span>
-                <span
-                  className={cn(
-                    "shrink-0 font-semibold tabular-nums",
-                    palette.chipRemoved,
-                  )}
-                >
-                  -{file.removed}
-                </span>
-                {file.created ? (
-                  <span
-                    className={cn("shrink-0 font-medium", palette.chipCreated)}
+          {editRows.length === 0 ? (
+            <p
+              data-ai-work-changes-empty=""
+              className={cn("px-2 py-1.5 text-[11px]", palette.meta)}
+            >
+              Nenhuma modificação ainda.
+            </p>
+          ) : (
+            <div data-ai-work-changes className="flex flex-col">
+              {modVis.map((row) => {
+                const gone = apagados.has(row.key);
+                // 4e (Z2): o piso de 8 letras é de quem tem mais que isso;
+                // nome curto não reserva espaço que não usa.
+                const nomeLongo = [...row.name].length > 8;
+                // 4d (1): painel de 480 px — o selo "comando" aperta para só
+                // o ícone (com title e aria-label) sempre que a linha também
+                // tem "autoria incerta", ou quando há mais de dois selos; o
+                // texto da autoria incerta nunca aperta.
+                const apertado =
+                  "comando" in row &&
+                  (row.incerta ||
+                    1 +
+                      (row.created ? 1 : 0) +
+                      (row.deleted || gone ? 1 : 0) +
+                      (row.incerta ? 1 : 0) +
+                      (row.corte ? 1 : 0) >
+                      2);
+                return (
+                  <div
+                    key={row.key}
+                    data-ai-work-change={row.path}
+                    data-ai-work-change-key={row.key}
+                    className="mx-0 flex h-[26px] shrink-0 items-center gap-1"
                   >
-                    novo
-                  </span>
-                ) : null}
-              </button>
-            ))}
-          </div>
+                    {/* 4c (X1): a linha inteira, nome incluído, é UM botão que
+                        abre o editor no ponto de hoje; o Leitor fica para o
+                        arquivo apagado e para o "+N arquivos". 4e (Z1-Z3): a
+                        ordem de quem cede é por peso de flex-shrink — o
+                        "sem commit" primeiro (peso 10000), depois o agente
+                        (4 letras, peso 100), e o NOME por último (peso 1),
+                        com piso de 8 letras e reticências; números, L, hora e
+                        "autoria incerta" nunca cedem. A soma dos pesos é
+                        sempre 1 ou mais: nada vaza e nada precisa de
+                        habilitador. O vão volta a gap-1 e o recuo a px-1 —
+                        o respiro sai do "sem commit", que cede primeiro. */}
+                    <button
+                      type="button"
+                      data-ai-work-change-open={row.line === null ? "—" : row.line}
+                      title={
+                        "comando" in row
+                          ? `mudou durante o comando: ${row.titulo}${
+                              row.commit ||
+                              row.added === undefined ||
+                              row.removed === undefined
+                                ? ""
+                                : " — total do arquivo desde o último commit"
+                            }${row.path === "" ? "" : ` — ${row.path}`}`
+                          : row.line === null
+                            ? row.why === "sem-referencia"
+                              ? `Sem referência no transcript; abre no começo — ${row.path}`
+                              : `Sem linha no transcript; procura o trecho (grande ou binário abre no começo) — ${row.path}`
+                            : `L${row.line} no dia da edição; procura o lugar de hoje (grande ou binário abre nesta linha) — ${row.path}`
+                      }
+                      aria-label={
+                        "comando" in row && row.path === ""
+                          ? `Ler o comando ${row.titulo} às ${formatClock(
+                              epochOf(row.ts),
+                              clock,
+                            )}`
+                          : row.line === null
+                            ? `Abrir ${row.name}`
+                            : `Abrir ${row.name} na linha ${row.line}`
+                      }
+                      onClick={() =>
+                        "comando" in row ? openCmd(row) : openEdit(row)
+                      }
+                      className={cn(
+                        "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-1 text-[11px] text-foreground outline-none transition-colors duration-[var(--dur-base)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary",
+                        palette.chipHover,
+                      )}
+                    >
+                      <span
+                        data-ai-work-change-file={row.name}
+                        className={cn(
+                          nomeLongo
+                            ? "min-w-[8ch] shrink truncate"
+                            : "shrink-0",
+                          "text-left font-mono",
+                        )}
+                      >
+                        {row.name}
+                      </span>
+                      {"comando" in row ? (
+                        <>
+                          {row.path !== "" ? (
+                            <span
+                              className="shrink-0 tabular-nums"
+                              data-ai-work-change-line={
+                                row.line === null ? "—" : row.line
+                              }
+                            >
+                              {row.line === null ? "—" : `L${row.line}`}
+                            </span>
+                          ) : null}
+                          {row.agente !== undefined ? (
+                            <span
+                              data-ai-work-cmd-agent={row.agente}
+                              className={cn(
+                                "min-w-[38px] shrink-[100] truncate rounded-full px-1.5 py-px text-[11px] font-medium",
+                                palette.agent.badge,
+                              )}
+                            >
+                              {names.get(row.agente) ?? shortAgent(row.agente)}
+                            </span>
+                          ) : null}
+                          {row.added === undefined || row.removed === undefined ? (
+                            <span
+                              className={cn(
+                                "shrink-0 font-semibold tabular-nums",
+                                palette.title,
+                              )}
+                            >
+                              {row.commit ? "" : "sem commit "}?
+                            </span>
+                          ) : (
+                            <>
+                              {/* 4e (Z1): sem invólucro — "sem commit", +a e
+                                  -b são filhos diretos do botão. Um invólucro
+                                  com min-w-0 encolhia e os filhos shrink-0
+                                  vazavam por cima dos ícones: na foto s9 da
+                                  4d só um "2" aparecia. O "sem commit" cede
+                                  primeiro (peso 10000) e é dele o respiro. */}
+                              {row.commit ? null : (
+                                <span
+                                  className={cn(
+                                    "min-w-0 shrink-[10000] truncate font-semibold tabular-nums",
+                                    palette.meta,
+                                  )}
+                                >
+                                  sem commit
+                                </span>
+                              )}
+                              <span
+                                className={cn(
+                                  "shrink-0 font-semibold tabular-nums",
+                                  palette.chipAdded,
+                                )}
+                              >
+                                +{row.added}
+                              </span>
+                              <span
+                                className={cn(
+                                  "shrink-0 font-semibold tabular-nums",
+                                  palette.chipRemoved,
+                                )}
+                              >
+                                -{row.removed}
+                              </span>
+                            </>
+                          )}
+                          <Selo
+                            tone={palette.pill}
+                            icon={TerminalIcon}
+                            titulo={apertado ? "comando" : undefined}
+                          >
+                            comando
+                          </Selo>
+                          {row.created ? (
+                            <Selo
+                              tone={palette.pill}
+                              icon={File01Icon}
+                              titulo={apertado ? "novo" : undefined}
+                            >
+                              novo
+                            </Selo>
+                          ) : null}
+                          {row.deleted || gone ? (
+                            <Selo
+                              tone={palette.stale.pill}
+                              icon={Delete01Icon}
+                              titulo={apertado ? "apagado" : undefined}
+                            >
+                              apagado
+                            </Selo>
+                          ) : null}
+                          {row.incerta ? (
+                            <Selo tone={palette.stale.pill} icon={Link01Icon}>
+                              autoria incerta
+                            </Selo>
+                          ) : null}
+                          {row.corte ? (
+                            <Selo
+                              tone={palette.stale.pill}
+                              icon={Alert01Icon}
+                              titulo={apertado ? "varredura incompleta" : undefined}
+                            >
+                              varredura incompleta
+                            </Selo>
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          <span
+                            className="shrink-0 tabular-nums"
+                            data-ai-work-change-line={
+                              row.line === null ? "—" : row.line
+                            }
+                          >
+                            {row.line === null ? "—" : `L${row.line}`}
+                          </span>
+                          {row.item.agent !== undefined ? (
+                            <span
+                              data-ai-work-row-agent={row.item.agent}
+                              className={cn(
+                                "min-w-[38px] shrink-[100] truncate rounded-full px-1.5 py-px text-[11px] font-medium",
+                                palette.agent.badge,
+                              )}
+                            >
+                              {names.get(row.item.agent) ?? shortAgent(row.item.agent)}
+                            </span>
+                          ) : null}
+                          <span
+                            className={cn(
+                              "shrink-0 font-semibold tabular-nums",
+                              palette.chipAdded,
+                            )}
+                          >
+                            +{row.added}
+                          </span>
+                          <span
+                            className={cn(
+                              "shrink-0 font-semibold tabular-nums",
+                              palette.chipRemoved,
+                            )}
+                          >
+                            -{row.removed}
+                          </span>
+                          {row.created ? (
+                            <span
+                              className={cn("shrink-0 font-medium", palette.chipCreated)}
+                            >
+                              novo
+                            </span>
+                          ) : null}
+                          {row.why === "sem-referencia" || gone ? (
+                            <Selo tone={palette.stale.pill} icon={Delete01Icon}>
+                              {gone ? "apagado" : "sem referência"}
+                            </Selo>
+                          ) : null}
+                        </>
+                      )}
+                      <span
+                        className={cn(
+                          "ml-auto shrink-0 text-[11px] tabular-nums",
+                          palette.meta,
+                        )}
+                      >
+                        <span data-ai-work-clock>
+                          {formatClock(epochOf(row.ts), clock)}
+                        </span>
+                      </span>
+                      {/* 4e (Z2): o habilitador de largura zero saiu — com o
+                          nome em peso 1 (ou curto e inteiro), a soma dos
+                          fatores de encolher é sempre 1 ou mais e o estouro
+                          é resolvido sem ele. */}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {modHidden > 0 ? (
+            <button
+              type="button"
+              onClick={() => setTudoMod(true)}
+              className={cn(BOTAO_MAIS, palette.meta)}
+            >
+              Mostrar as {modHidden} anteriores
+            </button>
+          ) : null}
         </Section>
-      ) : null}
+      </div>
 
       {peekStage !== null ? (
-        <aside
+        <Leitor
+          key={peekStage.agent}
+          titulo={peekStage.title}
           data-ai-work-peek={peekStage.agent}
           data-ai-work-peek-name={names.get(peekStage.agent) ?? ""}
-          className={cn(
-            "absolute inset-y-0 right-0 z-20 flex w-[300px] max-w-[85%] flex-col rounded-xl border border-border bg-card",
-          )}
-        >
-          <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3">
+          selo={
             <span
               data-ai-work-agent-name={names.get(peekStage.agent) ?? ""}
               className={cn(
@@ -1701,38 +2468,59 @@ export function AiWorkArea({ active, scope, onOpenFile }: AiWorkAreaProps) {
             >
               {names.get(peekStage.agent) ?? shortAgent(peekStage.agent)}
             </span>
-            <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-foreground">
-              {peekStage.title}
-            </span>
-            <button
-              type="button"
-              aria-label="Fechar a visualização"
-              onClick={() => setPeek(null)}
-              className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          }
+          onClose={() => setPeek(null)}
+          inert={lido !== null}
+          bodyRef={peekBodyRef}
+          onBodyScroll={(e) => {
+            peekFollowRef.current = e.currentTarget.scrollTop < 24;
+          }}
+          palette={palette}
+          className="z-30"
+        >
+          {peekNota !== undefined && peekStage.status !== "running" ? (
+            <p
+              data-ai-work-peek-nota={peekNota.nota}
+              className={cn("px-2 pb-2 text-xs break-words", palette.title)}
             >
-              <HugeiconsIcon icon={Cancel01Icon} size={13} />
-            </button>
-          </div>
-          <div
-            ref={peekBodyRef}
-            onScroll={(e) => {
-              const node = e.currentTarget;
-              peekFollowRef.current = node.scrollTop < 24;
-            }}
-            className={cn(
-              "min-h-0 flex-1 overflow-y-auto px-1.5 py-1",
-              palette.inset,
-            )}
-          >
-            <PeekRows
-              stage={peekStage}
+              Nota do host: {notaTexto(peekNota).slice(5)}
+              {peekNota.motivo === undefined ? "" : ` · ${peekNota.motivo}`}
+            </p>
+          ) : null}
+          <PeekRows
+            stage={peekStage}
+            clock={clock}
+            activate={activate}
+            palette={palette}
+          />
+        </Leitor>
+      ) : null}
+      {lido !== null ? (
+        <Leitor
+          titulo={lido.titulo}
+          data-ai-work-leitor={alvo?.tipo}
+          onClose={() => setAlvo(null)}
+          palette={palette}
+          className="z-40"
+          selo={
+            aviso !== null && alvo?.tipo === "item" && alvo.id === aviso.id ? (
+              <span data-ai-work-leitor-aviso={aviso.texto}>
+                <Selo tone={palette.stale.pill} icon={Delete01Icon}>
+                  {aviso.texto}
+                </Selo>
+              </span>
+            ) : undefined
+          }
+        >
+          <Blocos leitura={lido} palette={palette} />
+          {itemAberto?.backgroundTask?.output ? (
+            <SaidaDaTarefa
+              path={itemAberto.backgroundTask.output}
               clock={clock}
-              expanded={expanded}
-              activate={activate}
               palette={palette}
             />
-          </div>
-        </aside>
+          ) : null}
+        </Leitor>
       ) : null}
     </section>
   );

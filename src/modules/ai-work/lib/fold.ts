@@ -4,6 +4,7 @@
  * back onto its call. Incremental by design: lines arrive as new bytes are
  * read, and nothing is ever re-read.
  */
+import { DECLARAR, type Declarado, darNotas, declarar, type Nota } from "./declaracao";
 import {
   type Block,
   asRecord,
@@ -13,6 +14,7 @@ import {
 import {
   basename,
   detailText,
+  maskSecrets,
   normalizePath,
   requestTitle,
   resultText,
@@ -26,15 +28,51 @@ export type ItemStatus = "running" | "done" | "error" | "interrupted" | "stale";
 export type WorkItem = {
   /** Stable: `<stream>:<n>`, where stream is `main` or a sub-agent id. */
   id: string;
+  /**
+   * Of a request only: what names it wherever the read began (`id` is its
+   * place in this reading). `u:<uuid>`, else `h:<hash>:<n>`.
+   */
+  requestKey?: string;
   ts?: string;
   kind: "prompt" | "say" | "tool";
   title: string;
   status: ItemStatus;
   /** Whole hours without a line in the stream, when `stale`. */
   staleHours?: number;
+  /** `stale` by the clock alone: nothing here can say whether it is alive. */
+  unproved?: true;
+  /** Of what runs: when it last gave a sign, in epoch ms. */
+  quietSince?: number;
   tool?: string;
   file?: { path: string; line?: number };
   change?: { added: number; removed: number; created: boolean };
+  /**
+   * Id of the request item this was born under (`fold.openPrompt` at the
+   * push): the key the Feito groups by. Absent when no request was open.
+   */
+  req?: string;
+  /**
+   * Of an edit: the first non-empty line of the new text, masked before it is
+   * kept and cut at 60 runes — what finds the place again in the file. With
+   * a patch in the result this one is let go: each part carries its own.
+   */
+  anchor?: string;
+  /**
+   * Of an edit whose result brought a patch: one anchor per part, the first
+   * non-empty `+` line of the part's own hunk (T2) — undefined for a part
+   * that only deleted.
+   */
+  anchors?: (string | undefined)[];
+  /** Of an edit: one entry per part of the result — `[line, added, removed]`. */
+  patch?: [number | null, number, number][];
+  /** Of an edit whose result kept no patch: where `old_string` sat in the file. */
+  lineFrom?: number;
+  /**
+   * When the result arrived, in epoch ms (the call's own `ts` is the time it
+   * was made): the pair is the ground the windows of commands are read
+   * against (card 6 etapa 4, H7).
+   */
+  resultMs?: number;
   /** Short detail shown when the row is expanded. */
   input: string;
   output: string;
@@ -71,13 +109,22 @@ export type WorkItem = {
   unanswered?: true;
   /** A delegation whose sub-agent ended its turn and waits for a command it left in the background. */
   waiting?: true;
+  /** Of a request of the main stream: what the AI declared of it. */
+  declarado?: Declarado;
   toolUseId?: string;
   /**
    * The harness moved this call's command to the background: its id, and
    * where what the command prints is written. The call's result is a
    * placeholder, not the command's work.
    */
-  backgroundTask?: { id: string; output?: string };
+  backgroundTask?: {
+    id: string;
+    output?: string;
+    /** When the harness answered the call: the command was born before it. */
+    answeredMs?: number;
+    /** Of a Monitor on a socket, which has no process: when it expires. */
+    heldUntilMs?: number;
+  };
 };
 
 /** A tool call still waiting for its result, and the message that made it. */
@@ -90,7 +137,11 @@ type PendingCall = { item: WorkItem; messageId: string | symbol };
 export type StreamSignal =
   | { kind: "interrupted-notice"; atMs: number }
   | {
-      kind: "notice-stopped" | "notice-completed" | "task-stop";
+      kind:
+        | "notice-failed"
+        | "notice-stopped"
+        | "notice-completed"
+        | "task-stop";
       taskId: string;
       atMs: number;
     };
@@ -102,6 +153,8 @@ export type AgentSignal =
 
 export type Fold = {
   stream: string;
+  /** Runes kept of each input and output; the panel keeps them whole. */
+  detailMax: number;
   items: WorkItem[];
   byToolUseId: Map<string, WorkItem>;
   /** First prompt of a sub-agent transcript: what the delegation asked for. */
@@ -113,12 +166,20 @@ export type Fold = {
   lastLineMs: number | null;
   /** Newest carimbo of a line that shows the model or the person went on (a line of the model that is not injected, or a request). */
   newestSpokenMs: number | null;
+  /** Newest carimbo of an API-error line read: what says whether the model went on past the error. */
+  ultimoErroMs: number | null;
   /** What came after the model's last line: nothing, a new request, or the note that the turn was interrupted. */
   afterModel: "none" | "request" | "interrupted";
   /** Notes that the turn was interrupted, wherever they sit in the transcript. */
   interruptions: number;
   /** The request the turn is working on, until the next one arrives. */
   openPrompt: string | null;
+  /**
+   * Requests without a uuid read so far, and the hash of the last one. Each
+   * hash covers the one before: a history rewritten behind the reader never
+   * hands the marks of an old request to a new one with the same words.
+   */
+  unnamed: { count: number; hash: string };
   /** An API error line was read since the open request: the turn failed. */
   promptFailed: boolean;
   /** What this stream says: its own interruption, and the ends of the sub-agents launched from it. */
@@ -129,6 +190,10 @@ export type Fold = {
    * task, and the call that launched it.
    */
   background: Map<string, WorkItem>;
+  /** Every command this stream ever left in the background. */
+  taskIds: Set<string>;
+  /** Commands whose process ended with no announcement (yet), by task id. */
+  unannounced: Map<string, WorkItem>;
   /**
    * Every child of a request still out in the background, by the id the
    * harness ends it under (a task's id or a launched agent's): the id points
@@ -143,31 +208,83 @@ export type Fold = {
    * it is what ties an AI the command launched to the call that launched it.
    */
   commands: Map<string, string>;
+  /**
+   * The raw `old_string` of each edit call, by item id. Never shown: it is
+   * what finds the edited line in the result's `originalFile` when the
+   * result kept no patch. Dropped as soon as the result is read.
+   */
+  olds: Map<string, string>;
+  /** Monitors on a socket still waiting for their answer, by item id. */
+  sockets: Set<string>;
+  /**
+   * Declarations of the session still without an answer, by call id, each
+   * with the request it was made under. A refused one never counts.
+   */
+  declaring: Map<
+    string,
+    { input: Record<string, unknown>; request?: WorkItem; atMs: number | null }
+  >;
+  /** The grades the session gave its agents. */
+  notas: Map<string, Nota>;
 };
 
+/** Runes of a detail in a reading nobody opens a row of (the watch of the other tabs). */
 export const DETAIL_MAX = 600;
 /** Tools that launch a sub-agent: their call is what a sub-agent's rows hang under. */
 export const DELEGATE_TOOLS = new Set(["Agent", "Task", "run_subagent"]);
+/** `<status>` of a note over a work somebody stopped; `failed` is one that broke. */
+const STOPPED = new Set(["stopped", "killed"]);
 /** `stop_reason`s that end a turn without calling anything. */
 const TURN_OVER = new Set(["end_turn", "stop_sequence"]);
 
-export function createFold(stream = "main"): Fold {
+/** FNV-1a of 32 bits over the UTF-8 bytes, as 8 hex digits. */
+function fnv1a(text: string): string {
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(text))
+    hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, "0");
+}
+
+function requestKeyOf(
+  fold: Fold,
+  ask: { uuid?: string; ts?: string; text: string },
+): string {
+  if (ask.uuid !== undefined) return `u:${ask.uuid}`;
+  const { count, hash: before } = fold.unnamed;
+  const hash = fnv1a(`${before}\n${ask.ts ?? ""}\n${ask.text}`);
+  fold.unnamed = { count: count + 1, hash };
+  return `h:${hash}:${count}`;
+}
+
+export function createFold(
+  stream = "main",
+  detailMax = Number.POSITIVE_INFINITY,
+): Fold {
   return {
     stream,
+    detailMax,
     items: [],
     byToolUseId: new Map(),
     firstPrompt: null,
     pending: [],
     lastLineMs: null,
     newestSpokenMs: null,
+    ultimoErroMs: null,
     afterModel: "none",
     interruptions: 0,
     openPrompt: null,
+    unnamed: { count: 0, hash: "" },
     promptFailed: false,
     signals: [],
     background: new Map(),
+    taskIds: new Set(),
+    unannounced: new Map(),
     children: new Map(),
     commands: new Map(),
+    olds: new Map(),
+    sockets: new Set(),
+    declaring: new Map(),
+    notas: new Map(),
   };
 }
 
@@ -181,22 +298,8 @@ export function lineCount(text: unknown): number {
   return parts.length;
 }
 
-/** Lines added and removed by an Edit or Write, from the result's own patch. */
-export function patchStats(toolUseResult: unknown): PatchStats | null {
-  if (Array.isArray(toolUseResult)) {
-    let added = 0;
-    let removed = 0;
-    let line: number | undefined;
-    for (const part of toolUseResult) {
-      const stats = patchStats(part);
-      if (!stats) continue;
-      added += stats.added;
-      removed += stats.removed;
-      line =
-        line === undefined ? stats.line : Math.min(line, stats.line ?? line);
-    }
-    return { added, removed, line };
-  }
+/** What one part of an edit result changed: the lines, and where it sits. */
+function statsOfRecord(toolUseResult: unknown): PatchStats | null {
   const record = asRecord(toolUseResult);
   const hunks = record?.structuredPatch;
   if (!Array.isArray(hunks)) return null;
@@ -225,11 +328,160 @@ export function patchStats(toolUseResult: unknown): PatchStats | null {
   return { added, removed, line };
 }
 
+/**
+ * One entry per part of an edit result: the old MultiEdit comes as an array
+ * in the `toolUseResult`, each element a part; a single result is one part.
+ * An empty array means a result with no part of its own (a file just
+ * created); `null` means no patch at all.
+ */
+export function patchParts(toolUseResult: unknown): PatchStats[] | null {
+  if (Array.isArray(toolUseResult)) {
+    const parts: PatchStats[] = [];
+    for (const part of toolUseResult) {
+      const stats = statsOfRecord(part);
+      if (stats) parts.push(stats);
+    }
+    return parts;
+  }
+  const stats = statsOfRecord(toolUseResult);
+  return stats ? [stats] : null;
+}
+
+/** Lines added and removed by an Edit or Write, from the result's own patch. */
+export function patchStats(toolUseResult: unknown): PatchStats | null {
+  const parts = patchParts(toolUseResult);
+  if (parts === null) return null;
+  let added = 0;
+  let removed = 0;
+  let line: number | undefined;
+  for (const part of parts) {
+    added += part.added;
+    removed += part.removed;
+    line =
+      line === undefined ? part.line : Math.min(line, part.line ?? line);
+  }
+  return { added, removed, line };
+}
+
 function isCreate(toolUseResult: unknown): boolean {
   const record = Array.isArray(toolUseResult)
     ? asRecord(toolUseResult[0])
     : asRecord(toolUseResult);
   return record?.type === "create";
+}
+
+/** Runes kept of an anchor: enough to find the line again, small to keep. */
+const ANCHOR_MAX = 60;
+
+/**
+ * An anchor line, masked whole before anything is kept and cut at 60 runes
+ * (no ellipsis: the cut is a prefix, so the search in the file still
+ * matches).
+ */
+const maskAnchor = (text: string): string =>
+  Array.from(maskSecrets(text)).slice(0, ANCHOR_MAX).join("");
+
+/**
+ * The first line of the new text that the old text does not already hold
+ * (T2): context that stayed is no address. Masked, cut at 60 runes.
+ * Nothing of a pure deletion, nor when every new line is an old one.
+ */
+function firstLineNova(raw: unknown, old: string): string | undefined {
+  if (typeof raw !== "string" || raw === "") return undefined;
+  const velhas = new Set(
+    old.split("\n").map((l) => l.trim()).filter((l) => l !== ""),
+  );
+  const head = raw.length > ANCHOR_MAX * 64 ? raw.slice(0, ANCHOR_MAX * 64) : raw;
+  let start = 0;
+  for (;;) {
+    const cut = head.indexOf("\n", start);
+    const text = (cut === -1 ? head.slice(start) : head.slice(start, cut)).trim();
+    if (text !== "" && !velhas.has(text)) return maskAnchor(text);
+    if (cut === -1) return undefined;
+    start = cut + 1;
+  }
+}
+
+/**
+ * The anchor of a call's input (T2): only an edit with an `old_string` — a
+ * Write has none, and without a patch it opens at the start, where a new
+ * file lives.
+ */
+function anchorOfInput(input: Record<string, unknown>): string | undefined {
+  const old = input.old_string;
+  if (typeof old !== "string" || old === "") return undefined;
+  return firstLineNova(input.new_string, old);
+}
+
+/** The same, read off a result without a patch, whose own copy wins. */
+function anchorOfResult(toolUseResult: unknown): string | undefined {
+  const record = asRecord(toolUseResult);
+  const old = record?.oldString;
+  if (typeof old !== "string" || old === "") return undefined;
+  return firstLineNova(record?.newString, old);
+}
+
+/**
+ * One anchor per part of an edit result (T2): the first non-empty `+` line
+ * of the part's own patch, masked — the change, not the context above it.
+ * A part that only deleted has none, and the line stands alone. `null`
+ * means no patch at all.
+ */
+function anchorParts(toolUseResult: unknown): (string | undefined)[] | null {
+  const records = Array.isArray(toolUseResult)
+    ? toolUseResult
+    : [toolUseResult];
+  let any = false;
+  const parts = records.map((r) => {
+    const hunks = asRecord(r)?.structuredPatch;
+    if (!Array.isArray(hunks)) return undefined;
+    for (const hunk of hunks) {
+      const h = asRecord(hunk);
+      const lines = Array.isArray(h?.lines) ? (h.lines as unknown[]) : [];
+      for (const l of lines) {
+        if (
+          typeof l === "string" &&
+          l.startsWith("+") &&
+          l.slice(1).trim() !== ""
+        ) {
+          any = true;
+          return maskAnchor(l.slice(1).trim());
+        }
+      }
+    }
+    return undefined;
+  });
+  return any ? parts : null;
+}
+
+/**
+ * Where `old_string` sat in the file before the edit, when the result kept
+ * no patch: the `originalFile` the result sometimes brings, counted by the
+ * new lines before the point (an `old_string` that starts mid-line sits on
+ * the line those breaks close). Nothing when either is missing or the text
+ * is not found.
+ */
+function lineFromOriginal(
+  toolUseResult: unknown,
+  oldInput: string | undefined,
+): number | undefined {
+  const record = asRecord(toolUseResult);
+  const original = record?.originalFile;
+  const said = record?.oldString;
+  const old =
+    typeof said === "string" && said !== "" ? said : oldInput;
+  if (
+    typeof original !== "string" ||
+    typeof old !== "string" ||
+    old === ""
+  )
+    return undefined;
+  const at = original.indexOf(old);
+  if (at < 0) return undefined;
+  let lines = 1;
+  for (let i = 0; i < at; i++)
+    if (original.charCodeAt(i) === 10) lines++;
+  return lines;
 }
 
 /**
@@ -238,7 +490,11 @@ function isCreate(toolUseResult: unknown): boolean {
  * later under the same id.
  */
 export function backgroundTaskOf(toolUseResult: unknown): string | null {
-  const id = asRecord(toolUseResult)?.backgroundTaskId;
+  const result = asRecord(toolUseResult);
+  // A Monitor is a command in the background under another field.
+  const id =
+    result?.backgroundTaskId ??
+    (typeof result?.persistent === "boolean" ? result.taskId : undefined);
   return typeof id === "string" && id !== "" ? id : null;
 }
 
@@ -246,9 +502,10 @@ export function backgroundTaskOf(toolUseResult: unknown): string | null {
 export function describeInput(
   tool: string,
   input: Record<string, unknown>,
+  max = Number.POSITIVE_INFINITY,
 ): string {
   if (tool === "Write" && typeof input.content === "string") {
-    return detailText(input.content, DETAIL_MAX);
+    return detailText(input.content, max);
   }
   if (
     (tool === "Edit" || tool === "MultiEdit") &&
@@ -256,14 +513,14 @@ export function describeInput(
   ) {
     return detailText(
       `${String(input.old_string)}\n-- vira --\n${String(input.new_string)}`,
-      DETAIL_MAX,
+      max,
     );
   }
   if (tool === "Bash" && typeof input.command === "string") {
-    return detailText(input.command, DETAIL_MAX);
+    return detailText(input.command, max);
   }
   try {
-    return detailText(JSON.stringify(input, null, 1), DETAIL_MAX);
+    return detailText(JSON.stringify(input, null, 1), max);
   } catch {
     return "";
   }
@@ -293,6 +550,17 @@ function pushToolUse(
 ): void {
   const input = block.input ?? {};
   const name = block.name ?? "";
+  if (name === DECLARAR) {
+    // Said to the panel, not done: no row. Only the session itself declares;
+    // a sub-agent has a stream of its own.
+    if (fold.stream === "main" && typeof block.id === "string")
+      fold.declaring.set(block.id, {
+        input,
+        request: lastPrompt(fold),
+        atMs: toEpochMs(ts),
+      });
+    return;
+  }
   const summary = summarizeTool(name, input);
   const path = fileOf(input);
   const item: WorkItem = {
@@ -304,15 +572,25 @@ function pushToolUse(
     model,
     tool: name,
     file: summary.file ?? (path ? { path } : undefined),
-    input: describeInput(name, input),
+    input: describeInput(name, input, fold.detailMax),
     output: "",
   };
-  if (summary.edit) item.change = { added: 0, removed: 0, created: false };
+  if (fold.openPrompt !== null) item.req = fold.openPrompt;
+  if (summary.edit) {
+    item.change = { added: 0, removed: 0, created: false };
+    const anchor = anchorOfInput(input);
+    if (anchor !== undefined) item.anchor = anchor;
+    const old = input.old_string;
+    if (typeof old === "string" && old !== "")
+      fold.olds.set(item.id, old);
+  }
   fold.items.push(item);
   if (DELEGATE_TOOLS.has(name) && typeof input.prompt === "string")
     item.delegation = input.prompt;
   if (RUN_TOOLS.has(name) && typeof input.command === "string")
     fold.commands.set(item.id, input.command);
+  if (name === "Monitor" && asRecord(input.ws) !== null)
+    fold.sockets.add(item.id);
   if (typeof block.id === "string") {
     item.toolUseId = block.id;
     fold.byToolUseId.set(block.id, item);
@@ -326,6 +604,31 @@ function pushToolResult(
   toolUseResult: unknown,
   atMs: number | null,
 ): void {
+  const said = fold.declaring.get(block.tool_use_id ?? "");
+  if (said !== undefined) {
+    fold.declaring.delete(block.tool_use_id ?? "");
+    if (block.is_error === true) return;
+    const { request } = said;
+    if (request !== undefined) {
+      const dito = declarar(request.declarado, said.input, said.atMs);
+      // Said after the turn's end: the host is back at the same request (an
+      // agent of it ended, a watch woke it). It is open again until the next
+      // end, so no number ever moves on a request that reads as stopped.
+      if (
+        dito !== request.declarado &&
+        request.status !== "running" &&
+        request === lastPrompt(fold)
+      ) {
+        request.status = "running";
+        request.unanswered = undefined;
+        fold.openPrompt = request.id;
+        fold.promptFailed = false;
+      }
+      request.declarado = dito;
+    }
+    darNotas(fold.notas, said.input);
+    return;
+  }
   const item =
     typeof block.tool_use_id === "string"
       ? fold.byToolUseId.get(block.tool_use_id)
@@ -333,17 +636,26 @@ function pushToolResult(
   if (!item) return;
   // A result that arrives late wins over the interruption it was given.
   item.status = block.is_error === true ? "error" : "done";
+  if (atMs !== null) item.resultMs = atMs;
   fold.pending = fold.pending.filter((call) => call.item !== item);
-  item.output = detailText(resultText(block.content), DETAIL_MAX);
+  item.output = detailText(resultText(block.content), fold.detailMax);
   const backgroundTask = backgroundTaskOf(toolUseResult);
   if (backgroundTask !== null) {
     fold.background.set(backgroundTask, item);
+    fold.taskIds.add(backgroundTask);
     registerChild(fold, backgroundTask);
-    const output = asRecord(toolUseResult)?.backgroundOutputPath;
+    const result = asRecord(toolUseResult);
+    const output = result?.backgroundOutputPath;
     item.backgroundTask = {
       id: backgroundTask,
       ...(typeof output === "string" && output !== "" ? { output } : {}),
+      ...(atMs === null ? {} : { answeredMs: atMs }),
     };
+    if (fold.sockets.delete(item.id) && atMs !== null)
+      item.backgroundTask.heldUntilMs =
+        result?.persistent === true || typeof result?.timeoutMs !== "number"
+          ? Number.POSITIVE_INFINITY
+          : atMs + result.timeoutMs;
   }
   if (DELEGATE_TOOLS.has(item.tool ?? "")) {
     const result = asRecord(toolUseResult);
@@ -369,10 +681,12 @@ function pushToolResult(
     const taskId = asRecord(toolUseResult)?.task_id;
     if (typeof taskId === "string" && taskId !== "" && atMs !== null) {
       fold.signals.push({ kind: "task-stop", taskId, atMs });
+      markEnd(fold, taskId, "stopped");
       closeChild(fold, taskId);
     }
   }
   const stats = item.change ? patchStats(toolUseResult) : null;
+  const parts = item.change ? patchParts(toolUseResult) : null;
   if (item.change && stats) {
     const created = isCreate(toolUseResult);
     // A file the harness just created comes back with an empty patch: its
@@ -387,7 +701,31 @@ function pushToolResult(
     };
     if (stats.line !== undefined)
       item.file = { ...(item.file ?? { path: "" }), line: stats.line };
+    if (parts)
+      item.patch = parts.map(
+        (part) => [part.line ?? null, part.added, part.removed],
+      );
+    // The patch's own anchors win: the change, not the context above it (T2).
+    const anchors = anchorParts(toolUseResult);
+    if (anchors) {
+      delete item.anchor;
+      item.anchors = anchors;
+    }
+  } else if (item.change) {
+    // No patch in the result (half of the real ones): where old_string sat.
+    const at = lineFromOriginal(toolUseResult, fold.olds.get(item.id));
+    if (at !== undefined) item.lineFrom = at;
+    const nova = anchorOfResult(toolUseResult);
+    if (nova !== undefined) item.anchor = nova;
   }
+  if (item.change) fold.olds.delete(item.id);
+}
+
+/** The newest request read, whether or not its turn is over. */
+function lastPrompt(fold: Fold): WorkItem | undefined {
+  for (let i = fold.items.length - 1; i >= 0; i--)
+    if (fold.items[i].kind === "prompt") return fold.items[i];
+  return undefined;
 }
 
 /** The request the turn is working on, when the fold has one. */
@@ -412,10 +750,23 @@ function registerChild(fold: Fold, id: string): void {
   fold.children.set(id, fold.openPrompt ?? "");
 }
 
+/**
+ * How a command left in the background ended, said on its own row: the call's
+ * answer was only "launched", and a check there would call a failure done.
+ */
+function markEnd(fold: Fold, taskId: string, status: string): void {
+  const call = fold.background.get(taskId) ?? fold.unannounced.get(taskId);
+  if (call === undefined) return;
+  if (status === "failed") call.status = "error";
+  else if (STOPPED.has(status)) call.status = "interrupted";
+}
+
 /** A notice or a stop closed a child, wherever in the transcript it lands. */
 function closeChild(fold: Fold, taskId: string): void {
   if (taskId === "") return;
   fold.background.delete(taskId);
+  // The announcement came after all.
+  fold.unannounced.delete(taskId);
   const owner = fold.children.get(taskId);
   fold.children.delete(taskId);
   if (owner === undefined) return;
@@ -424,6 +775,25 @@ function closeChild(fold: Fold, taskId: string): void {
   if (childrenOut(fold, owner) > 0) return;
   row.bgPending = undefined;
   row.status = "done";
+}
+
+/**
+ * The process of a command, or of a launched agent, is gone and the harness
+ * said nothing: it is over all the same, and holds no request any more.
+ */
+export function endUnannounced(fold: Fold, id: string): void {
+  const call = fold.background.get(id);
+  if (call === undefined && !fold.children.has(id)) return;
+  closeChild(fold, id);
+  if (call !== undefined) fold.unannounced.set(id, call);
+}
+
+/** A command given as over whose process is there after all is out again. */
+export function backAlive(fold: Fold, id: string): void {
+  const call = fold.unannounced.get(id);
+  if (call === undefined) return;
+  fold.unannounced.delete(id);
+  fold.background.set(id, call);
 }
 
 /**
@@ -508,13 +878,14 @@ export function pushLine(fold: Fold, line: string): void {
     movePastInterrupt(fold, "request");
     const item = {
       id: `${fold.stream}:${fold.items.length}`,
+      requestKey: requestKeyOf(fold, parsed),
       ts: parsed.ts,
       kind: "prompt",
       title: `Pedido: ${requestTitle(parsed.text)}`,
       // Only the person's own requests (the main stream) live with an open
       // state; a sub-agent's replayed prompt keeps the plain shape.
       status: fold.stream === "main" ? "running" : "done",
-      input: detailText(parsed.text, DETAIL_MAX),
+      input: detailText(parsed.text, fold.detailMax),
       output: "",
     } satisfies WorkItem;
     fold.items.push(item);
@@ -535,25 +906,34 @@ export function pushLine(fold: Fold, line: string): void {
       if (atMs !== null)
         fold.signals.push({ kind: "interrupted-notice", atMs });
     } else {
+      // A note without a status is an event of a Monitor that goes on.
+      if (
+        parsed.notice === "task-notification" &&
+        (parsed.status === "" || parsed.status === "running")
+      )
+        return;
       // A command this stream left in the background is over: nothing of it
       // is out any more. The same id closes the child of the request that
       // launched it, and re-settles a request held for it, whatever the
       // notice's shape and wherever in the transcript it landed.
+      markEnd(fold, parsed.taskId, parsed.status);
       closeChild(fold, parsed.taskId);
-      // The harness waking the stream over its own command names no agent.
-      if (parsed.background === true) return;
       // The hand-back is a sub-agent's end told in the report's own frame:
       // the same word the fold speaks for a completed notice.
       if (
         atMs !== null &&
         parsed.taskId !== "" &&
-        (parsed.status === "stopped" ||
+        (STOPPED.has(parsed.status) ||
+          parsed.status === "failed" ||
           parsed.status === "completed" ||
           parsed.notice === "handback")
       ) {
         fold.signals.push({
-          kind:
-            parsed.status === "stopped" ? "notice-stopped" : "notice-completed",
+          kind: STOPPED.has(parsed.status)
+            ? "notice-stopped"
+            : parsed.status === "failed"
+              ? "notice-failed"
+              : "notice-completed",
           taskId: parsed.taskId,
           atMs,
         });
@@ -571,14 +951,10 @@ export function pushLine(fold: Fold, line: string): void {
       // for its children (work after an end is work, measured in pairs of
       // turn ends): the next end settles it again.
       if (fold.stream === "main" && fold.openPrompt === null) {
-        for (let i = fold.items.length - 1; i >= 0; i--) {
-          const row = fold.items[i];
-          if (row.kind !== "prompt") continue;
-          if (row.bgPending === true) {
-            row.bgPending = undefined;
-            fold.openPrompt = row.id;
-          }
-          break;
+        const row = lastPrompt(fold);
+        if (row?.bgPending === true) {
+          row.bgPending = undefined;
+          fold.openPrompt = row.id;
         }
       }
     }
@@ -588,6 +964,11 @@ export function pushLine(fold: Fold, line: string): void {
       // Said with or without a request in the fold: a read that starts from
       // the end of a long transcript may not hold the request that failed.
       fold.promptFailed = true;
+      if (
+        atMs !== null &&
+        (fold.ultimoErroMs === null || atMs > fold.ultimoErroMs)
+      )
+        fold.ultimoErroMs = atMs;
       const open = promptItem(fold);
       if (open !== null) open.status = "error";
     }
@@ -606,16 +987,18 @@ export function pushLine(fold: Fold, line: string): void {
         typeof block.text === "string" &&
         block.text.trim()
       ) {
-        fold.items.push({
+        const said: WorkItem = {
           id: `${fold.stream}:${fold.items.length}`,
           ts: parsed.ts,
           kind: "say",
           title: `Disse ${titleText(block.text)}`,
           status: "done",
           model: parsed.model,
-          input: detailText(block.text, DETAIL_MAX),
+          input: detailText(block.text, fold.detailMax),
           output: "",
-        });
+        };
+        if (fold.openPrompt !== null) said.req = fold.openPrompt;
+        fold.items.push(said);
       } else if (isToolUse(block)) {
         pushToolUse(fold, block, parsed.ts, parsed.model, messageId);
       }
@@ -636,8 +1019,46 @@ export function hasRunningTools(fold: Fold): boolean {
 
 export function hasInterruptedCall(fold: Fold): boolean {
   return fold.items.some(
-    (item) => item.kind === "tool" && item.status === "interrupted",
+    (item) =>
+      item.kind === "tool" &&
+      item.status === "interrupted" &&
+      // A command that was stopped in the background is not the turn cut.
+      item.backgroundTask === undefined,
   );
+}
+
+/**
+ * The run of identical failing calls that ends at the newest row of the
+ * fold: same tool and same input, every one answered with an error, back to
+ * the first that differs. The newest row itself has to be one of them — a
+ * run anything else closed is over. With `requestId`, only the calls of
+ * that request are looked at. Measured on 221 real conversations (24/12):
+ * no run of identical calls with an error ever reached 2, so from 3 on
+ * (LOOP_MINIMO, semaforo) it is a loop, not the work.
+ */
+export function loopDeFalhas(fold: Fold, requestId?: string | null): number {
+  const items = fold.items;
+  let start = 0;
+  if (requestId !== undefined && requestId !== null) {
+    const at = items.findIndex((item) => item.id === requestId);
+    if (at === -1) return 0;
+    start = at + 1;
+  }
+  const last = items[items.length - 1];
+  if (last === undefined || last.kind !== "tool" || last.status !== "error")
+    return 0;
+  let run = 0;
+  for (let i = items.length - 1; i >= start; i--) {
+    const item = items[i];
+    // The model's word between two attempts says nothing of the run (H12):
+    // another tool, another input, a success or the person's next prompt is
+    // what breaks it.
+    if (item.kind === "say") continue;
+    if (item.kind !== "tool" || item.status !== "error") break;
+    if (item.tool !== last.tool || item.input !== last.input) break;
+    run++;
+  }
+  return run;
 }
 
 /**
@@ -652,7 +1073,10 @@ export function isSettled(fold: Fold): boolean {
   );
 }
 
-/** A stream with no line and no write for longer than this is not at work. */
+/**
+ * With nothing here to say whether a stream is alive (another machine, a
+ * system without `/proc`), past this long without a sign it says so.
+ */
 export const IDLE_SECONDS = 60 * 60;
 
 /**
@@ -670,7 +1094,7 @@ export function streamIdleSeconds(
 }
 
 export type AgentState = {
-  status: "done" | "interrupted" | "running";
+  status: "done" | "error" | "interrupted" | "running";
   /**
    * The agent ended its turn and has a command of its own still out in the
    * background: it is waiting to be woken, not working. Only with `running`.
@@ -693,8 +1117,9 @@ const SIGNAL_RANK: Record<AgentSignal["kind"], number> = {
   "interrupted-notice": 0,
   "notice-stopped": 1,
   "task-stop": 2,
-  "notice-completed": 3,
-  "meta-finished": 4,
+  "notice-failed": 3,
+  "notice-completed": 4,
+  "meta-finished": 5,
 };
 
 /**
@@ -745,6 +1170,8 @@ export function deriveAgentState(
   if (!latest) return going;
   if (STOP_KINDS.has(latest.kind))
     return { status: "interrupted", why: latest.kind };
+  if (latest.kind === "notice-failed")
+    return { status: "error", why: latest.kind };
   if (waiting) return going;
   if (latest.kind === "notice-completed")
     return { status: "done", why: latest.kind };
@@ -800,6 +1227,10 @@ export type Stage = {
   status: ItemStatus;
   /** Whole hours without a line in the agent's stream, when `stale`. */
   staleHours?: number;
+  /** `stale` by the clock alone: nothing here can say whether it is alive. */
+  unproved?: true;
+  /** Of what runs: when it last gave a sign, in epoch ms. */
+  quietSince?: number;
   /** Running, with its turn over: it waits for a command it left in the background. */
   waiting?: true;
   /** Model of the sub-agent's newest row that names one. */
@@ -832,6 +1263,10 @@ export type Worker = {
   since?: string;
   /** The last line the task printed, live (`task`, when it printed one). */
   output?: string;
+  /** Its process: the id it went by before its session was known. */
+  pid?: number;
+  /** The sub-agent that launched it, when it was not the session itself. */
+  owner?: string;
   /** The executor's own session, when the harness says which (`executor`). */
   session?: string;
 };
@@ -840,6 +1275,8 @@ export type Worker = {
 export type AgentView = {
   status: ItemStatus;
   staleHours?: number;
+  unproved?: true;
+  quietSince?: number;
   /** The agent ended its turn and waits for a command of its own in the background. */
   waiting?: true;
 };
@@ -873,6 +1310,8 @@ export function buildStages(
         ? {
             status: call.status,
             staleHours: call.staleHours,
+            unproved: call.unproved,
+            quietSince: call.quietSince,
             waiting: call.waiting,
           }
         : stateOf(agent);
@@ -890,6 +1329,9 @@ export function buildStages(
       };
       if (status === "stale" && staleHours !== undefined)
         stage.staleHours = staleHours;
+      if (status === "stale" && view.unproved === true) stage.unproved = true;
+      if (view.quietSince !== undefined)
+        stage.quietSince = view.quietSince;
       if (status === "running" && view.waiting === true) stage.waiting = true;
       stages.set(agent, stage);
     }

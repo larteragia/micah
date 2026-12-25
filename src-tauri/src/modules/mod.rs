@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_names;
 pub mod control;
 pub mod fs;
 pub mod git;
@@ -6,9 +7,11 @@ pub mod history;
 pub mod lsp;
 pub mod media;
 pub mod net;
+pub mod painel;
 pub mod ponte;
 pub mod proc;
 pub mod renasce;
+pub mod request_gates;
 pub mod pty;
 pub mod secrets;
 pub mod shell;

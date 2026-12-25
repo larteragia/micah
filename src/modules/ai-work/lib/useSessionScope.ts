@@ -1,40 +1,23 @@
 /**
- * Binds the open tab to the Claude session AI at Work follows.
- *
- * A tab that already has its session bound never re-resolves: the panel
- * follows the bound id and the only thing that can move it is the tab's own
- * focused pane (its Claude CLI named another session, or started writing a
- * new one after a /clear or a resume). A newer session of the same directory
- * can never cross in, because the directory lookup only runs while the tab
- * has no session yet.
- *
- * For an unbound tab, the first resolution binds it: the Claude CLI at the
- * terminal of the focused pane decides first (the session the harness's
- * registry says it drives, else the one named on its command line, else the
- * one it has written since it started), then the most recent real session of
- * the tab's directory across every transcript root, then the newest TUI
- * session of the mirror. Whatever the chain first resolves becomes the tab's
- * session and the lookups stop.
- *
- * The registry comes before what the CLI wrote because what it wrote is a
- * guess: measured 21/12, with two background agents running in a tab, a
- * sub-agent's tool launched a headless auditor in the same folder, its
- * transcript became the folder's newest, and the tab followed the auditor
- * (the box read 0). The host no longer lets that guess name a session born
- * headless either.
+ * Binds the open tab to the Claude session AI at Work follows, through the
+ * owner rule (lib/sessionOwner.ts). Nothing here writes a binding directly:
+ * the focused pane's Claude is asked for, its answer is a claim, and the
+ * pick the panel shows is only the state the rule accepted (lib/sessionPick
+ * acceptedPick). The directory of a tab binds nothing: a recent session of
+ * the folder is nobody's until a claim concedes it, so two tabs in one
+ * folder settle by the rule, not by who looked first.
  */
 
+import { liveLeaves, noteLive } from "@/modules/tabs/lib/liveSessions";
+import type { SessionClaim } from "@/modules/tabs/lib/sessionOwner";
 import { ptyIdForLeaf } from "@/modules/terminal";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { isKnownMaintenance, pickRealSession } from "./maintenanceSession";
 import {
-  boundPick,
-  firstBindDecision,
+  acceptedPick,
+  anchoredHere,
   pickAnchoredSession,
-  reanchorDecision,
-  pickWithTuiFallback,
-  resolveSession,
   type SessionPick,
 } from "./sessionPick";
 
@@ -73,12 +56,39 @@ export type TabScope = {
   anchoredLeaves: ReadonlyArray<{ leafId: number; resume: string }>;
   visibleLeafIds: ReadonlyArray<number>;
   resolveLeafResume: (leafId: number) => string | null;
-  /** Rewrites the anchor of a pane with the session its own Claude drives. */
-  anchorLeaf?: (leafId: number, session: string) => void;
   /** The session this tab is bound to, or null while the tab has none. */
   tabSessao: string | null;
-  /** Binds the tab to a session: the first resolution, or a re-anchor that the tab's own pane caused. */
-  bindSessao?: (tabId: number, session: string) => void;
+  /** The notice of whose conversation this tab shows, with the dona's name
+   * resolved against the tabs and the live leaves. Null while the tab cites
+   * none, and null too when the dona is gone: the panel then says the tab
+   * has no session instead of naming a ghost. */
+  cedida: { session: string; dona: string | null } | null;
+  /** Settles one claim of a session by the owner rule. */
+  claimSession?: (claim: SessionClaim) => void;
+  /** The claude of a pane ended: hands the tab back to its own session. */
+  claudeGone?: (leafId: number) => void;
+  /** ownerOf bound to the app's tabs and the live snapshot: which tab owns
+   * a session, so a chooser never offers another tab's conversation. */
+  ownerOf?: (session: string) => number | null;
+  /** The restart the button asked for is still standing on this tab: the
+   * button stays until the new conversation begins, never before. */
+  recomecando?: boolean;
+  /** Why the last attempt to start THIS tab's leaf's new conversation typed
+   * nothing (L2): the link stayed and the button is back — one short phrase,
+   * resolved from the session the panel shows, per leaf. */
+  recomecarErroDe?: (session: string | null) => string | null;
+  /** The person's hand: starts a new conversation where the session the
+   * notice names lived (etapa 2 do card 7). */
+  onRecomecar?: (session: string) => void;
+  /** A live claude of THIS tab demonstrably drives the session (the
+   * process-grade proof of liveSessions): its conversation is being born and
+   * has no transcript yet — never a lost one (etapa 2d). Read at render time;
+   * the panel's own clock re-renders it, and a claude that died without ever
+   * writing hands the notice back. */
+  sessaoVivaDe?: (session: string | null) => boolean;
+  /** The mirror of the Cavalo's TUI is on for this tab (the app turns it on
+   * with the preference and this being the only Cavalo-named terminal). */
+  espelhoTui: boolean;
 };
 
 export type RecentSession = {
@@ -126,7 +136,8 @@ const LOOKUP_LIMIT = 50;
  * The sessions of a directory, newest first, as the host lists them. The
  * window over their ages is the caller's, read off the mtimes here on the
  * client: never the host's written-since filter, which drops the sessions
- * born headless.
+ * born headless. The watch reads this for the glow of a tab the panel is
+ * not reading; it binds nothing.
  */
 export async function recentSessionsOf(cwd: string): Promise<RecentSession[]> {
   return invoke<RecentSession[]>("claude_sessions_recent", {
@@ -137,10 +148,6 @@ export async function recentSessionsOf(cwd: string): Promise<RecentSession[]> {
     // conversation (incident of 19/12), and the host drops it.
     excludeLive: true,
   });
-}
-
-export async function recentSessionOf(cwd: string): Promise<string | null> {
-  return pickRealSession(await recentSessionsOf(cwd));
 }
 
 /** The Claude CLI in the foreground of a pane; null when the pane runs none. */
@@ -160,7 +167,7 @@ export async function claudeOfPane(
  * written since the process started, under its own config dir only, that was
  * not born headless (the host drops those: a tool's `claude -p` in the same
  * folder is no session of the pane's CLI). Null while it has written none.
- * Asked only when neither the harness's registry nor the command line says
+ * Asked only when neither the harness's registry nor the command line names
  * which session the CLI drives.
  */
 export async function sessionWrittenBy(
@@ -192,9 +199,10 @@ export type Resolution = {
 };
 
 /**
- * Keeps "the most recent session of this directory" fresh for one directory
- * at a time, outside React so the timing can be tested: a lookup left behind
- * by a directory change never blocks or schedules anything.
+ * Keeps one lookup fresh outside React so the timing can be tested: a
+ * lookup left behind by a change never blocks or schedules anything. The
+ * mirror of the Cavalo's TUI is its one user now: "the newest TUI session"
+ * on the same cadence the directory lookup used to have.
  */
 export class ScopeResolver {
   private readonly lookup: Lookup;
@@ -209,7 +217,7 @@ export class ScopeResolver {
     resolving: false,
   };
 
-  constructor(lookup: Lookup = recentSessionOf, timers: Timers = window) {
+  constructor(lookup: Lookup, timers: Timers = window) {
     this.lookup = lookup;
     this.timers = timers;
   }
@@ -291,9 +299,8 @@ const NO_LIVE: LiveResolution = { leafId: null, session: null, why: null };
 /**
  * Keeps "the session the Claude of this pane drives" fresh for one pane at
  * a time, outside React so the timing can be tested. The pane's terminal is
- * asked every few seconds whether or not the pane is anchored; the disk is
- * read only while a CLI is there and neither its registry nor its command
- * line names a session.
+ * asked every few seconds; the disk is read only while a CLI is there and
+ * neither its registry nor its command line names a session.
  */
 export class LiveResolver {
   private readonly lookups: LiveLookups;
@@ -304,6 +311,10 @@ export class LiveResolver {
   private alive = 0;
   private timer = 0;
   private resolution: LiveResolution = NO_LIVE;
+  /** Told every answer that came, changed or not, and never a lookup that
+   * failed. A claim is made of an answer: made of the state on screen it
+   * would repeat, at any redraw, what the pane no longer runs. */
+  onAnswer: ((answer: LiveResolution) => void) | null = null;
 
   constructor(
     lookups: LiveLookups = {
@@ -335,6 +346,7 @@ export class LiveResolver {
       if (alive !== this.alive) return;
       let wait = LIVE_RECHECK_MS;
       const next: LiveResolution = { leafId, session: null, why: null };
+      let answered = true;
       try {
         const live = await this.lookups.process(leafId);
         if (alive !== this.alive) return;
@@ -356,10 +368,12 @@ export class LiveResolver {
           }
         }
       } catch {
-        // A lookup that failed leaves the pane to its anchor and its directory.
+        // A lookup that failed says nothing of the pane.
+        answered = false;
       }
       if (alive !== this.alive) return;
       this.timer = this.timers.setTimeout(() => void run(), wait);
+      if (answered) this.onAnswer?.(next);
       const now = this.resolution;
       if (
         now.leafId === next.leafId &&
@@ -385,35 +399,39 @@ export class LiveResolver {
   }
 }
 
-/** What the Claude of a pane decides, when it is the pane on screen and its session is known. */
-export function pickLive(
-  live: LiveResolution | null,
-  leafId: number | null,
-): SessionPick | null {
-  if (!live || leafId === null || live.leafId !== leafId) return null;
-  if (live.session === null || live.why === null) return null;
-  return { session: live.session, why: live.why };
-}
-
 /**
- * A session known to be maintenance keeps its pick but takes the maintenance
- * why, replacing the live and automatic ones: only a live why rewrites an
- * anchor, so the housekeeping never anchors a pane, even when it is all
- * there is to follow.
+ * What one answer about a pane makes the app do: a process-grade id is noted
+ * live and claimed as a process, one read off what the CLI wrote is only a
+ * guess, and a pane that stopped naming the session this same reader noted
+ * is cleared. `noted` is that memory: a proof that came from elsewhere (the
+ * shell's announcement, on a host whose processes cannot be read) is not
+ * this reader's to erase. Memory housekeeping claims nothing.
  */
-export function pickWithMaintenance(pick: SessionPick): SessionPick {
-  if (pick.session !== null && isKnownMaintenance(pick.session)) {
-    return { session: pick.session, why: "maintenance" };
+export function settleLive(
+  answer: LiveResolution,
+  noted: Map<number, string>,
+  apply: Pick<TabScope, "claimSession" | "claudeGone">,
+): void {
+  const { leafId, session, why } = answer;
+  if (leafId === null) return;
+  const before = noted.get(leafId);
+  const id = session?.toLowerCase() ?? null;
+  if (before !== undefined && (id !== before || why !== "live-process")) {
+    noted.delete(leafId);
+    if (liveLeaves().get(leafId) === before) {
+      noteLive(leafId, null, "pty");
+      apply.claudeGone?.(leafId);
+    }
   }
-  return pick;
-}
-
-/** The session whose arrival rewrites the focused pane's anchor: only a live one. */
-export function anchorTarget(pick: SessionPick | null): string | null {
-  if (pick === null) return null;
-  return pick.why === "live-process" || pick.why === "live-recent"
-    ? pick.session
-    : null;
+  if (id === null || apply.claimSession === undefined) return;
+  if (isKnownMaintenance(id)) return;
+  if (why === "live-process") {
+    noted.set(leafId, id);
+    noteLive(leafId, id, "pty");
+    apply.claimSession({ leafId, session: id, proof: "processo" });
+  } else if (why === "live-recent") {
+    apply.claimSession({ leafId, session: id, proof: "palpite" });
+  }
 }
 
 export function useSessionScope(
@@ -423,47 +441,30 @@ export function useSessionScope(
   const { activeLeafId, anchoredLeaves, visibleLeafIds, resolveLeafResume } =
     scope;
   const bound = scope.tabSessao;
-  const anchored = useMemo(
-    () =>
-      scope.tabId === null
-        ? ({ session: null, why: "none" } satisfies SessionPick)
-        : pickAnchoredSession({
-            activeLeafId,
-            resolveLeafResume,
-            anchoredLeaves: [...anchoredLeaves],
-            visibleLeafIds: [...visibleLeafIds],
-          }),
-    [
-      scope.tabId,
-      activeLeafId,
-      anchoredLeaves,
-      visibleLeafIds,
-      resolveLeafResume,
-    ],
-  );
-
-  const resolverRef = useRef<ScopeResolver | null>(null);
-  if (!resolverRef.current) resolverRef.current = new ScopeResolver();
-  const resolver = resolverRef.current;
   const cwd = scope.cwd;
-  // The directory lookup exists to give an UNBOUND tab its first session
-  // (and nothing else): a bound tab never re-resolves by directory, so no
-  // newer session of the same project can ever cross into it.
-  const needsAuto =
-    active && cwd !== null && scope.tabId !== null && bound === null;
+  const ownerOf = scope.ownerOf;
+  const anchored = useMemo<SessionPick>(() => {
+    if (scope.tabId === null) return { session: null, why: "none" };
+    const pick = pickAnchoredSession({
+      activeLeafId,
+      resolveLeafResume,
+      anchoredLeaves: [...anchoredLeaves],
+      visibleLeafIds: [...visibleLeafIds],
+    });
+    return anchoredHere(pick, scope.tabId, ownerOf);
+  }, [
+    ownerOf,
+    scope.tabId,
+    activeLeafId,
+    anchoredLeaves,
+    visibleLeafIds,
+    resolveLeafResume,
+  ]);
 
-  // The lookup restarts whenever the tab stops or starts needing an automatic
-  // match.
-  useEffect(() => {
-    if (needsAuto && cwd !== null) resolver.start(cwd);
-    else resolver.stop();
-    return () => resolver.stop();
-  }, [resolver, needsAuto, cwd]);
-
-  // The Claude of the focused pane is asked for while the tab is on screen,
-  // bound or not: for an unbound tab its answer is the first binding; for a
-  // bound one it only tells that THIS pane's own Claude moved to another
-  // session (re-anchor), never a session from outside the tab.
+  // The Claude of the focused pane is asked for while the tab is on screen.
+  // Its answer is never a pick: a process-grade answer is noted live and
+  // claimed as a process, what the CLI wrote is a guess claimed as palpite,
+  // and the grant of the rule is what the panel shows next.
   const liveRef = useRef<LiveResolver | null>(null);
   if (!liveRef.current) liveRef.current = new LiveResolver();
   const liveResolver = liveRef.current;
@@ -478,24 +479,43 @@ export function useSessionScope(
     return () => liveResolver.stop();
   }, [liveResolver, paneOnScreen, activeLeafId, cwd]);
 
-  const resolution = useSyncExternalStore(
-    resolver.subscribe,
-    resolver.getSnapshot,
-    resolver.getSnapshot,
-  );
-  const liveResolution = useSyncExternalStore(
-    liveResolver.subscribe,
-    liveResolver.getSnapshot,
-    liveResolver.getSnapshot,
-  );
+  // One claim per answer, never per redraw: a refused pane asks again at the
+  // next answer, and an answer already old never undoes a newer binding.
+  const { claimSession, claudeGone } = scope;
+  const notedRef = useRef<Map<number, string>>(new Map());
+  useEffect(() => {
+    liveResolver.onAnswer = (answer) =>
+      settleLive(answer, notedRef.current, { claimSession, claudeGone });
+    return () => {
+      liveResolver.onAnswer = null;
+    };
+  }, [liveResolver, claimSession, claudeGone]);
 
-  // The TUI of the Cavalo is the fallback when the directory has no Claude
-  // session of its own: the mirror is one tree without a cwd of its own, so
-  // its auto match is "the newest TUI session", read on the same cadence.
+  // A tab with no session of its own takes the one its anchor names, when no
+  // other tab names it too (the rule refuses the claim otherwise).
+  const anchorClaim =
+    active && bound === null && scope.cedida === null ? anchored.session : null;
+  useEffect(() => {
+    if (anchorClaim === null || activeLeafId === null) return;
+    if (isKnownMaintenance(anchorClaim)) return;
+    claimSession?.({
+      leafId: activeLeafId,
+      session: anchorClaim,
+      proof: "ancora",
+    });
+  }, [anchorClaim, activeLeafId, claimSession]);
+
+  // The mirror of the Cavalo's TUI fills the gap of an unbound tab with no
+  // anchor of its own, and only while the app turned it on for this tab.
   const tuiRef = useRef<ScopeResolver | null>(null);
   if (!tuiRef.current) tuiRef.current = new ScopeResolver(recentTuiSession);
   const tuiResolver = tuiRef.current;
-  const needsTui = needsAuto && resolution.session === null;
+  const needsTui =
+    active &&
+    scope.tabId !== null &&
+    bound === null &&
+    scope.espelhoTui &&
+    anchored.session === null;
   useEffect(() => {
     if (needsTui && cwd !== null) tuiResolver.start(cwd);
     else tuiResolver.stop();
@@ -507,63 +527,23 @@ export function useSessionScope(
     tuiResolver.getSnapshot,
   );
 
-  const livePick = pickLive(liveResolution, activeLeafId);
-  const chainPick = pickWithMaintenance(
-    livePick ??
-      resolveSession(
+  // What shows is only the accepted state (lib/sessionPick.ts acceptedPick):
+  // the notice of another tab's conversation, the binding, the tab's own
+  // anchors with the mirror filling a gap, or none. Never a session before
+  // its claim is granted.
+  const pick = useMemo(
+    () =>
+      acceptedPick({
+        tabId: scope.tabId,
+        cedida: scope.cedida ?? null,
+        bound,
         anchored,
-        resolution.forCwd === null
-          ? null
-          : { session: resolution.session, forCwd: resolution.forCwd },
-        needsAuto ? cwd : null,
-      ),
+        needsTui,
+        tui: needsTui ? tuiResolution : null,
+        cwd,
+      }),
+    [scope.tabId, scope.cedida, bound, anchored, needsTui, tuiResolution, cwd],
   );
-  // A session is only ever the fallback: a Claude pick (including none,
-  // which stays none with its own reasons) always wins over the mirror.
-  const chainWithTui = pickWithTuiFallback(
-    chainPick,
-    needsTui,
-    tuiResolution,
-    cwd,
-  );
-  // The binding IS the pick: once the tab has a session, the panel follows
-  // it and nothing from the outside moves it.
-  const pick =
-    bound !== null ? pickWithMaintenance(boundPick(bound)) : chainWithTui;
 
-  // The anchor of a pane is "the Claude session living in it": once its own
-  // Claude says which, the anchor says so too, and the pane keeps following
-  // that conversation after the CLI is gone. A bound tab still writes its
-  // own pane's anchor (the resume on restore reads it), it just never lets
-  // the pick follow it silently.
-  const anchorLeaf = scope.anchorLeaf;
-  const liveSession = anchorTarget(bound !== null ? livePick : pick);
-  useEffect(() => {
-    if (!anchorLeaf || liveSession === null || activeLeafId === null) return;
-    if (resolveLeafResume(activeLeafId) === liveSession) return;
-    anchorLeaf(activeLeafId, liveSession);
-  }, [anchorLeaf, liveSession, activeLeafId, resolveLeafResume]);
-
-  // First binding: whatever the chain first resolved for the tab becomes its
-  // permanent session, and the resolvers above stop on the next render.
-  const bindSessao = scope.bindSessao;
-  const firstFound = firstBindDecision(bound, chainWithTui);
-  useEffect(() => {
-    if (bindSessao === undefined || scope.tabId === null || firstFound === null)
-      return;
-    bindSessao(scope.tabId, firstFound);
-  }, [bindSessao, scope.tabId, firstFound]);
-
-  // Re-anchor: only a session this tab's own focused pane moved to. A newer
-  // session anywhere else on the machine can never reach this branch, because
-  // the live resolution reads the pane's own PTY tree and the directory
-  // lookup is off for a bound tab.
-  const reanchor = reanchorDecision(bound, livePick);
-  useEffect(() => {
-    if (bindSessao === undefined || scope.tabId === null || reanchor === null)
-      return;
-    bindSessao(scope.tabId, reanchor);
-  }, [bindSessao, scope.tabId, reanchor]);
-
-  return { pick, resolving: needsAuto && resolution.resolving };
+  return { pick, resolving: needsTui && tuiResolution.resolving };
 }

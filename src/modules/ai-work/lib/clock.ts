@@ -121,3 +121,15 @@ export function runningFor(ageMs: number | null | undefined): string {
   if (hours === 0) return `${minutes} min`;
   return `${hours} h ${two(minutes % 60)}`;
 }
+
+/** Silence shorter than this is a pause, not news. */
+export const QUIET_MS = 10 * 60_000;
+
+/** "calado há 2 h 05"; empty while the last sign is recent or unknown. */
+export function quietFor(
+  sinceMs: number | undefined,
+  nowMs: number,
+): string {
+  if (sinceMs === undefined || !(nowMs - sinceMs >= QUIET_MS)) return "";
+  return `calado há ${runningFor(nowMs - sinceMs)}`;
+}

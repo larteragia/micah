@@ -38,6 +38,17 @@ const PAINT = new Set([
   "--micah-glow",
   "--micah-glow-lime",
   "--micah-breath",
+  // The dot of the wait (card 5), on the tile's corner: out of the flow
+  // (`position: absolute`), so it moves no row — these place and size it,
+  // keep it above the icon, and name the color of the wait. The done glow's
+  // orange is named by the tile's own tom (H9).
+  "--micah-glow-wait",
+  "--micah-glow-orange",
+  "top",
+  "right",
+  "z-index",
+  "width",
+  "height",
 ]);
 
 const keyframes = (name: string): string => {
@@ -132,5 +143,43 @@ describe("the glow of a tab's icon is paint only", () => {
     const reduced = block.slice(block.indexOf("@media (prefers-reduced-motion: reduce)"));
     expect(declarationsIn(reduced)).toContain("animation: none");
     expect(declarationsIn(reduced)).toContain("--micah-breath: 1");
+  });
+
+  it("H9: the done glow is lit like the wait's, stands still, and its border is the orange itself", () => {
+    const done = block.slice(
+      block.indexOf("[data-tab-icon-tile][data-micah-glow-done] {"),
+      block.indexOf("[data-tab-icon-tile][data-micah-glow-done]::after {"),
+    );
+    expect(declarationsIn(done)).toContain("--micah-glow: 1");
+    // The border is the orange itself — no 55% mix: the pale mix was what
+    // made the delivery near-invisible in the light theme.
+    expect(declarationsIn(done)).toContain(
+      "border-color: var(--micah-glow-orange, #fb923c)",
+    );
+    const after = block.slice(
+      block.indexOf("[data-tab-icon-tile][data-micah-glow-done]::after {"),
+      block.indexOf('[data-tab-icon-tile][data-tom="light"]'),
+    );
+    expect(declarationsIn(after)).toContain("animation-play-state: paused");
+    expect(declarationsIn(after)).toContain(
+      "opacity: calc(var(--micah-glow) * 0.85)",
+    );
+  });
+
+  it("H9: the orange of the done glow is the tile's own tom, 3:1 in both", () => {
+    const light = declarationsIn(
+      block.slice(
+        block.indexOf('[data-tab-icon-tile][data-tom="light"]'),
+        block.indexOf('[data-tab-icon-tile][data-tom="dark"]'),
+      ),
+    );
+    expect(light).toContain("--micah-glow-orange: var(--color-orange-600)");
+    const dark = declarationsIn(
+      block.slice(
+        block.indexOf('[data-tab-icon-tile][data-tom="dark"]'),
+        block.indexOf("[data-tab-icon-tile][data-micah-glow-wait] {"),
+      ),
+    );
+    expect(dark).toContain("--micah-glow-orange: #fb923c");
   });
 });

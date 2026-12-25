@@ -6,12 +6,8 @@ export {
   type TabSwitcherState,
 } from "./lib/useTabSwitcher";
 export { labelFor } from "./lib/tabLabel";
-export {
-  tabGlows,
-  tabFinished,
-  tabSignal,
-  type TabWork,
-} from "./lib/tabGlow";
+export { tabSignal, type TabWork } from "./lib/tabGlow";
+export { LOOP_MINIMO, TRAVADO_SEG, semaforo } from "./lib/semaforo";
 export { useTabWorkStore } from "./lib/tabWorkStore";
 export {
   MAX_PANES_PER_TAB,

@@ -34,6 +34,9 @@ pub struct SessionTail {
     /// Last write of the file, in ms since the epoch: the caller tells a
     /// stream that went quiet from one whose bytes only just arrived.
     pub mtime_ms: Option<u64>,
+    /// The conversation ran in another machine's home: no process here says
+    /// whether it is alive.
+    pub away: bool,
 }
 
 fn empty_tail(found: bool) -> SessionTail {
@@ -45,6 +48,7 @@ fn empty_tail(found: bool) -> SessionTail {
         clipped: false,
         total: 0,
         mtime_ms: None,
+        away: false,
     }
 }
 
@@ -119,6 +123,7 @@ fn tail_file(path: &Path, offset: Option<u64>) -> Result<SessionTail, String> {
             clipped: false,
             total: len,
             mtime_ms,
+            away: false,
         });
     }
     file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
@@ -134,6 +139,7 @@ fn tail_file(path: &Path, offset: Option<u64>) -> Result<SessionTail, String> {
         clipped: start > 0,
         total: len,
         mtime_ms,
+        away: false,
     })
 }
 
@@ -152,6 +158,17 @@ pub(crate) fn is_agent_id(agent: &str) -> bool {
         return false;
     };
     (16..=20).contains(&id.len()) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The project folder of a transcript is its cwd with every separator turned
+/// into `-`: one under another user's home came from another machine.
+fn ran_elsewhere(session_file: &Path, home: &Path) -> bool {
+    let project = session_file.parent().and_then(Path::file_name).unwrap_or_default();
+    let project = project.to_string_lossy();
+    let home = munge_project_dir(&home.to_string_lossy());
+    (project.starts_with("-home-") || project.starts_with("-Users-"))
+        && project != home
+        && !project.starts_with(&format!("{home}-"))
 }
 
 fn subagents_dir(session_file: &Path) -> PathBuf {
@@ -200,7 +217,10 @@ fn agent_meta(dir: &Path, agent: &str) -> Option<AgentMeta> {
         }
         _ => None,
     };
-    let finished = value.get("finished").and_then(|f| f.as_bool());
+    let says = |key: &str| value.get(key).and_then(|f| f.as_bool());
+    // A stop by the person closes the agent without a `finished`.
+    let stopped = says("stoppedByUser") == Some(true) || says("sweptByStop") == Some(true);
+    let finished = if stopped { Some(true) } else { says("finished") };
     let mtime_ms = file.metadata().ok().and_then(|m| modified_ms(&m));
     Some(AgentMeta {
         tool_use_id,
@@ -210,7 +230,6 @@ fn agent_meta(dir: &Path, agent: &str) -> Option<AgentMeta> {
 }
 
 const META_SNIFF: u64 = 4096;
-const MAX_LISTED_SUBAGENTS: usize = 200;
 
 #[derive(Serialize)]
 pub struct SubagentInfo {
@@ -242,7 +261,6 @@ fn list_subagents(dir: &Path) -> Vec<SubagentInfo> {
         })
         .collect();
     names.sort();
-    names.truncate(MAX_LISTED_SUBAGENTS);
     names
         .into_iter()
         .map(|agent| {
@@ -283,6 +301,21 @@ pub(crate) fn config_dir_of(root: &Path) -> String {
     root.parent()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| root.to_string_lossy().into_owned())
+}
+
+/// How many of the roots could not be listed for a reason other than not
+/// being there. A root that simply does not exist is a bank with nothing in
+/// it (a wrapper never used), not an error; anything else the listing raises
+/// (a NAS that is away, a permission) is a bank the probe could not read, and
+/// "not found in it" means nothing.
+pub(crate) fn count_unreadable_roots(roots: &[PathBuf]) -> usize {
+    roots
+        .iter()
+        .filter(|root| match std::fs::read_dir(root) {
+            Ok(_) => false,
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        })
+        .count()
 }
 
 /// The transcript of a session id across every root. When the id exists in
@@ -357,6 +390,12 @@ pub struct ProbeReport {
     /// `env -u` exists (unix): the only safe way to resume the default bank
     /// inside a tab whose shell exports another config dir.
     pub can_unset_env: bool,
+    /// Roots that could not be listed for a reason other than not being
+    /// there (a mount away, a permission). With one of these standing, an
+    /// `alive: false` is an answer about a bank the probe could not read,
+    /// not about a transcript that is gone: the caller reads it as
+    /// inconclusive, never as an absence.
+    pub unreadable_roots: usize,
     pub sessions: Vec<SessionProbe>,
 }
 
@@ -579,26 +618,31 @@ pub async fn claude_sessions_probe(ids: Vec<String>) -> ProbeReport {
     let app_config_dir = std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
         .filter(|d| !d.trim().is_empty() && Path::new(d).is_absolute());
+    let (sessions, unreadable_roots) = tauri::async_runtime::spawn_blocking(move || {
+        let roots = dirs::home_dir()
+            .map(|h| transcript_roots(&h))
+            .unwrap_or_default();
+        let unreadable = count_unreadable_roots(&roots);
+        let mut seen = std::collections::HashSet::new();
+        let sessions = ids
+            .into_iter()
+            .take(64)
+            .filter_map(|id| {
+                let id = id.to_ascii_lowercase();
+                is_uuid(&id).then_some(id).filter(|id| seen.insert(id.clone()))
+            })
+            .map(|id| probe_session(&roots, &id))
+            .collect();
+        (sessions, unreadable)
+    })
+    .await
+    .unwrap_or_default();
     ProbeReport {
         home_default_dir: home_default_dir(),
         app_config_dir,
         can_unset_env: cfg!(unix),
-        sessions: tauri::async_runtime::spawn_blocking(move || {
-            let roots = dirs::home_dir()
-                .map(|h| transcript_roots(&h))
-                .unwrap_or_default();
-            let mut seen = std::collections::HashSet::new();
-            ids.into_iter()
-                .take(64)
-                .filter_map(|id| {
-                    let id = id.to_ascii_lowercase();
-                    is_uuid(&id).then_some(id).filter(|id| seen.insert(id.clone()))
-                })
-                .map(|id| probe_session(&roots, &id))
-                .collect()
-        })
-        .await
-        .unwrap_or_default(),
+        unreadable_roots,
+        sessions,
     }
 }
 
@@ -636,7 +680,10 @@ pub async fn claude_session_tail(
                 Ok(empty_tail(false))
             }
         }
-        None => tail_file(&session_file, offset),
+        None => tail_file(&session_file, offset).map(|tail| SessionTail {
+            away: dirs::home_dir().is_some_and(|home| ran_elsewhere(&session_file, &home)),
+            ..tail
+        }),
     }
 }
 
@@ -653,10 +700,13 @@ pub async fn claude_session_subagents(
         Some(home) => transcript_roots(&home),
         None => return Ok(Vec::new()),
     };
-    match find_session_in_roots(&roots, &session_id.to_lowercase()) {
-        Some(path) => Ok(list_subagents(&subagents_dir(&path))),
-        None => Ok(Vec::new()),
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        find_session_in_roots(&roots, &session_id.to_lowercase())
+            .map(|path| list_subagents(&subagents_dir(&path)))
+            .unwrap_or_default()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -675,9 +725,19 @@ pub async fn claude_executors() -> Vec<crate::modules::pty::claude_proc::ClaudeE
         .unwrap_or_default()
 }
 
+/// What of the sessions' work is alive on this machine, by its processes.
+#[tauri::command]
+pub async fn claude_live_work() -> crate::modules::pty::claude_proc::LiveWork {
+    tauri::async_runtime::spawn_blocking(crate::modules::pty::claude_proc::live_work)
+        .await
+        .unwrap_or_default()
+}
+
 /// Bytes of a background task's output read back per ask: what it is doing
 /// now is in the last lines.
 const TASK_OUTPUT_TAIL: u64 = 4096;
+/// Bytes read back when the person opens the task to read all of it.
+const TASK_OUTPUT_WHOLE: u64 = 1024 * 1024;
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct TaskOutput {
@@ -686,6 +746,8 @@ pub struct TaskOutput {
     pub tail: String,
     /// Last write of the file, in ms since the epoch.
     pub mtime_ms: Option<u64>,
+    /// The file is longer than what was read of it.
+    pub clipped: bool,
 }
 
 /// The end of the output file of a background task. The path arrives over
@@ -693,7 +755,7 @@ pub struct TaskOutput {
 /// own file, under `<tmp>/claude-*`, named `*.output`, reached without `..`,
 /// and a regular file (a link is refused). `tmp` is injected so the rule is
 /// tested without a `/tmp` of its own.
-pub(crate) fn task_output_tail(path: &str, tmp: &Path) -> Option<TaskOutput> {
+pub(crate) fn task_output_tail(path: &str, tmp: &Path, max: u64) -> Option<TaskOutput> {
     let file = Path::new(path);
     if !file.is_absolute() {
         return None;
@@ -728,7 +790,7 @@ pub(crate) fn task_output_tail(path: &str, tmp: &Path) -> Option<TaskOutput> {
     }
     let mut handle = File::open(file).ok()?;
     let len = meta.len();
-    let start = len.saturating_sub(TASK_OUTPUT_TAIL);
+    let start = len.saturating_sub(max);
     handle.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = vec![0u8; (len - start) as usize];
     handle.read_exact(&mut buf).ok()?;
@@ -742,15 +804,21 @@ pub(crate) fn task_output_tail(path: &str, tmp: &Path) -> Option<TaskOutput> {
     Some(TaskOutput {
         tail,
         mtime_ms: modified_ms(&meta),
+        clipped: start > 0,
     })
 }
 
 /// The end of the output of a background task of the harness, when the path
 /// is one the harness wrote.
 #[tauri::command]
-pub async fn claude_task_output(path: String) -> Option<TaskOutput> {
+pub async fn claude_task_output(path: String, whole: Option<bool>) -> Option<TaskOutput> {
+    let max = if whole.unwrap_or(false) {
+        TASK_OUTPUT_WHOLE
+    } else {
+        TASK_OUTPUT_TAIL
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        task_output_tail(&path, &std::env::temp_dir())
+        task_output_tail(&path, &std::env::temp_dir(), max)
     })
     .await
     .unwrap_or_default()
@@ -1289,6 +1357,22 @@ mod tests {
         let path = write_session(tmp.path(), "C--proj", SESSION, b"{}\n");
         assert_eq!(find_session_file(tmp.path(), SESSION), Some(path));
         assert_eq!(find_session_file(tmp.path(), "0000-missing"), None);
+    }
+
+    #[test]
+    fn a_root_that_is_not_there_is_not_an_unread_root() {
+        let present = tempfile::tempdir().unwrap();
+        let absent = present.path().join("nao-existe");
+        // A file where a root should be: listing it fails with something
+        // other than NotFound — the probe could not read that bank.
+        let impostor = present.path().join("impostor");
+        std::fs::write(&impostor, b"x").unwrap();
+        assert_eq!(count_unreadable_roots(&[present.path().to_path_buf()]), 0);
+        assert_eq!(count_unreadable_roots(std::slice::from_ref(&absent)), 0);
+        assert_eq!(
+            count_unreadable_roots(&[absent, impostor, present.path().to_path_buf()]),
+            1
+        );
     }
 
     #[test]
@@ -1878,20 +1962,25 @@ mod tests {
             "bikt9guhh.output",
             "poll 1: E01=nao\npoll 2: E01=nao\n",
         );
-        let got = task_output_tail(small.to_str().unwrap(), tmp.path()).unwrap();
+        let got = task_output_tail(small.to_str().unwrap(), tmp.path(), TASK_OUTPUT_TAIL).unwrap();
         assert_eq!(got.tail, "poll 1: E01=nao\npoll 2: E01=nao\n");
         assert!(got.mtime_ms.is_some());
         // Empty: nothing to say, and still the file's.
         let empty = task_file(tmp.path(), "btkvl1gbd.output", "");
-        let got = task_output_tail(empty.to_str().unwrap(), tmp.path()).unwrap();
+        let got = task_output_tail(empty.to_str().unwrap(), tmp.path(), TASK_OUTPUT_TAIL).unwrap();
         assert_eq!(got.tail, "");
         // Past the bound: only the end comes back, from the first whole line.
         let long: String = (0..2000).map(|i| format!("poll {i}: E01=nao\n")).collect();
         let big = task_file(tmp.path(), "bofp4qeyp.output", &long);
-        let got = task_output_tail(big.to_str().unwrap(), tmp.path()).unwrap();
+        let got = task_output_tail(big.to_str().unwrap(), tmp.path(), TASK_OUTPUT_TAIL).unwrap();
         assert!(got.tail.len() <= TASK_OUTPUT_TAIL as usize);
         assert!(long.ends_with(&got.tail));
         assert!(got.tail.starts_with("poll "), "read from a whole line");
+        assert!(got.clipped, "the poll says it read only the end");
+        // Asked whole: all of it, from the first line.
+        let got = task_output_tail(big.to_str().unwrap(), tmp.path(), TASK_OUTPUT_WHOLE).unwrap();
+        assert_eq!(got.tail, long);
+        assert!(!got.clipped);
     }
 
     #[test]
@@ -1905,7 +1994,7 @@ mod tests {
         std::fs::write(&outside, "chave=nao-mostrar\n".repeat(400)).unwrap();
         let inside = dir.join("bikt9guhh.output");
         std::fs::write(&inside, "ok\n").unwrap();
-        let ask = |p: &Path| task_output_tail(p.to_str().unwrap(), tmp.path());
+        let ask = |p: &Path| task_output_tail(p.to_str().unwrap(), tmp.path(), TASK_OUTPUT_TAIL);
         // Outside `claude-*`: not the harness's, whatever it is called.
         assert_eq!(ask(&outside), None);
         // A link inside the tree that leads out of it.
@@ -1918,7 +2007,7 @@ mod tests {
         // directory, a missing file.
         assert_eq!(ask(&dir.join("..").join("tasks").join("bikt9guhh.output")), None);
         assert_eq!(
-            task_output_tail("claude-1000/tasks/bikt9guhh.output", tmp.path()),
+            task_output_tail("claude-1000/tasks/bikt9guhh.output", tmp.path(), TASK_OUTPUT_TAIL),
             None
         );
         assert_eq!(ask(&dir.join("bikt9guhh.json")), None);
@@ -1935,8 +2024,8 @@ mod tests {
     #[test]
     fn munge_keeps_ascii_alnum_and_dashes_the_rest() {
         assert_eq!(
-            munge_project_dir(r"C:\Users\Zigzag\projetos\micah"),
-            "C--Users-Zigzag-projetos-micah"
+            munge_project_dir(r"C:\Users\Usuario\projetos\micah"),
+            "C--Users-Usuario-projetos-micah"
         );
         assert_eq!(munge_project_dir("C:\\repo x.y"), "C--repo-x-y");
         assert_eq!(munge_project_dir("C:\\.claude"), "C---claude");
@@ -1945,15 +2034,15 @@ mod tests {
     #[test]
     fn segments_undone_json_escapes_and_give_boundaries() {
         // JSON-escaped windows path: double backslashes, case folds.
-        let cwd = path_segments("C:\\\\Users\\\\Zigzag\\\\Projetos\\\\micah");
-        assert_eq!(cwd, ["c:", "users", "zigzag", "projetos", "micah"]);
-        let root = path_segments(r"C:\Users\Zigzag\projetos\micah");
+        let cwd = path_segments("C:\\\\Users\\\\Usuario\\\\Projetos\\\\micah");
+        assert_eq!(cwd, ["c:", "users", "usuario", "projetos", "micah"]);
+        let root = path_segments(r"C:\Users\Usuario\projetos\micah");
         assert!(segments_inside(&cwd, &root));
         // micah-old is a sibling, not inside micah (hard boundary).
-        let sibling = path_segments(r"C:\Users\Zigzag\projetos\micah-old");
+        let sibling = path_segments(r"C:\Users\Usuario\projetos\micah-old");
         assert!(!segments_inside(&sibling, &root));
         // A subdir launch is inside.
-        let sub = path_segments(r"C:\Users\Zigzag\projetos\micah\src");
+        let sub = path_segments(r"C:\Users\Usuario\projetos\micah\src");
         assert!(segments_inside(&sub, &root));
         assert!(segments_inside(&root, &root));
     }
@@ -2194,11 +2283,11 @@ mod tests {
         let root = tmp.path().to_path_buf();
         // The project dir of a NAS project in the LOCAL transcript root: the
         // collect itself only ever touches ~/.claude*/projects, never /mnt.
-        write_session(&root, "-mnt-dsm-documents-Volur", SESSION, b"{}\n");
+        write_session(&root, "-mnt-nas-arquivos-ProjetoA", SESSION, b"{}\n");
         let consultou = Cell::new(0);
         let got = collect_repo_sessions_with(
             std::slice::from_ref(&root),
-            "/mnt/dsm-documents/Volur",
+            "/mnt/nas-arquivos/ProjetoA",
             |_: &Path| {
                 consultou.set(consultou.get() + 1);
                 true
@@ -2211,7 +2300,7 @@ mod tests {
         // A repo root that would have been probed stays out of the walk.
         let got = collect_repo_sessions_with(
             std::slice::from_ref(&root),
-            "/mnt/dsm-documents/Volur/sub/dir",
+            "/mnt/nas-arquivos/ProjetoA/sub/dir",
             |_: &Path| {
                 consultou.set(consultou.get() + 1);
                 false
@@ -2229,13 +2318,13 @@ mod tests {
         // dirs still count: only the ANCESTOR walk is barred).
         write_session(
             &root,
-            "-mnt-dsm-documents-Volur-violeta",
+            "-mnt-nas-arquivos-ProjetoA-subprojetoB",
             "11111111-2222-3333-4444-555555555555",
-            b"{\"cwd\":\"/mnt/dsm-documents/Volur/violeta\"}\n",
+            b"{\"cwd\":\"/mnt/nas-arquivos/ProjetoA/subprojetoB\"}\n",
         );
         let got = collect_repo_sessions_with(
             std::slice::from_ref(&root),
-            "/mnt/dsm-documents/Volur",
+            "/mnt/nas-arquivos/ProjetoA",
             repo_roots(&[]),
         );
         assert_eq!(
@@ -2750,5 +2839,35 @@ mod tests {
             ids_of(&collect_repo_sessions(&roots, "/tmp/proj")),
             vec![HEADLESS]
         );
+    }
+
+    #[test]
+    fn every_sub_agent_is_listed_and_a_stop_by_the_person_closes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..350 {
+            std::fs::write(tmp.path().join(format!("agent-{i:017x}.jsonl")), "{}\n").unwrap();
+        }
+        let meta = tmp.path().join(format!("agent-{:017x}.meta.json", 349));
+        std::fs::write(meta, r#"{"toolUseId":"t","stoppedByUser":true}"#).unwrap();
+        let listed = list_subagents(tmp.path());
+        assert_eq!(listed.len(), 350);
+        assert_eq!(listed[349].finished, Some(true));
+        assert_eq!(listed[0].finished, None);
+    }
+
+    #[test]
+    fn a_conversation_of_another_home_ran_elsewhere() {
+        let home = Path::new("/home/ze.x");
+        for (dir, away) in [
+            ("-home-ubuntu-proj", true),
+            ("-Users-ana", true),
+            ("-home-ze-x", false),
+            ("-home-ze-x-proj", false),
+            ("-home-ze-xis", true),
+            ("-mnt-dsm-proj", false),
+        ] {
+            let file = PathBuf::from(format!("/r/{dir}/s.jsonl"));
+            assert_eq!(ran_elsewhere(&file, home), away, "{dir}");
+        }
     }
 }

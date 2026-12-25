@@ -10,7 +10,8 @@
  * tab or it is about nothing.
  */
 import { labelFor } from "@/modules/tabs/lib/tabLabel";
-import type { Tab } from "@/modules/tabs/lib/useTabs";
+import { ownerOf } from "@/modules/tabs/lib/sessionOwner";
+import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
 
 export type SessionPick = {
   session: string | null;
@@ -21,7 +22,7 @@ export type SessionPick = {
     | "ambiguous"
     | "live-process"
     | "live-recent"
-    | "auto-recent"
+    | "de-outra-aba"
     | "tui-recente"
     | "maintenance"
     | "none";
@@ -60,26 +61,106 @@ export function pickAnchoredSession(args: {
 }
 
 /**
- * The most recent session of the directory (the union of both transcript
- * roots) decides; an anchor only fills the gap when the directory has
- * nothing real to show, and the anchor's own why survives that gap (a
- * two-pane ambiguous tab stays ambiguous). The automatic match only counts
- * for the directory it was looked up for: a result found for another tab
- * must never be shown in this one. Without a directory there is nothing to
- * match, never a global guess.
+ * What the panel shows of a tab is only the state the owner rule accepted:
+ * the notice of another tab's conversation wins over everything; a bound tab
+ * shows its binding; an unbound tab shows its own anchors, with the mirror
+ * of the Cavalo filling a gap only when the app turned it on. A session the
+ * focused pane's claude names is never shown here: the claim has to be
+ * granted first, and the grant is what turns into the binding the pick
+ * reads. The directory of a tab binds nothing any more (etapa 2 do card
+ * aiwork-048-1): a recent session of the folder is nobody's until a claim
+ * concedes it.
  */
-export function resolveSession(
-  anchored: SessionPick,
-  auto: { session: string | null; forCwd: string } | null,
-  cwd: string | null,
-): SessionPick {
-  if (cwd !== null && auto && auto.forCwd === cwd && auto.session) {
-    return { session: auto.session, why: "auto-recent" };
-  }
-  return anchored;
+export function acceptedPick(args: {
+  tabId: number | null;
+  cedida: { session: string; dona: string | null } | null;
+  bound: string | null;
+  anchored: SessionPick;
+  needsTui: boolean;
+  tui: { session: string | null; forCwd: string | null } | null;
+  cwd: string | null;
+}): SessionPick {
+  if (args.tabId === null) return { session: null, why: "none" };
+  if (args.cedida !== null) return { session: null, why: "de-outra-aba" };
+  if (args.bound !== null) return pickWithMaintenance(boundPick(args.bound));
+  return pickWithMaintenance(
+    pickWithTuiFallback(args.anchored, args.needsTui, args.tui, args.cwd),
+  );
 }
 
-import { isClaudeSessionId } from "@/modules/terminal/lib/claudeResume";
+type OwnerLookup = (session: string) => number | null;
+
+const isElsewhere = (
+  session: string,
+  tabId: number | null,
+  owner: OwnerLookup | undefined,
+): boolean => {
+  const dona = owner?.(session) ?? null;
+  return dona !== null && dona !== tabId;
+};
+
+/** An anchor on a session the owner rule gives to another tab shows nothing here. */
+export function anchoredHere(
+  pick: SessionPick,
+  tabId: number | null,
+  owner: OwnerLookup | undefined,
+): SessionPick {
+  return pick.session !== null && isElsewhere(pick.session, tabId, owner)
+    ? { session: null, why: "none" }
+    : pick;
+}
+
+/** What "Trocar sessão" may offer: never a session of another tab. */
+export function offeredSessions(
+  sessions: readonly string[],
+  tabId: number | null,
+  owner: OwnerLookup | undefined,
+): string[] {
+  return sessions.filter((id) => !isElsewhere(id, tabId, owner));
+}
+
+/**
+ * The notice of a tab: whose conversation it is. Null while the tab cites
+ * none, and null too once the rule finds no dona any more (E6).
+ */
+export function noticeOf(
+  tabs: readonly Tab[],
+  tab: TerminalTab | null,
+  live: ReadonlyMap<number, string>,
+): { session: string; dona: string | null } | null {
+  const session = tab?.sessaoCedida;
+  if (session === undefined) return null;
+  const donaId = ownerOf(tabs, session, live);
+  return donaId === null ? null : { session, dona: scopeTabName(tabs, donaId) };
+}
+
+/**
+ * The mirror of the Cavalo's TUI runs only with the preference on and
+ * exactly one terminal of the app named for it.
+ */
+export function mirrorRuns(tabs: readonly Tab[], enabled: boolean): boolean {
+  if (!enabled) return false;
+  return (
+    tabs.filter(
+      (t) => t.kind === "terminal" && isCavaloTuiTab(labelFor(t), "none"),
+    ).length === 1
+  );
+}
+
+/**
+ * A session known to be maintenance keeps its pick but takes the maintenance
+ * why, replacing the live and automatic ones: only a live why rewrites an
+ * anchor, so the housekeeping never anchors a pane, even when it is all
+ * there is to follow.
+ */
+export function pickWithMaintenance(pick: SessionPick): SessionPick {
+  if (pick.session !== null && isKnownMaintenance(pick.session)) {
+    return { session: pick.session, why: "maintenance" };
+  }
+  return pick;
+}
+
+import { isKnownMaintenance } from "./maintenanceSession";
 
 /**
  * A TUI session of the mirror is the fallback when the tab has no Claude
@@ -90,12 +171,13 @@ import { isClaudeSessionId } from "@/modules/terminal/lib/claudeResume";
 export function pickWithTuiFallback(
   claude: SessionPick,
   needsTui: boolean,
-  tui: { session: string | null; forCwd: string | null },
+  tui: { session: string | null; forCwd: string | null } | null,
   cwd: string | null,
 ): SessionPick {
   if (
     claude.session === null &&
     needsTui &&
+    tui !== null &&
     tui.forCwd === cwd &&
     tui.session !== null
   ) {
@@ -105,33 +187,25 @@ export function pickWithTuiFallback(
 }
 
 /**
- * The project a directory names, so an empty panel can say where it looked
- * ("Conversa entre Pais" of "/mnt/dsm-documents/Ana Maria/Conversa entre
- * Pais"). The last non-empty segment wins; a bare drive keeps its own name.
- */
-export function projectLabel(cwd: string): string {
-  const last = cwd
-    .replace(/[\\/]+$/, "")
-    .split(/[\\/]/)
-    .filter(Boolean)
-    .pop();
-  return last ?? cwd;
-}
-
-/**
  * The tab the panel is about: the active tab when it is a terminal. A file
  * tab opened from the panel does not break the binding: the panel stays on
  * the last terminal tab that was active, so clicking a title and reading the
  * file in the middle keeps the list on screen. A media tab is a project of its
- * own: while it is active the panel is about no terminal.
+ * own: while it is active the panel is about no terminal. And when no
+ * terminal was ever active (a boot that opened on a file tab), the panel
+ * falls to the FIRST terminal in the saved order — "Nenhuma aba de terminal
+ * aberta." is only the truth when no terminal exists at all (texto (a) do
+ * card 7).
  */
 export function scopeTabId(
   activeTab: Pick<Tab, "id" | "kind"> | undefined,
   lastTerminalTabId: number | null,
+  tabs?: ReadonlyArray<Tab>,
 ): number | null {
   if (activeTab?.kind === "terminal") return activeTab.id;
   if (activeTab?.kind === "media") return null;
-  return lastTerminalTabId;
+  if (lastTerminalTabId !== null) return lastTerminalTabId;
+  return tabs?.find((t) => t.kind === "terminal")?.id ?? null;
 }
 
 /**
@@ -166,40 +240,7 @@ export function absentStatus(synced: boolean): "missing" | "absent" {
 }
 
 /**
- * The session a tab WITHOUT a binding adopts as its first one: whatever the
- * chain resolved, as long as it is a real Claude session id. A binding is
- * permanent, so a mirror slug (the Cavalo TUI) is never bound - the mirror
- * is a live window, not a conversation of this tab.
- */
-export function firstBindDecision(
-  bound: string | null,
-  chain: SessionPick,
-): string | null {
-  if (bound !== null) return null;
-  if (chain.session === null || !isClaudeSessionId(chain.session)) return null;
-  return chain.session.toLowerCase();
-}
-
-/**
- * The session a BOUND tab moves to when its own focused pane says so: the
- * session its Claude now drives, only when it is not the one already bound.
- * Anything else on the machine - a newer transcript of the same directory,
- * another pane's claude - never reaches this decision, because a bound tab
- * runs no directory lookup and the live resolution reads the pane's own
- * PTY tree.
- */
-export function reanchorDecision(
-  bound: string | null,
-  live: SessionPick | null,
-): string | null {
-  if (bound === null || live === null || live.session === null) return null;
-  if (!isClaudeSessionId(live.session)) return null;
-  const next = live.session.toLowerCase();
-  return next !== bound ? next : null;
-}
-
-/**
- * The Cavalo tab: the gateway TUI of the Cavalo lives on the santiago, so
+ * The Cavalo tab: the gateway TUI of the Cavalo lives on another machine, so
  * its sessions are outside every transcript root this machine reads. The
  * panel says so honestly (the central panel is another card) and reads no
  * remote bank. A tab is the Cavalo's when the mirror picked its session
@@ -226,7 +267,7 @@ export const ORIGIN_LABEL: Record<SessionPick["why"], string> = {
   ambiguous: "dois painéis com sessão e nenhum focado",
   "live-process": "sessão que o Claude rodando no painel retomou",
   "live-recent": "sessão que o Claude rodando no painel está escrevendo",
-  "auto-recent": "sessão mais recente deste diretório",
+  "de-outra-aba": "conversa que é de outra aba",
   "tui-recente": "sessão TUI do Cavalo mais recente (espelho)",
   maintenance: "manutenção de memória",
   none: "sem sessão",

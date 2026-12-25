@@ -6,7 +6,7 @@ import { hasFlight } from "./flight";
 const side: PonteSide = {
   name: "laptop",
   host: "100.64.0.10",
-  user: "Zigzag",
+  user: "Usuario",
   port: "2222",
   cmd: "micah flash -p --output-format json",
   timeoutMs: 120000,

@@ -1,5 +1,6 @@
 import { openExternalUrl } from "@/lib/external-link";
 import { resolveFontFamily } from "@/lib/fonts";
+import { teclaDeResposta } from "@/modules/tabs/lib/respostaPessoa";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { TerminalCursorStyle } from "@/modules/settings/store";
 import { buildTerminalTheme } from "@/styles/terminalTheme";
@@ -440,6 +441,11 @@ function createSlot(): Slot {
   term.onData((data) => {
     const leafId = slot.currentLeafId;
     if (leafId === null) return;
+    // A response key of the person (H10, card 5): Enter, Esc or a digit
+    // 1–9 typed alone. A paste, a sequence and the terminal's own replies
+    // (which begin with ESC and carry more than one byte) never are one;
+    // what the app itself writes goes to the pty without passing here.
+    teclaDeResposta(leafId, data);
     adapter?.resolveLeaf(leafId)?.writeToPty(data);
   });
 

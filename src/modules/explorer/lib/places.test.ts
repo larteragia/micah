@@ -9,9 +9,9 @@ import {
 
 describe("normalizePath", () => {
   it("drops trailing separators and keeps the root", () => {
-    expect(normalizePath("/mnt/dsm-home/")).toBe("/mnt/dsm-home");
+    expect(normalizePath("/mnt/nas-home/")).toBe("/mnt/nas-home");
     expect(normalizePath("/")).toBe("/");
-    expect(normalizePath("C:\\Users\\Zig\\")).toBe("C:/Users/Zig");
+    expect(normalizePath("C:\\Users\\Ze\\")).toBe("C:/Users/Ze");
   });
 });
 
@@ -21,18 +21,18 @@ describe("isSamePath", () => {
     expect(isSamePath("/home", null)).toBe(false);
   });
   it("matches across a trailing slash", () => {
-    expect(isSamePath("/home/zigzag/", "/home/zigzag")).toBe(true);
+    expect(isSamePath("/home/ze/", "/home/ze")).toBe(true);
   });
   it("does not match a different folder with the same prefix", () => {
-    expect(isSamePath("/home/zig", "/home/zigzag")).toBe(false);
+    expect(isSamePath("/home/z", "/home/ze")).toBe(false);
   });
 });
 
 describe("toggleInList", () => {
   it("adds then removes", () => {
-    const once = toggleInList([], "/mnt/dsm-home", 100);
-    expect(once).toEqual(["/mnt/dsm-home"]);
-    expect(toggleInList(once, "/mnt/dsm-home", 100)).toEqual([]);
+    const once = toggleInList([], "/mnt/nas-home", 100);
+    expect(once).toEqual(["/mnt/nas-home"]);
+    expect(toggleInList(once, "/mnt/nas-home", 100)).toEqual([]);
   });
   it("removes by normalized path", () => {
     expect(toggleInList(["/mnt/x/"], "/mnt/x", 100)).toEqual([]);
@@ -56,7 +56,7 @@ describe("isInList", () => {
 
 describe("pathLabel", () => {
   it("keeps accents and returns the last segment", () => {
-    expect(pathLabel("/mnt/dsm-fotos/Foto e Vídeos")).toBe("Foto e Vídeos");
+    expect(pathLabel("/mnt/nas-fotos/Foto e Vídeos")).toBe("Foto e Vídeos");
     expect(pathLabel("/")).toBe("/");
   });
 });

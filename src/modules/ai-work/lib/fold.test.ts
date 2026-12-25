@@ -16,6 +16,7 @@ import {
   IDLE_SECONDS,
   isSettled,
   lineCount,
+  loopDeFalhas,
   patchStats,
   pushLine,
   RESUME_GRACE_MS,
@@ -327,7 +328,7 @@ describe("file changes", () => {
     expect(fold.items[0].title).toContain("<REDACTED");
     expect(fold.items[0].input).toContain("<REDACTED");
     expect(fold.items[0].input).not.toContain("sk-ant-");
-    expect(fold.items[0].output).toHaveLength(DETAIL_MAX);
+    expect(fold.items[0].output).toContain("<REDACTED");
     expect(fold.items[0].output).not.toContain("sk-ant-");
     const said = feedOf(prompt(`${lead}${key}${"q".repeat(200)}`));
     expect(said.items[0].title).not.toContain("sk-ant-");
@@ -1201,10 +1202,13 @@ describe("deriveAgentState", () => {
         },
       }),
     );
-    expect(session.signals).toEqual([]);
-    expect(deriveAgentState(stoppedMidTool(), session.signals)).toEqual({
-      status: "running",
-      why: "none",
+    // The failed stop says nothing; the note that it was killed does: without
+    // it the agent would be a ghost, for silence alone ends nothing.
+    expect(session.signals).toEqual([
+      { kind: "notice-stopped", taskId: "a2a615c382cb2e500", atMs: Date.parse(iso(100)) },
+    ]);
+    expect(deriveAgentState(stoppedMidTool(), session.signals)).toMatchObject({
+      status: "interrupted",
     });
   });
 
@@ -1499,7 +1503,7 @@ describe("an agent that ended its turn waiting for a command of its own", () => 
     // the row now carries.
     expect(fold.items[0].status).toBe("done");
     expect(fold.items[0].backgroundTask).toEqual({
-      id: TASK,
+      id: TASK, answeredMs: ms(11),
       output: `/tmp/t/${TASK}.output`,
     });
     expect(backgroundTaskOf({ backgroundTaskId: TASK })).toBe(TASK);
@@ -1527,15 +1531,16 @@ describe("an agent that ended its turn waiting for a command of its own", () => 
     expect(fold.signals).toEqual([
       { kind: "notice-completed", taskId: TASK, atMs: ms(40) },
     ]);
-    // A killed task leaves the background too (it is over), with no signal:
-    // the house rule that a kill does not read as a stop stands.
+    // A killed task leaves the background too, and reads as stopped.
     const killed = feedOf(
       callAt("v1", 10, { command: "vigia", run_in_background: true }),
       launchedAt("v1", TASK, 11),
       queuedNoticeAt(TASK, "killed", 40),
     );
     expect(killed.background.size).toBe(0);
-    expect(killed.signals).toEqual([]);
+    expect(killed.signals).toEqual([
+      { kind: "notice-stopped", taskId: TASK, atMs: ms(40) },
+    ]);
   });
 
   it("a task without an output path, or with one of another kind, is still a task; the raw command is kept apart, for ties only", () => {
@@ -1554,7 +1559,8 @@ describe("an agent that ended its turn waiting for a command of its own", () => 
         11,
       ),
     );
-    expect(noPath.items[0].backgroundTask).toEqual({ id: TASK });
+    expect(noPath.items[0].backgroundTask?.id).toBe(TASK);
+    expect(noPath.items[0].backgroundTask).not.toHaveProperty("output");
     expect(noPath.background.has(TASK)).toBe(true);
     // The raw command: whole and unmasked, never what a title is made of.
     const long = `claude -p "faça a E01"; curl "https://x.test/v1?api_key=abc123def456" # ${"x".repeat(2000)}`;
@@ -1630,7 +1636,7 @@ describe("an agent that ended its turn waiting for a command of its own", () => 
     });
   });
 
-  it("the harness waking it ends the wait, and says nothing of any agent", () => {
+  it("the harness waking it ends the wait", () => {
     const woken = feedOf(
       callAt("v1", 10, { command: "vigia", run_in_background: true }),
       launchedAt("v1", TASK, 11),
@@ -1638,7 +1644,6 @@ describe("an agent that ended its turn waiting for a command of its own", () => 
       wakeAt(TASK, "completed", 60),
     );
     expect(woken.background.size).toBe(0);
-    expect(woken.signals).toEqual([]);
     // Its wake is a line of its stream: the hour of silence counts from it.
     expect(woken.lastLineMs).toBe(ms(60));
     expect(deriveAgentState(woken, [])).toEqual({
@@ -1864,17 +1869,23 @@ describe("a stream without activity", () => {
 });
 
 describe("detail", () => {
-  it("input and output are capped so one huge call cannot bloat the panel", () => {
-    const big = "x".repeat(5000);
-    const fold = feedOf(
+  it("input and output are whole in the panel, and capped only in the fold of a watch", () => {
+    const big = "x".repeat(40_000);
+    const lines = [
       toolUse("t1", "Bash", { command: big }),
       toolResult("t1", big),
-    );
-    expect(fold.items[0].input).toHaveLength(DETAIL_MAX);
-    expect(fold.items[0].output).toHaveLength(DETAIL_MAX);
-    const p = feedOf(prompt(big));
-    expect(p.items[0].input).toHaveLength(DETAIL_MAX);
-    expect(p.items[0].title).toBe(`Pedido: ${"x".repeat(119)}…`);
+      prompt(big),
+    ];
+    const fold = feedOf(...lines);
+    expect(fold.items[0].input).toHaveLength(40_000);
+    expect(fold.items[0].output).toHaveLength(40_000);
+    expect(fold.items[1].input).toHaveLength(40_000);
+    const watch = createFold("main", DETAIL_MAX);
+    for (const line of lines) pushLine(watch, line);
+    expect(watch.items[0].input).toHaveLength(DETAIL_MAX);
+    expect(watch.items[0].output).toHaveLength(DETAIL_MAX);
+    const p = fold.items[1];
+    expect(p.title).toBe(`Pedido: ${"x".repeat(119)}…`);
   });
 
   it("describeInput reads like what was asked", () => {
@@ -2115,5 +2126,378 @@ describe("os portões do pedido: filhos de fundo e o settle honesto", () => {
     expect(
       fold.items.find((item) => item.kind === "prompt")?.bgPending,
     ).toBeUndefined();
+  });
+});
+
+describe("loopDeFalhas", () => {
+  /** A call and its result of error, as two lines: feedOf reads one per argument. */
+  const erro = (id: string, name: string, input: unknown, n: number): string[] => [
+    toolUse(id, name, input, n),
+    line({
+      type: "user",
+      timestamp: T(n),
+      message: {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: id, content: "boom", is_error: true },
+        ],
+      },
+    }),
+  ];
+
+  it("counts the run of identical failing calls that ends at the newest row", () => {
+    const fold = feedOf(
+      prompt("roda"),
+      ...erro("t1", "Bash", { command: "pnpm test" }, 2),
+      ...erro("t2", "Bash", { command: "pnpm test" }, 3),
+      ...erro("t3", "Bash", { command: "pnpm test" }, 4),
+    );
+    const pedido = fold.items.find((i) => i.kind === "prompt");
+    expect(loopDeFalhas(fold, pedido?.id)).toBe(3);
+  });
+
+  it("the model's word between the attempts does not break the run (H12, AX3)", () => {
+    // Narrating between two retries was what kept the looping from ever
+    // lighting: the run broke on the speech and stayed lime.
+    const fold = feedOf(
+      prompt("roda"),
+      ...erro("t1", "Bash", { command: "pnpm test" }, 2),
+      say("ainda não, tento de novo", "end_turn", 3),
+      ...erro("t2", "Bash", { command: "pnpm test" }, 4),
+      say("de novo falhou, mais uma", "end_turn", 5),
+      ...erro("t3", "Bash", { command: "pnpm test" }, 6),
+    );
+    const pedido = fold.items.find((i) => i.kind === "prompt");
+    expect(loopDeFalhas(fold, pedido?.id)).toBe(3);
+  });
+
+  it("two are no loop; a different call, a success or a speech after closes the run", () => {
+    const base = (after: string[]) =>
+      feedOf(
+        prompt("roda"),
+        ...erro("t1", "Bash", { command: "pnpm test" }, 2),
+        ...erro("t2", "Bash", { command: "pnpm test" }, 3),
+        ...after,
+      );
+    const pedido = (fold: Fold) =>
+      fold.items.find((i) => i.kind === "prompt")?.id;
+    expect(loopDeFalhas(base([]), pedido(base([])))).toBe(2);
+    expect(
+      loopDeFalhas(
+        base([toolUse("t3", "Bash", { command: "pnpm lint" }, 4)]),
+        pedido(base([toolUse("t3", "Bash", { command: "pnpm lint" }, 4)])),
+      ),
+    ).toBe(0);
+    expect(
+      loopDeFalhas(
+        base([
+          toolUse("t3", "Bash", { command: "pnpm test" }, 4),
+          toolResult("t3", "ok", {}, 5),
+        ]),
+        pedido(
+          base([
+            toolUse("t3", "Bash", { command: "pnpm test" }, 4),
+            toolResult("t3", "ok", {}, 5),
+          ]),
+        ),
+      ),
+    ).toBe(0);
+    expect(
+      loopDeFalhas(
+        base([say("desisto", "end_turn", 4)]),
+        pedido(base([say("desisto", "end_turn", 4)])),
+      ),
+    ).toBe(0);
+  });
+
+  it("same tool with a different input is not the same call", () => {
+    const fold = feedOf(
+      prompt("roda"),
+      ...erro("t1", "Bash", { command: "pnpm test" }, 2),
+      ...erro("t2", "Bash", { command: "pnpm test --u" }, 3),
+    );
+    expect(loopDeFalhas(fold, fold.items[0].id)).toBe(1);
+  });
+
+  it("a call before the request named does not count", () => {
+    const fold = feedOf(
+      prompt("antes"),
+      ...erro("t1", "Bash", { command: "pnpm test" }, 2),
+      prompt("de novo", 3),
+      ...erro("t2", "Bash", { command: "pnpm test" }, 4),
+      ...erro("t3", "Bash", { command: "pnpm test" }, 5),
+    );
+    expect(loopDeFalhas(fold, "main:2")).toBe(2);
+    expect(loopDeFalhas(fold, "main:naoexiste")).toBe(0);
+    expect(loopDeFalhas(fold, null)).toBe(2);
+  });
+});
+
+describe("what an edit says (card 6 etapa 1)", () => {
+  it("a MultiEdit of 3 parts becomes 3 patch entries with today's totals", () => {
+    const fold = feedOf(
+      toolUse("t1", "MultiEdit", { file_path: "/r/a.ts", edits: [] }),
+      toolResult("t1", "ok", {
+        toolUseResult: [
+          { filePath: "/r/a.ts", structuredPatch: [{ oldStart: 10, lines: ["-x", "+y"] }] },
+          { filePath: "/r/a.ts", structuredPatch: [{ oldStart: 20, lines: ["-p", "+q", "+r"] }] },
+          { filePath: "/r/a.ts", structuredPatch: [{ oldStart: 30, lines: ["-s"] }] },
+        ],
+      }),
+    );
+    const item = fold.items[0];
+    expect(item.patch).toEqual([
+      [10, 1, 1],
+      [20, 2, 1],
+      [30, 0, 1],
+    ]);
+    expect(item.change).toEqual({ added: 3, removed: 3, created: false });
+    expect(item.file).toEqual({ path: "/r/a.ts", line: 10 });
+  });
+
+  it("one Edit result is one patch entry", () => {
+    const fold = feedOf(
+      toolUse("t1", "Edit", { file_path: "/r/a.ts", old_string: "x", new_string: "y" }),
+      toolResult("t1", "ok", {
+        toolUseResult: {
+          filePath: "/r/a.ts",
+          structuredPatch: [{ oldStart: 7, lines: [" c", "-x", "+y"] }],
+        },
+      }),
+    );
+    expect(fold.items[0].patch).toEqual([[8, 1, 1]]);
+  });
+
+  it("no structuredPatch but originalFile and oldString: the line comes from where old_string sat", () => {
+    const fold = feedOf(
+      toolUse("t1", "Edit", { file_path: "/r/a.ts", old_string: "alvo", new_string: "novo" }),
+      toolResult("t1", "ok", {
+        toolUseResult: {
+          filePath: "/r/a.ts",
+          oldString: "alvo",
+          newString: "novo",
+          replacements: 1,
+          originalFile: "um\ndois\ntrês\nalvo\ncinco\n",
+        },
+      }),
+    );
+    const item = fold.items[0];
+    expect(item.lineFrom).toBe(4);
+    // The anchor comes from the INPUT: it lives even without a patch (H4/X4).
+    expect(item.anchor).toBe("novo");
+  });
+
+  it("neither patch nor originalFile: no line, and the input's anchor stays alive", () => {
+    const fold = feedOf(
+      toolUse("t1", "Edit", { file_path: "/r/a.ts", old_string: "x", new_string: "primeira linha\nsegunda" }),
+      toolResult("t1", "ok", { toolUseResult: { filePath: "/r/a.ts", replacements: 1 } }),
+    );
+    const item = fold.items[0];
+    expect(item.lineFrom).toBeUndefined();
+    expect(item.patch).toBeUndefined();
+    expect(item.anchor).toBe("primeira linha");
+  });
+
+  it("the anchor is the first non-empty + line of the patch, not the first of new_string (T2)", () => {
+    const fold = feedOf(
+      toolUse("t1", "Edit", {
+        file_path: "/r/a.ts",
+        old_string: "x",
+        new_string: "contexto que ficou\ny",
+      }),
+      toolResult("t1", "ok", {
+        toolUseResult: {
+          filePath: "/r/a.ts",
+          structuredPatch: [{ oldStart: 3, lines: [" contexto", "+y"] }],
+        },
+      }),
+    );
+    expect(fold.items[0].anchors).toEqual(["y"]);
+    // The patch won: no anchor of the input stands beside it.
+    expect(fold.items[0].anchor).toBeUndefined();
+  });
+
+  it("a Write that rewrites the file anchors at the first + line, not at line 1 (T2)", () => {
+    const fold = feedOf(
+      toolUse("t1", "Write", { file_path: "/r/a.ts", content: "l1\nl2\nNOVO\nl4\n" }),
+      toolResult("t1", "ok", {
+        toolUseResult: {
+          filePath: "/r/a.ts",
+          structuredPatch: [{ oldStart: 1, lines: [" l1", " l2", "+NOVO", "+l4"] }],
+        },
+      }),
+    );
+    expect(fold.items[0].anchors).toEqual(["NOVO"]);
+  });
+
+  it("each part of a MultiEdit carries the anchor of its own patch (T2)", () => {
+    const fold = feedOf(
+      toolUse("t1", "MultiEdit", { file_path: "/r/a.ts", edits: [] }),
+      toolResult("t1", "ok", {
+        toolUseResult: [
+          { structuredPatch: [{ oldStart: 10, lines: ["-a", "+b"] }] },
+          { structuredPatch: [{ oldStart: 20, lines: ["-p", "+q"] }] },
+          { structuredPatch: [{ oldStart: 30, lines: ["-s"] }] },
+        ],
+      }),
+    );
+    const item = fold.items[0];
+    expect(item.anchors).toEqual(["b", "q", undefined]);
+    // The patch won: no anchor of the input stands beside it.
+    expect(item.anchor).toBeUndefined();
+  });
+
+  it("no patch: the anchor is the first new_string line the old_string does not hold (T2)", () => {
+    const fold = feedOf(
+      toolUse("t1", "Edit", {
+        file_path: "/r/a.ts",
+        old_string: "um\ndois",
+        new_string: "um\ndois\nTRÊS\num",
+      }),
+      toolResult("t1", "ok", { toolUseResult: { filePath: "/r/a.ts" } }),
+    );
+    expect(fold.items[0].anchor).toBe("TRÊS");
+  });
+
+  it("an old_string that starts mid-line counts the line breaks before it (T3)", () => {
+    const fold = feedOf(
+      toolUse("t1", "Edit", { file_path: "/r/a.ts", old_string: "foo", new_string: "bar" }),
+      toolResult("t1", "ok", {
+        toolUseResult: {
+          filePath: "/r/a.ts",
+          oldString: "foo",
+          newString: "bar",
+          originalFile: "l1\nl2\n  foo\n",
+        },
+      }),
+    );
+    expect(fold.items[0].lineFrom).toBe(3);
+  });
+
+  it("an anchor holding a key comes out masked", () => {
+    const key = `sk-ant-${"k".repeat(40)}`;
+    const fold = feedOf(
+      toolUse("t1", "Edit", { file_path: "/r/a.ts", old_string: "x", new_string: `${key}\nresto` }),
+      toolResult("t1", "ok", { toolUseResult: { filePath: "/r/a.ts" } }),
+    );
+    expect(fold.items[0].anchor).toContain("<REDACTED");
+    expect(fold.items[0].anchor).not.toContain("sk-ant-");
+  });
+
+  it("an anchor is at most 60 runes and skips leading empty lines", () => {
+    const long = "ç".repeat(80);
+    const fold = feedOf(
+      toolUse("t1", "Edit", { file_path: "/r/a.ts", old_string: "x", new_string: `\n  \n${long}` }),
+      toolResult("t1", "ok", { toolUseResult: { filePath: "/r/a.ts" } }),
+    );
+    expect(Array.from(fold.items[0].anchor ?? "")).toHaveLength(60);
+    const empty = feedOf(
+      toolUse("t2", "Edit", { file_path: "/r/a.ts", old_string: "x", new_string: "" }),
+      toolResult("t2", "ok", { toolUseResult: { filePath: "/r/a.ts" } }),
+    );
+    expect(empty.items[0].anchor).toBeUndefined();
+  });
+
+  it("a Write of a new file carries no anchor: it opens at the start (REESCRITO T2)", () => {
+    const fold = feedOf(
+      toolUse("t1", "Write", { file_path: "/r/n.ts", content: "\n\ncomeço aqui\n" }),
+      toolResult("t1", "ok", {
+        toolUseResult: {
+          type: "create",
+          structuredPatch: [],
+          content: "\n\ncomeço aqui\n",
+        },
+      }),
+    );
+    expect(fold.items[0].anchor).toBeUndefined();
+    expect(fold.items[0].change).toEqual({ added: 3, removed: 0, created: true });
+  });
+
+  it("req points at the open request and moves with the next one", () => {
+    const fold = feedOf(
+      prompt("pedido um"),
+      toolUse("t1", "Edit", { file_path: "/r/a.ts", old_string: "x", new_string: "y" }),
+      toolResult("t1", "ok", { toolUseResult: { filePath: "/r/a.ts", oldString: "x", newString: "y", originalFile: "x\ny\n" } }),
+      prompt("pedido dois", 4),
+      toolUse("t2", "Edit", { file_path: "/r/b.ts", old_string: "x", new_string: "y" }, 5),
+    );
+    expect(fold.items[0].id).toBe("main:0");
+    expect(fold.items[1].req).toBe("main:0");
+    // The prompt itself is the group, not a member of one.
+    expect(fold.items[2].req).toBeUndefined();
+    expect(fold.items[3].req).toBe("main:2");
+  });
+
+  it("a request held open by its child keeps stamping what is born in it", () => {
+    // The turn ended over a child still out (bgPending): the request stays
+    // the open one, and what is born then belongs to it — the honest group.
+    const fold = feedOf(
+      prompt("pedido"),
+      toolUse("t1", "Agent", { description: "Delega", prompt: "faça" }),
+      toolResult("t1", "launched", {
+        toolUseResult: { agentId: "agent-abc", status: "async_launched" },
+      }),
+      say("encerrando o turno", "end_turn", 3),
+      toolUse("t2", "Edit", { file_path: "/r/a.ts", old_string: "x", new_string: "y" }, 4),
+    );
+    // The turn's end settles first: the closing word is born with the
+    // request already closed (the group falls back by arrival); what the
+    // reopened request births after carries it again.
+    expect(fold.items[2].req).toBeUndefined();
+    expect(fold.items[3].req).toBe("main:0");
+  });
+
+  it("a say under a request carries the request too", () => {
+    const fold = feedOf(prompt("pedido"), say("vou olhar", "tool_use", 2));
+    expect(fold.items[1].req).toBe("main:0");
+  });
+
+  it("a sub-agent line ties to its delegator, whose req is the request (H3)", () => {
+    const fold = feedOf(
+      prompt("pedido um"),
+      toolUse("t1", "Agent", { description: "Revisa", prompt: "revise" }),
+    );
+    const delegation = fold.items[1];
+    expect(delegation.req).toBe("main:0");
+    // The sub-agent's rows carry the delegation call's id; the group key of
+    // the card is the delegator's req (join in the panel, etapa 2).
+    const agentFold = createFold("agent-abc");
+    pushLine(agentFold, prompt("revise"));
+    pushLine(agentFold, toolUse("s1", "Edit", { file_path: "/r/a.ts", old_string: "x", new_string: "y" }));
+    expect(agentFold.items[1].parent).toBeUndefined();
+    agentFold.items[1].parent = delegation.id;
+    expect(agentFold.items[1].parent).toBe("main:1");
+    expect(fold.items.find((i) => i.id === agentFold.items[1].parent)?.req).toBe("main:0");
+  });
+});
+
+describe("ultimoErroMs and the recovery the semaforo reads", () => {
+  const apiError = (n: number, text = "API Error: 529") =>
+    line({
+      type: "assistant",
+      timestamp: T(n),
+      isApiErrorMessage: true,
+      message: {
+        role: "assistant",
+        model: "<synthetic>",
+        content: [{ type: "text", text }],
+      },
+    });
+
+  it("the newest API-error carimbo is kept, wherever the request stands", () => {
+    const fold = feedOf(prompt("roda"), apiError(2));
+    expect(fold.ultimoErroMs).toBe(Date.parse(T(2)));
+    expect(fold.promptFailed).toBe(true);
+    const mais = feedOf(prompt("roda"), apiError(2), apiError(5));
+    expect(mais.ultimoErroMs).toBe(Date.parse(T(5)));
+  });
+
+  it("a model line after the error says the work went on past it", () => {
+    const recuperou = feedOf(prompt("roda"), apiError(2), say("voltei", "end_turn", 4));
+    expect(recuperou.ultimoErroMs).toBe(Date.parse(T(2)));
+    expect(recuperou.newestSpokenMs).toBe(Date.parse(T(4)));
+    expect(recuperou.newestSpokenMs as number).toBeGreaterThan(
+      recuperou.ultimoErroMs as number,
+    );
   });
 });

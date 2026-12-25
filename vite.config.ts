@@ -80,6 +80,8 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
         rootDir,
         "./src/modules/ai/lib/gatewayShim.ts",
       ),
+      // The enum the AI SDK reads, without the second copy of zod it lives in.
+      "zod/v3": path.resolve(rootDir, "./src/modules/ai/lib/zodV3Shim.ts"),
       marked: markedDir,
       "@ai-sdk/provider-utils/test": path.resolve(
         aiSdkDir,

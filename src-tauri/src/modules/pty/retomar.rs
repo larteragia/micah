@@ -341,6 +341,25 @@ pub fn resume_command(
     }
 }
 
+/// The words that start a NEW conversation in the bank a resume of that bank
+/// would land in: `resume_command` without `--resume` (emenda HA do card 7).
+/// The launcher learned for the bank re-establishes it; the default bank is
+/// plain `claude` with `CLAUDE_CONFIG_DIR` unset; any other bank without a
+/// launcher gets no keystroke, exactly as a resume does.
+pub fn new_conversation_command(
+    bank: &str,
+    default_bank: Option<&str>,
+    launcher: Option<&str>,
+) -> Option<String> {
+    if let Some(path) = launcher.filter(|p| plain_path(p)) {
+        Some(format!("'{path}'"))
+    } else if default_bank == Some(bank) {
+        Some("env -u CLAUDE_CONFIG_DIR claude".to_string())
+    } else {
+        None
+    }
+}
+
 /// One process as `/proc` shows it: who launched it and with which words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {
@@ -1011,6 +1030,213 @@ fn answer_once(key: &str) -> Result<String, String> {
     Ok(format!("answered:{which}"))
 }
 
+/// The words for the person's own hand to start a new conversation where the
+/// anchor's conversation lived (emenda HA do card 7): the same resolution the
+/// resume builds, minus `--resume`, and typed into the pane by the backend
+/// itself, with the very checks the resume applies (L3) — an idle shell is
+/// the only place a word is typed, and a claude already in the pane is left
+/// alone.
+#[derive(Debug, Serialize)]
+pub struct NewConversationStart {
+    /// What the front may conclude: `typed` — the command went into an idle
+    /// shell and the CLI showed up (or is waiting for the person on a known
+    /// screen) — is the one answer that lets the link be erased; every other
+    /// word keeps the link and brings the button back.
+    pub state: String,
+}
+
+/// The front-facing word for how a new conversation ended. Pure, so the
+/// contract is tested.
+fn new_conversation_state(end: End) -> &'static str {
+    match end {
+        End::Resumed | End::Nudged | End::WaitingHuman | End::NotLoggedIn => "typed",
+        End::PaneBusy => "busy",
+        End::SessionGone => "no-session",
+        End::NoCli | End::TimedOut => "no-cli",
+    }
+}
+
+/// Everything one new conversation needs, read at this moment from the
+/// registry and — for the bank a resume of it would land in — the transcript,
+/// when the transcript still exists. A gone transcript lands in the default
+/// bank, exactly what a new conversation of that shell would do.
+fn new_job_for(key: &str, session: &str) -> Result<Option<Job>, String> {
+    let home = dirs::home_dir().ok_or("could not resolve home dir")?;
+    let probe = probe_session(&transcript_roots(&home), session);
+    let bank = probe
+        .config_dir
+        .clone()
+        .or_else(home_default_dir)
+        .unwrap_or_default();
+    let launcher = read_registry()
+        .get(&bank)
+        .filter(|p| launcher_usable(p))
+        .cloned();
+    let Some(command) =
+        new_conversation_command(&bank, home_default_dir().as_deref(), launcher.as_deref())
+    else {
+        log::info!(
+            "retomar[{}]: nova conversa no banco {bank} sem launcher aprendido, nada digitado",
+            tag(key)
+        );
+        return Ok(None);
+    };
+    Ok(Some(Job {
+        key: key.to_string(),
+        session: session.to_string(),
+        command,
+        // A new conversation names no anchor and answers no trust screen of
+        // its own: the folder's trust is the person's earlier decision, and
+        // a first run stays a human's.
+        transcript_cwd: None,
+        end: SessionEnd::Finished,
+    }))
+}
+
+/// One new conversation, start to finish, in its own thread.
+#[cfg(unix)]
+fn shepherd_new(job: Job) -> End {
+    let started = Instant::now();
+    let end = watch_new(&job, started);
+    log::info!(
+        "retomar[{}]: nova conversa: {}, {} ms",
+        tag(&job.key),
+        end.name(),
+        started.elapsed().as_millis()
+    );
+    release(&job.key);
+    end
+}
+
+#[cfg(unix)]
+fn watch_new(job: &Job, started: Instant) -> End {
+    let key = job.key.as_str();
+    // 1. an idle shell prompt to type into — the resume shepherd's very own
+    //    rule: nothing is typed over ssh, vim or whatever else holds the
+    //    pane, and a claude already running there is never touched.
+    let prompt_deadline = Instant::now() + PROMPT_WAIT;
+    let typed = loop {
+        if let (Some(pane), Some(capture)) = (pane(key), capture(key)) {
+            if pane.command == "claude" || claude_in_aba(key).is_some() {
+                return End::PaneBusy;
+            }
+            if shell_is_idle(&pane.command, pane.history, &capture, pane.cursor) {
+                break true;
+            }
+        }
+        if Instant::now() >= prompt_deadline {
+            break false;
+        }
+        sleep(300);
+    };
+    if !typed {
+        return if aba::session_exists(key) {
+            End::PaneBusy
+        } else {
+            End::SessionGone
+        };
+    }
+    if !type_in(key, &job.command) {
+        return End::SessionGone;
+    }
+    log::info!(
+        "retomar[{}]: nova conversa digitada, {} ms",
+        tag(key),
+        started.elapsed().as_millis()
+    );
+    // 2. the new CLI shows itself, or a known screen says why it will not:
+    //    its questions are the person's — a new conversation answers none.
+    let cli_deadline = Instant::now() + CLI_WAIT;
+    loop {
+        if Instant::now() >= cli_deadline {
+            return End::NoCli;
+        }
+        sleep(TICK.as_millis() as u64);
+        let Some(capture) = capture(key) else {
+            return End::SessionGone;
+        };
+        match classify(&capture) {
+            Screen::NotLoggedIn => return End::NotLoggedIn,
+            Screen::Question => return End::WaitingHuman,
+            _ => {}
+        }
+        if claude_in_aba(key).is_some() {
+            return End::Resumed;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn shepherd_new(_job: Job) -> End {
+    End::PaneBusy
+}
+
+/// Start a NEW conversation in the tab's aba session with no human at the
+/// keyboard: wait for the session, check the prompt is an idle shell, type
+/// the command the same resolution a resume builds (minus `--resume`), and
+/// watch the CLI show up. Always waited for: the person at the panel wants
+/// the verdict, and the claim keeps a resume from typing over it.
+#[tauri::command]
+pub async fn pty_aba_new_conversation(
+    key: String,
+    session: String,
+) -> Result<NewConversationStart, String> {
+    let (key, session) = (key.to_ascii_lowercase(), session.to_ascii_lowercase());
+    if !aba::valid_key(&key) || !is_uuid(&session) {
+        return Err("aba ou âncora inválida".into());
+    }
+    #[cfg(unix)]
+    {
+        if !claim(&key) {
+            return Ok(NewConversationStart {
+                state: "already".into(),
+            });
+        }
+        let (k, s) = (key.clone(), session.clone());
+        let job = tauri::async_runtime::spawn_blocking(move || new_job_for(&k, &s)).await;
+        let job = match job {
+            Ok(Ok(Some(job))) => job,
+            Ok(Ok(None)) => {
+                release(&key);
+                return Ok(NewConversationStart {
+                    state: "skipped".into(),
+                });
+            }
+            Ok(Err(e)) => {
+                release(&key);
+                return Err(e);
+            }
+            Err(e) => {
+                release(&key);
+                return Err(e.to_string());
+            }
+        };
+        let started = std::thread::Builder::new()
+            .name(format!("micah-aba-new-{}", tag(&key)))
+            .spawn(move || shepherd_new(job));
+        let handle = match started {
+            Ok(handle) => handle,
+            Err(e) => {
+                release(&key);
+                return Err(e.to_string());
+            }
+        };
+        let end = tauri::async_runtime::spawn_blocking(move || handle.join())
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or(End::TimedOut);
+        Ok(NewConversationStart {
+            state: new_conversation_state(end).to_string(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (key, session);
+        Err("tmux não disponível nesta plataforma".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1164,6 +1390,54 @@ mod tests {
             None
         );
         assert_eq!(resume_command("/b", None, None, SESSION, false), None);
+    }
+
+    #[test]
+    fn the_new_conversation_is_the_resume_without_resume() {
+        let home = Some("/home/u/.claude");
+        // The learned launcher of the bank, nothing more.
+        assert_eq!(
+            new_conversation_command(
+                "/home/u/.claude-micah",
+                home,
+                Some("/home/u/.local/bin/micah")
+            ),
+            Some("'/home/u/.local/bin/micah'".to_string())
+        );
+        // The default bank: the word the shell resolves as claude, the
+        // variable removed, never pointed at the bank.
+        assert_eq!(
+            new_conversation_command("/home/u/.claude", home, None),
+            Some("env -u CLAUDE_CONFIG_DIR claude".to_string())
+        );
+        // Another bank without a launcher: no keystroke, as a resume.
+        assert_eq!(
+            new_conversation_command("/home/u/.claude-micah", home, None),
+            None
+        );
+        // A launcher that would not survive quoting is no launcher.
+        assert_eq!(
+            new_conversation_command("/b", home, Some("/x/a;rm")),
+            None
+        );
+    }
+
+    #[test]
+    fn only_a_typed_new_conversation_lets_the_link_go() {
+        // The link may be erased when the command went into an idle shell
+        // and the CLI showed up — even when it then waits for the person
+        // (a question on the screen) or opened without credentials: the
+        // conversation of the anchor is over either way, a new one began.
+        assert_eq!(new_conversation_state(End::Resumed), "typed");
+        assert_eq!(new_conversation_state(End::Nudged), "typed");
+        assert_eq!(new_conversation_state(End::WaitingHuman), "typed");
+        assert_eq!(new_conversation_state(End::NotLoggedIn), "typed");
+        // Anything else keeps the link: the pane never took the command, or
+        // the CLI never came.
+        assert_eq!(new_conversation_state(End::PaneBusy), "busy");
+        assert_eq!(new_conversation_state(End::SessionGone), "no-session");
+        assert_eq!(new_conversation_state(End::NoCli), "no-cli");
+        assert_eq!(new_conversation_state(End::TimedOut), "no-cli");
     }
 
     fn proc(pid: u32, ppid: u32, args: &[&str]) -> Proc {

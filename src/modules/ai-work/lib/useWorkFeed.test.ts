@@ -1,6 +1,8 @@
 import type { TabWork } from "@/modules/tabs/lib/tabGlow";
 import { describe, expect, it, vi } from "vitest";
+import { semaforo } from "@/modules/tabs/lib/semaforo";
 import { splitZones } from "./layout";
+import { editRowsFrom } from "./localizar";
 import { isCavaloSessionId } from "./cavaloTranscript";
 import {
   AGENTS_PER_TICK,
@@ -8,6 +10,7 @@ import {
   type FeedOptions,
   type FeedSnapshot,
   type LiveReader,
+  MAX_AGENT_READS,
   MAX_CHAIN,
   routingReader,
   type SubagentInfo,
@@ -300,6 +303,23 @@ describe("WorkFeed", () => {
       sessionId: SESSION,
       items: [],
     });
+  });
+
+  it("a transcript being born: the next poll finds it with no restart (2d)", async () => {
+    const files = new Map<string, { data: string }>();
+    const h = harness(files);
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    expect(h.feed.getSnapshot().phase).toBe("missing");
+    // The claude writes its first line only at the first pedido: the poll
+    // that follows must pick it up on its own — no session switch, no click.
+    files.set(`${SESSION}/main`, {
+      data: toolUse("t1", "Read", { file_path: "/r/z.ts" }),
+    });
+    await h.feed.tick();
+    const snap = h.feed.getSnapshot();
+    expect(snap.phase).toBe("live");
+    expect(snap.items.map((i) => i.title)).toEqual(["Leu z.ts"]);
   });
 
   it("a transcript that was replaced is read again from its start", async () => {
@@ -888,7 +908,7 @@ describe("WorkFeed with sub-agents", () => {
     const { reader } = fakeReader(files, listed);
     const snapshots: FeedSnapshot[] = [];
     let listOutBeforeAnyAgentRead: boolean | null = null;
-    let blocks = 0;
+    let bytes = 0;
     const feed = new WorkFeed(
       {
         tail: async (sessionId, offset, agent) => {
@@ -897,7 +917,7 @@ describe("WorkFeed with sub-agents", () => {
               s.items.some((i) => i.kind === "prompt"),
             );
           const chunk = await reader.tail(sessionId, offset, agent);
-          if (agent !== null && chunk.data !== "") blocks++;
+          if (agent !== null) bytes += chunk.data.length;
           return chunk;
         },
         subagents: reader.subagents,
@@ -905,26 +925,26 @@ describe("WorkFeed with sub-agents", () => {
       () => 1_000_000,
     );
     feed.subscribe(() => snapshots.push(feed.getSnapshot()));
-    /** Blocks of a sub-agent's transcript that carried bytes. */
-    const agentBlocks = () => blocks;
+    /** The budget, and the block that was on its way when it ran out. */
+    const BUDGET = (MAX_CHAIN + 1) * 256 * 1024;
 
     feed.start(SESSION);
     await feed.tick();
     const stagesAfter: number[] = [feed.getSnapshot().stages.length];
-    expect(agentBlocks()).toBe(MAX_CHAIN);
+    expect(bytes).toBeLessThanOrEqual(BUDGET);
     expect(listOutBeforeAnyAgentRead).toBe(true);
     expect(feed.getSnapshot().items.map((i) => i.title)).toContain(
       "Pedido: conserta a aba",
     );
 
     for (let i = 0; i < 3; i++) {
-      blocks = 0;
+      bytes = 0;
       await feed.tick();
       stagesAfter.push(feed.getSnapshot().stages.length);
-      expect(agentBlocks()).toBeLessThanOrEqual(MAX_CHAIN);
+      expect(bytes).toBeLessThanOrEqual(BUDGET);
     }
-    // Three two-block agents per poll: they come in over the following ones.
-    expect(stagesAfter).toEqual([3, 6, 9, 10]);
+    // Agents of two blocks each: they come in over the following polls.
+    expect(stagesAfter).toEqual([4, 8, 10, 10]);
   });
 
   it("a finished agent whose transcript grew again is read ahead of the finished ones' turn", async () => {
@@ -939,13 +959,13 @@ describe("WorkFeed with sub-agents", () => {
     await h.feed.tick();
     expect(h.feed.getSnapshot().stages).toHaveLength(12);
 
-    // The listing brings three new long agents, which use up the whole
+    // The listing brings five new long agents, which use up the whole
     // budget, and a new row on the last of the known ones, listed after them.
     const grown = agentId(11);
     const grownData = `${child.replace("revise o plano", "tarefa 11")}${toolUse("c7", "Edit", { file_path: "/r/q.ts" }, 7)}`;
     files.set(`${SESSION}/${grown}`, { data: grownData });
     listed[11].size_bytes = grownData.length;
-    for (let i = 12; i < 15; i++) {
+    for (let i = 12; i < 17; i++) {
       files.set(`${SESSION}/${agentId(i)}`, { data: big(i) });
       listed.push(info(agentId(i), big(i).length, null));
     }
@@ -954,8 +974,8 @@ describe("WorkFeed with sub-agents", () => {
     h.advance(5000);
     await h.feed.tick();
     expect(h.lists()).toBe(2);
-    expect(h.agentCalls()).toBe(MAX_CHAIN);
-    expect(h.feed.getSnapshot().stages).toHaveLength(15);
+    expect(h.agentCalls()).toBeLessThanOrEqual(MAX_AGENT_READS);
+    expect(h.feed.getSnapshot().stages).toHaveLength(16);
     expect(
       h.feed
         .getSnapshot()
@@ -1214,17 +1234,21 @@ describe("WorkFeed with sub-agents", () => {
       "running",
       1,
     ]);
-    // Another agent's stop, and a notification of a status nobody knows.
+    // Another agent's stop leaves it running; the note of a kill does not.
     expect(
       await run(
         `${parent}${stopCall(7, "ff48925f8d672600")}${stopWorked(8, "ff48925f8d672600")}`,
       ),
     ).toEqual(["running", "running", 1]);
-    expect(await run(`${parent}${notice("killed", 7)}`)).toEqual([
-      "running",
-      "running",
-      1,
-    ]);
+    for (const [word, said] of [
+      ["killed", "interrupted"],
+      ["failed", "error"],
+    ])
+      expect(await run(`${parent}${notice(word, 7)}`)).toEqual([
+        said,
+        said,
+        0,
+      ]);
   });
 
   it("finished in the meta file: interrupted when its transcript ends with the note, done when its turn ended", async () => {
@@ -1283,6 +1307,90 @@ describe("WorkFeed with sub-agents", () => {
     expect(working2.feed.getSnapshot().stages[0]).toMatchObject({
       status: "running",
     });
+  });
+
+  it("an edit already done keeps done when the agent ends, is stopped, or goes stale: Modificações keeps it (U10)", async () => {
+    const editFeito = `${toolUse(
+      "c2",
+      "Edit",
+      { file_path: "/r/q.ts", old_string: "velho", new_string: "novo" },
+      2,
+    )}${toolResult(
+      "c2",
+      "ok",
+      {
+        toolUseResult: {
+          filePath: "/r/q.ts",
+          structuredPatch: [{ oldStart: 4, lines: ["+novo", "-velho"] }],
+        },
+      },
+      3,
+    )}`;
+    const promptDoAgente = line({
+      type: "user",
+      timestamp: ts(1),
+      message: { role: "user", content: "revise o plano" },
+    });
+    // a) The agent ended: finished in the meta file, its turn over.
+    const minha = `${promptDoAgente}${editFeito}${endTurn(4)}`;
+    const fim = harness(
+      new Map<string, File>([
+        [`${SESSION}/main`, { data: parent }],
+        [`${SESSION}/${AGENT}`, { data: minha }],
+      ]),
+      [info(AGENT, minha.length, null, { finished: true, meta_mtime_ms: at(9) })],
+    );
+    fim.feed.start(SESSION);
+    await fim.feed.tick();
+    let snap = fim.feed.getSnapshot();
+    expect(snap.stages[0]).toMatchObject({ status: "done" });
+    expect(row(snap, `${AGENT}:1`)).toMatchObject({ status: "done" });
+    expect(
+      editRowsFrom(snap.items).filter((r) => r.path === "/r/q.ts"),
+    ).toHaveLength(1);
+
+    // b) The session says the agent was stopped: the card is interrupted, the
+    // edit already answered keeps done.
+    const parado = harness(
+      new Map<string, File>([
+        [`${SESSION}/main`, { data: `${parent}${notice("stopped", 7)}` }],
+        [`${SESSION}/${AGENT}`, { data: `${promptDoAgente}${editFeito}` }],
+      ]),
+      [info(AGENT, `${promptDoAgente}${editFeito}`.length)],
+    );
+    parado.feed.start(SESSION);
+    await parado.feed.tick();
+    snap = parado.feed.getSnapshot();
+    expect(snap.stages[0]).toMatchObject({ status: "interrupted" });
+    expect(row(snap, `${AGENT}:1`)).toMatchObject({ status: "done" });
+    expect(
+      editRowsFrom(snap.items).filter((r) => r.path === "/r/q.ts"),
+    ).toHaveLength(1);
+
+    // c) Nobody heard of the agent for over an hour: the call still waiting
+    // goes stale, the finished edit beside it does not.
+    const velho = harness(
+      new Map<string, File>([
+        [`${SESSION}/main`, { data: parent }],
+        [
+          `${SESSION}/${AGENT}`,
+          {
+            data: `${promptDoAgente}${editFeito}${callAt("c3", "Bash", { command: "lento" }, ts(4))}`,
+          },
+        ],
+      ]),
+      [info(AGENT, 1)],
+      at(4) + 61 * MIN,
+    );
+    velho.feed.start(SESSION);
+    await velho.feed.tick();
+    snap = velho.feed.getSnapshot();
+    expect(snap.stages[0]).toMatchObject({ status: "stale", staleHours: 1 });
+    expect(row(snap, `${AGENT}:2`)).toMatchObject({ status: "stale" });
+    expect(row(snap, `${AGENT}:1`)).toMatchObject({ status: "done" });
+    expect(
+      editRowsFrom(snap.items).filter((r) => r.path === "/r/q.ts"),
+    ).toHaveLength(1);
   });
 
   it("a stop the agent wrote long after does not count: it is running again, and done once its turn ends", async () => {
@@ -1712,6 +1820,8 @@ describe("WorkFeed with sub-agents", () => {
       },
     },
   )}`;
+  const cardOf = (snap: FeedSnapshot, id: string) =>
+    snap.stages.find((stage) => stage.agent === id);
   /** What the session's panel puts in "Sendo feito agora". */
   const nowOf = (snap: FeedSnapshot) =>
     splitZones(
@@ -1733,7 +1843,7 @@ describe("WorkFeed with sub-agents", () => {
     h.feed.start(SESSION);
     await h.feed.tick();
     const snap = h.feed.getSnapshot();
-    expect(snap.stages[0]).toMatchObject({
+    expect(cardOf(snap, AGENT)).toMatchObject({
       agent: AGENT,
       status: "running",
       waiting: true,
@@ -1742,11 +1852,11 @@ describe("WorkFeed with sub-agents", () => {
       status: "running",
       waiting: true,
     });
-    expect(snap.backgroundAgents).toBe(1);
-    expect(nowOf(snap)).toEqual([`stage:${AGENT}`]);
+    expect(snap.backgroundAgents).toBe(2);
+    expect(nowOf(snap)).toEqual(["stage:task-bq92ks3c1", `stage:${AGENT}`]);
   });
 
-  it("closed by the harness, it is done and out of the box", async () => {
+  it("closed by the harness, it is done and out of the box; its command, still out, is there on its own", async () => {
     const h = harness(
       new Map<string, File>([
         [`${SESSION}/main`, { data: `${parent}${notice("completed", 5)}` }],
@@ -1762,10 +1872,10 @@ describe("WorkFeed with sub-agents", () => {
     h.feed.start(SESSION);
     await h.feed.tick();
     const snap = h.feed.getSnapshot();
-    expect(snap.stages[0]).toMatchObject({ agent: AGENT, status: "done" });
-    expect(snap.stages[0]).not.toHaveProperty("waiting");
-    expect(snap.backgroundAgents).toBe(0);
-    expect(nowOf(snap)).toEqual([]);
+    expect(cardOf(snap, AGENT)).toMatchObject({ status: "done" });
+    expect(cardOf(snap, AGENT)).not.toHaveProperty("waiting");
+    expect(snap.backgroundAgents).toBe(1);
+    expect(nowOf(snap)).toEqual(["stage:task-bq92ks3c1"]);
   });
 
   it("stopped by the coordinator: interrupted, and out of the box", async () => {
@@ -1782,12 +1892,12 @@ describe("WorkFeed with sub-agents", () => {
     h.feed.start(SESSION);
     await h.feed.tick();
     const snap = h.feed.getSnapshot();
-    expect(snap.stages[0]).toMatchObject({
+    expect(cardOf(snap, AGENT)).toMatchObject({
       agent: AGENT,
       status: "interrupted",
     });
     expect(row(snap, "main:0")).toMatchObject({ status: "interrupted" });
-    expect(nowOf(snap)).toEqual([]);
+    expect(nowOf(snap)).toEqual(["stage:task-bq92ks3c1"]);
   });
 
   it("the harness waking it ends the wait; its turn over again, it is done and out", async () => {
@@ -1832,7 +1942,7 @@ describe("WorkFeed with sub-agents", () => {
     expect(nowOf(snap)).toEqual([`stage:${AGENT}`]);
   });
 
-  it("an hour of silence takes it out of the box, like anything at rest", async () => {
+  it("an hour of silence with nothing to prove it alive keeps it in the box, out of the count, saying so", async () => {
     const h = harness(
       new Map<string, File>([
         [`${SESSION}/main`, { data: `${parent}${notice("completed", 5)}` }],
@@ -1844,13 +1954,14 @@ describe("WorkFeed with sub-agents", () => {
     h.feed.start(SESSION);
     await h.feed.tick();
     const snap = h.feed.getSnapshot();
-    expect(snap.stages[0]).toMatchObject({
+    expect(cardOf(snap, AGENT)).toMatchObject({
       agent: AGENT,
+      unproved: true,
       status: "stale",
       staleHours: 1,
     });
     expect(snap.backgroundAgents).toBe(0);
-    expect(nowOf(snap)).toEqual([]);
+    expect(nowOf(snap)).toEqual(["stage:task-bq92ks3c1", `stage:${AGENT}`]);
   });
 
   it("a wake that names another task leaves the wait where it is", async () => {
@@ -1869,11 +1980,14 @@ describe("WorkFeed with sub-agents", () => {
     h.feed.start(SESSION);
     await h.feed.tick();
     // Its own command is still out: it keeps waiting.
-    expect(h.feed.getSnapshot().stages[0]).toMatchObject({
+    expect(cardOf(h.feed.getSnapshot(), AGENT)).toMatchObject({
       status: "running",
       waiting: true,
     });
-    expect(nowOf(h.feed.getSnapshot())).toEqual([`stage:${AGENT}`]);
+    expect(nowOf(h.feed.getSnapshot())).toEqual([
+      "stage:task-bq92ks3c1",
+      `stage:${AGENT}`,
+    ]);
   });
 
   // -----------------------------------------------------------------------
@@ -1956,8 +2070,6 @@ describe("WorkFeed with sub-agents", () => {
     headless: true,
     ...over,
   });
-  const cardOf = (snap: FeedSnapshot, id: string) =>
-    snap.stages.find((stage) => stage.agent === id);
   /** What "Feito" holds, cards and rows, newest on top as it reads. */
   const doneOf = (snap: FeedSnapshot) =>
     splitZones(
@@ -2054,7 +2166,7 @@ describe("WorkFeed with sub-agents", () => {
     expect(snap.backgroundAgents).toBe(0);
   });
 
-  it("an hour with nothing of its own is 'sem atividade' and out of the box, like anything at rest; fifty-nine minutes is still running", async () => {
+  it("an hour with nothing of its own and nothing to prove it alive is unproved, still in the box; fifty-nine minutes is still running", async () => {
     const files = new Map<string, File>([
       [
         `${SESSION}/main`,
@@ -2080,7 +2192,7 @@ describe("WorkFeed with sub-agents", () => {
       staleHours: 1,
     });
     expect(cardOf(snap, TASK_ID)).not.toHaveProperty("waiting");
-    expect(nowOf(snap)).toEqual([]);
+    expect(nowOf(snap)).toEqual([`stage:${TASK_ID}`]);
     expect(row(snap, "main:1")).toMatchObject({ status: "stale" });
     expect(snap.backgroundAgents).toBe(0);
     // What it printed keeps it at work: written half an hour in, it is an hour old at 1 h 31.
@@ -2291,7 +2403,7 @@ describe("WorkFeed with sub-agents", () => {
     expect(nowOf(h.feed.getSnapshot())).toEqual([`stage:${id}`]);
   });
 
-  it("an hour without a line in the executor's own session is 'sem atividade' and out of the box; it is back with its next line", async () => {
+  it("an executor the live system lists is at work however long its session is silent", async () => {
     const live = liveOf([executorInfo()]);
     const late = harness(
       new Map<string, File>([
@@ -2311,9 +2423,12 @@ describe("WorkFeed with sub-agents", () => {
     late.feed.start(SESSION);
     await late.feed.tick();
     const snap = late.feed.getSnapshot();
-    expect(cardOf(snap, EID)).toMatchObject({ status: "stale", staleHours: 1 });
-    expect(nowOf(snap)).toEqual([]);
-    expect(snap.backgroundAgents).toBe(0);
+    expect(cardOf(snap, EID)).toMatchObject({
+      status: "running",
+      quietSince: Date.parse(later(4, 3)),
+    });
+    expect(nowOf(snap)).toEqual([`stage:${EID}`]);
+    expect(snap.backgroundAgents).toBe(1);
   });
 
   it("without the prompt in the command, the last call before the executor that launches an AI names its card; with none, the executor's own request does", async () => {
@@ -2454,15 +2569,15 @@ describe("WorkFeed with sub-agents", () => {
     expect(nowOf(h.feed.getSnapshot())).toEqual([`stage:${EID}`]);
   });
 
-  it("a sub-agent's own command in the background keeps its card as it was: the agent waiting, not a task card", async () => {
-    // The H3 rule is untouched: an agent that ended its turn over a command of
-    // its own is one card that waits; the session's commands are the cards here.
+  it("a sub-agent's own command in the background is a card of its own, that says whose it is", async () => {
+    // Owner, 23/12: "exibir absolutamente todas as ações em segundo plano sem
+    // ocultar nada".
     const live = liveOf();
     const h = harness(
       new Map<string, File>([
         [
           `${SESSION}/main`,
-          { data: `${parent}${launch("m9", "Vigiar a entrega da E01 pelo executor Opus", "vigia", "bq92ks3c1", 4)}` },
+          { data: `${parent}${launch("m9", "Vigiar a entrega da E01 pelo executor Opus", "vigia", "bmain0001", 4)}` },
         ],
         [`${SESSION}/${AGENT}`, { data: waitingAgent }],
       ]),
@@ -2474,8 +2589,14 @@ describe("WorkFeed with sub-agents", () => {
     await h.feed.tick();
     const snap = h.feed.getSnapshot();
     // Newest on top: the command the session launched later reads first.
-    expect(nowOf(snap)).toEqual(["stage:task-bq92ks3c1", `stage:${AGENT}`]);
-    expect(snap.backgroundAgents).toBe(2);
+    expect(nowOf(snap)).toEqual([
+      "stage:task-bmain0001",
+      "stage:task-bq92ks3c1",
+      `stage:${AGENT}`,
+    ]);
+    expect(cardOf(snap, "task-bmain0001")?.worker).not.toHaveProperty("owner");
+    expect(cardOf(snap, "task-bq92ks3c1")?.worker?.owner).toBe(AGENT);
+    expect(snap.backgroundAgents).toBe(3);
   });
 });
 
@@ -2526,14 +2647,14 @@ describe("what the icon of the tab reads of a session", () => {
     h.feed.start(SESSION);
     expect(h.told).toEqual([null]);
     await h.feed.tick();
-    expect(h.told).toEqual([null, { state: "live" }]);
+    expect(h.told).toEqual([null, expect.objectContaining({ state: "live" })]);
   });
 
   it("quiet once the turn is over, and a failed answer is no open turn", async () => {
     const quiet = watched(ANSWERED);
     quiet.feed.start(SESSION);
     await quiet.feed.tick();
-    expect(last(quiet.told)).toEqual({ state: "quiet" });
+    expect(last(quiet.told)).toEqual(expect.objectContaining({ state: "quiet" }));
     const failed = watched(
       `${UNANSWERED}${line({
         type: "assistant",
@@ -2548,7 +2669,39 @@ describe("what the icon of the tab reads of a session", () => {
     );
     failed.feed.start(SESSION);
     await failed.feed.tick();
-    expect(last(failed.told)).toEqual({ state: "quiet" });
+    expect(last(failed.told)).toEqual(
+      expect.objectContaining({ state: "quiet" }),
+    );
+  });
+
+  it("H3: the pedido of a delivered request carries the declaration and the turn's own end, and a new request starts its own", async () => {
+    const entregue = `${WAITING}${toolResult("t1", "ok")}${toolUse(
+      "d1",
+      "mcp__plugin_micah_painel__declarar",
+      { porcento: 99 },
+      3,
+    )}${toolResult("d1", "ok", {}, 4)}${endTurn(5)}`;
+    const h = watched(entregue);
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const pedido = last(h.told)?.pedido;
+    expect(pedido).toEqual(
+      expect.objectContaining({
+        status: "done",
+        porcento: 99,
+        fimTurnoMs: at(5),
+      }),
+    );
+    // A request asked after the delivery is its own pedido: nothing of the
+    // old one follows it, and the old orange does not come along.
+    const depois = watched(`${entregue}${ask("outro pedido", 6)}`);
+    depois.feed.start(SESSION);
+    await depois.feed.tick();
+    const novo = last(depois.told)?.pedido;
+    expect(novo?.status).toBe("running");
+    expect(novo?.porcento).toBeUndefined();
+    expect(novo?.fimTurnoMs).toBeUndefined();
+    expect(novo?.key).not.toBe(pedido?.key);
   });
 
   it("a launch in the background counts at once, before any sub-agent is listed", async () => {
@@ -2560,7 +2713,7 @@ describe("what the icon of the tab reads of a session", () => {
     await h.feed.tick();
     // No sub-agent is on disk yet: the row of the launch is what counts.
     expect(h.feed.getSnapshot().stages).toEqual([]);
-    expect(last(h.told)).toEqual({ state: "live" });
+    expect(last(h.told)).toEqual(expect.objectContaining({ state: "live" }));
   });
 
   it("an executor the session launched and that is still alive", async () => {
@@ -2587,7 +2740,7 @@ describe("what the icon of the tab reads of a session", () => {
     h.feed.start(SESSION);
     await h.feed.tick();
     expect(h.feed.getSnapshot().stages.length).toBeGreaterThan(0);
-    expect(last(told)).toEqual({ state: "live" });
+    expect(last(told)).toEqual(expect.objectContaining({ state: "live" }));
     // Stopping the reading forgets the tab.
     h.feed.stop();
     expect(last(told)).toBeNull();
@@ -2598,12 +2751,19 @@ describe("what the icon of the tab reads of a session", () => {
     const h = watched(UNANSWERED, { now: NOW, mtime_ms: NOW - 9 * MIN });
     h.feed.start(SESSION);
     await h.feed.tick();
-    expect(h.told).toEqual([null, { state: "open", fresh: true }]);
+    expect(h.told).toEqual([
+      null,
+      expect.objectContaining({ state: "open", fresh: true }),
+    ]);
     // Nine minutes more and nothing was written: with no byte arriving, the
     // clock alone turns it (a turn nobody writes to is a session that died).
     h.advance(9 * MIN);
     await h.feed.tick();
-    expect(h.told).toEqual([null, { state: "open", fresh: true }, { state: "open", fresh: false }]);
+    expect(h.told).toEqual([
+      null,
+      expect.objectContaining({ state: "open", fresh: true }),
+      expect.objectContaining({ state: "open", fresh: false }),
+    ]);
     // A tick that changes nothing tells nothing.
     await h.feed.tick();
     expect(h.told).toHaveLength(3);
@@ -2615,7 +2775,9 @@ describe("what the icon of the tab reads of a session", () => {
     h.feed.start(SESSION);
     await h.feed.tick();
     expect(h.feed.writtenIdleSeconds()).toBeNull();
-    expect(last(h.told)).toEqual({ state: "open", fresh: false });
+    expect(last(h.told)).toEqual(
+      expect.objectContaining({ state: "open", fresh: false }),
+    );
   });
 
   it("a carimbo ahead of the clock is a clock that disagrees, not a write just made", async () => {
@@ -2624,7 +2786,9 @@ describe("what the icon of the tab reads of a session", () => {
     h.feed.start(SESSION);
     await h.feed.tick();
     expect(h.feed.writtenIdleSeconds()).toBeNull();
-    expect(last(h.told)).toEqual({ state: "open", fresh: false });
+    expect(last(h.told)).toEqual(
+      expect.objectContaining({ state: "open", fresh: false }),
+    );
   });
 
   it("seconds since the newest write over everything the session wrote", async () => {
@@ -2633,6 +2797,233 @@ describe("what the icon of the tab reads of a session", () => {
     h.feed.start(SESSION);
     await h.feed.tick();
     expect(h.feed.writtenIdleSeconds()).toBe(120);
+  });
+
+  it("H7: the pedido carries the instant of the write, and a wait stands over late re-reads", async () => {
+    // The defect: the conversation wrote at T, the hook of the permission
+    // stamped T+9 s, the feed published at T and only republishes on the
+    // minute's turn — a wait measured from the publish's clock blinked the
+    // lilás on and off by itself as late readings arrived. Here the tile
+    // judges with the work published at T, exactly as it holds it, over the
+    // clock of each re-read.
+    const T = at(3); // the conversation's newest carimbo is the publish's clock too
+    const files = new Map([[`${SESSION}/main`, { data: ANSWERED, mtime_ms: T }]]);
+    const h = harness(files, [], T);
+    const told: Array<TabWork | null> = [];
+    h.feed.onWork = (work) => told.push(work);
+    h.feed.start(SESSION);
+    await h.feed.tick();
+    const publicado = last(told);
+    expect(publicado).toEqual(
+      expect.objectContaining({
+        state: "quiet",
+        pedido: expect.objectContaining({ escritoEm: T, caladoSeg: 0 }),
+      }),
+    );
+    const atencao = { permissao: T + 9_000 };
+    const espera = (agora: number) =>
+      semaforo({
+        tab: { kind: "terminal" },
+        signal: null,
+        work: last(told) ?? null,
+        atencao,
+        gates: null,
+        entregueEm: null,
+        vistoEm: null,
+        agora,
+      });
+    // 8 s after the permission, then 20, 55, 61 and 115 s after the write,
+    // with no new byte: the wait stands in every re-read, no blink. The
+    // 61st second republishes (the minute's turn), the others do not.
+    let agora = T;
+    for (const [passo, publicacoes] of [
+      [17, 2],
+      [3, 2],
+      [35, 2],
+      [6, 3],
+      [54, 3],
+    ] as const) {
+      agora += passo * 1000;
+      h.advance(passo * 1000);
+      await h.feed.tick();
+      expect(told).toHaveLength(publicacoes);
+      expect(espera(agora)).toEqual(
+        expect.objectContaining({ cor: "lilas" }),
+      );
+    }
+    // The 61st second republished on the minute's turn (the stall lights,
+    // the "há N min" walks) beside the same instant of the write.
+    expect(last(told)?.pedido).toEqual(
+      expect.objectContaining({ escritoEm: T, caladoSeg: 61 }),
+    );
+    for (const s of [17, 20, 55, 61, 115]) {
+      expect(espera(T + s * 1000)).toEqual({
+        cor: "lilas",
+        motivo: "espera permissão sua",
+      });
+    }
+    // A write newer than the permission puts the wait out, and the publish
+    // of the new instant happens (a new write is a new write of truth).
+    const f = files.get(`${SESSION}/main`);
+    if (!f) throw new Error("o arquivo da sessão sumiu");
+    f.data = ANSWERED + endTurn(45);
+    f.mtime_ms = T + 120_000;
+    h.advance(10_000);
+    await h.feed.tick();
+    expect(told).toHaveLength(4);
+    expect(last(told)?.pedido).toEqual(
+      expect.objectContaining({ escritoEm: T + 120_000 }),
+    );
+    expect(espera(T + 125_000).cor).toBeNull();
+  });
+
+  describe("H8: the flow holding the outstanding call is who waits", () => {
+    // escritoEm is the newest write of everything — an agent writing after
+    // the hook's stamp used to put the main's wait out. The feed names the
+    // flow that went silent at the stamp (chamadaParadaDesde, the oldest
+    // newest-write among the flows holding a call that counts) and the
+    // semaforo pairs it with the stamp (desde < at). These run the real
+    // feed: they fail without the field.
+    const texto = (n: number) =>
+      line({
+        type: "assistant",
+        timestamp: ts(n),
+        message: {
+          role: "assistant",
+          model: "glm-5.4",
+          content: [{ type: "text", text: `linha ${n}` }],
+        },
+      });
+    const cadeia = (id: string) =>
+      line({
+        type: "user",
+        timestamp: ts(1),
+        isSidechain: true,
+        uuid: id,
+        message: { role: "user", content: "faz" },
+      });
+    const julga = (work: TabWork | null, agora: number, atencao: { permissao: number }) =>
+      semaforo({
+        tab: { kind: "terminal" },
+        signal: null,
+        work,
+        atencao,
+        gates: null,
+        entregueEm: null,
+        vistoEm: null,
+        agora,
+      });
+
+    it("a sub-agent writing after the stamp does not put the main's wait out", async () => {
+      // The main's Bash waits for its permission (no result, no process);
+      // the sub-agent writes five lines after the hook stamped. The flow
+      // silent since the stamp is the main: the wait stands in every read.
+      const chama = `${ask("roda a suite do card", 1)}${toolUse("t1", "Bash", { command: "sleep 900" }, 2)}`;
+      const files = new Map<string, File>([
+        [`${SESSION}/main`, { data: chama }],
+        [`${SESSION}/${AGENT}`, { data: `${cadeia("a1")}${texto(10)}${texto(11)}${texto(12)}${texto(13)}${texto(14)}`, mtime_ms: at(14) }],
+      ]);
+      const h = harness(files, [info(AGENT, 4000, null, { mtime_ms: at(14) })], at(14));
+      const told: Array<TabWork | null> = [];
+      h.feed.onWork = (work) => told.push(work);
+      h.feed.start(SESSION);
+      await h.feed.tick();
+      const atencao = { permissao: at(9) };
+      // (1) is dead — the agent wrote after the stamp. The main's own
+      // instant is what names the waiting flow.
+      expect(last(told)?.pedido).toEqual(
+        expect.objectContaining({ chamadaParadaDesde: at(2), escritoEm: at(14) }),
+      );
+      for (const s of [17, 20, 55, 115]) {
+        expect(julga(last(told) ?? null, at(14) + s * 1000, atencao)).toEqual({
+          cor: "lilas",
+          motivo: "espera permissão sua",
+        });
+      }
+      // The main receives the result: it leaves the candidates and the wait
+      // goes out — lime, with the agent still alive in the background.
+      const f = files.get(`${SESSION}/main`);
+      if (!f) throw new Error("o arquivo da sessão sumiu");
+      f.data = `${chama}${toolResult("t1", "ok", {}, 15)}`;
+      f.mtime_ms = at(15);
+      h.advance(6_000);
+      await h.feed.tick();
+      expect(last(told)?.pedido?.chamadaParadaDesde).toBeUndefined();
+      expect(julga(last(told) ?? null, at(20), atencao).cor).toBe("limao");
+    });
+
+    it("the sub-agent's own permission waits, whatever the other agent writes", async () => {
+      // A holds a call of its own without a result (its permission) and went
+      // silent at the stamp; B writes after it. A is who waits: lilás — and
+      // when A's result arrives, the wait is out (the main's own launch of
+      // A in the foreground waits for its agent, never for the person).
+      const lança = `${ask("revisa o plano", 1)}${toolUse("a1", "Agent", { description: "A", prompt: "faz" }, 2)}`;
+      const A = `${SESSION}/agent-b000000000000000a`;
+      const B = `${SESSION}/agent-c000000000000000b`;
+      const files = new Map<string, File>([
+        [`${SESSION}/main`, { data: lança }],
+        [A, { data: `${cadeia("b1")}${toolUse("b2", "Read", { file_path: "/r/a.md" }, 5)}`, mtime_ms: at(5) }],
+        [B, { data: `${cadeia("c1")}${texto(10)}${texto(11)}`, mtime_ms: at(11) }],
+      ]);
+      const h = harness(
+        files,
+        [
+          info("agent-b000000000000000a", 900, "a1", { mtime_ms: at(5) }),
+          info("agent-c000000000000000b", 900, "a1", { mtime_ms: at(11) }),
+        ],
+        at(11),
+      );
+      const told: Array<TabWork | null> = [];
+      h.feed.onWork = (work) => told.push(work);
+      h.feed.start(SESSION);
+      await h.feed.tick();
+      const atencao = { permissao: at(9) };
+      expect(last(told)?.pedido).toEqual(
+        expect.objectContaining({ chamadaParadaDesde: at(5) }),
+      );
+      expect(julga(last(told) ?? null, at(12), atencao)).toEqual({
+        cor: "lilas",
+        motivo: "espera permissão sua",
+      });
+      // A's result arrives (the permission was granted and it went on): A's
+      // own newest write is past the stamp, B is not waiting on anything and
+      // the main's pending launch is a delegation — nothing waits. What is
+      // left of the session's color is the work itself, not a wait.
+      const a = files.get(A);
+      if (!a) throw new Error("o arquivo do agente A sumiu");
+      a.data = `${a.data}${toolResult("b2", "ok", {}, 12)}${texto(13)}`;
+      a.mtime_ms = at(13);
+      h.advance(3_000);
+      await h.feed.tick();
+      expect(last(told)?.pedido?.chamadaParadaDesde).toBeUndefined();
+      expect(julga(last(told) ?? null, at(14), atencao).cor).toBe("limao");
+    });
+
+    it("an agent the harness closed, with an old call still pending, waits for nobody", async () => {
+      // The main went on writing after the stamp (so (1) is dead) and the
+      // agent's own newest write predates it — but the harness said it
+      // closed the agent: an over flow holds no wait, however old its
+      // pending call is.
+      const files = new Map<string, File>([
+        [`${SESSION}/main`, { data: `${ask("revisa o plano", 1)}${endTurn(2)}${endTurn(10)}` }],
+        [`${SESSION}/${AGENT}`, { data: `${cadeia("a1")}${toolUse("a2", "Read", { file_path: "/r/a.md" }, 5)}`, mtime_ms: at(5) }],
+      ]);
+      const h = harness(
+        files,
+        [info(AGENT, 900, null, { mtime_ms: at(5), finished: true })],
+        at(14),
+      );
+      const told: Array<TabWork | null> = [];
+      h.feed.onWork = (work) => told.push(work);
+      h.feed.start(SESSION);
+      await h.feed.tick();
+      expect(last(told)?.pedido?.chamadaParadaDesde).toBeUndefined();
+      // The wait is out: what the closed agent leaves behind is its work in
+      // the box (lime), never a lilás held by its old pending call.
+      expect(
+        julga(last(told) ?? null, at(14), { permissao: at(9) }).cor,
+      ).toBe("limao");
+    });
   });
 });
 
@@ -2686,7 +3077,9 @@ describe("the watch reading of a feed", () => {
     expect(mains(watch)).toHaveLength(1);
     expect(mains(watch)[0][1]).toBeNull();
     expect(watch.feed.getSnapshot().truncated).toBe(true);
-    expect(watch.feed.work()).toEqual({ state: "live" });
+    expect(watch.feed.work()).toEqual(
+      expect.objectContaining({ state: "live" }),
+    );
     expect(watch.feed.readBytes()).toBe(CHUNK);
     // The panel reads it all: the end first, then from the first byte on,
     // block by block.
@@ -2714,7 +3107,9 @@ describe("the watch reading of a feed", () => {
       "prompt:running",
       "tool:running",
     ]);
-    expect(h.feed.work()).toEqual({ state: "live" });
+    expect(h.feed.work()).toEqual(
+      expect.objectContaining({ state: "live" }),
+    );
   });
 
   it("asking for the transcript alone lists nothing and reads no sub-agent", async () => {
@@ -2740,7 +3135,9 @@ describe("the watch reading of a feed", () => {
     expect(h.lists()).toBe(0);
     expect(h.counted.executors).toBe(0);
     expect(h.agentCalls()).toBe(0);
-    expect(h.feed.work()).toEqual({ state: "live" });
+    expect(h.feed.work()).toEqual(
+      expect.objectContaining({ state: "live" }),
+    );
     // A whole poll reads the rest.
     await h.feed.tick();
     expect(h.lists()).toBe(1);
@@ -2768,7 +3165,9 @@ describe("the watch reading of a feed", () => {
     watch.feed.start(SESSION);
     await watch.feed.tick();
     expect(watch.agentCalls()).toBe(0);
-    expect(watch.feed.work()).toEqual({ state: "quiet" });
+    expect(watch.feed.work()).toEqual(
+      expect.objectContaining({ state: "quiet" }),
+    );
     const row = watch.feed.getSnapshot().items.find((i) => i.tool === "Agent");
     expect(row?.status).toBe("stale");
     // The panel reads the agent: settled, so the launch is over there too.
@@ -2776,7 +3175,9 @@ describe("the watch reading of a feed", () => {
     panel.feed.start(SESSION);
     await panel.feed.tick();
     expect(panel.agentCalls()).toBeGreaterThan(0);
-    expect(panel.feed.work()).toEqual({ state: "quiet" });
+    expect(panel.feed.work()).toEqual(
+      expect.objectContaining({ state: "quiet" }),
+    );
   });
 
   it("an executor's transcript too is read from the end: one ask", async () => {
@@ -2810,7 +3211,9 @@ describe("the watch reading of a feed", () => {
     expect(watch.agentCalls()).toBe(WATCH_AGENTS_PER_TICK);
     await watch.feed.tick();
     expect(watch.feed.getSnapshot().stages).toHaveLength(agents.length);
-    expect(watch.feed.work()).toEqual({ state: "live" });
+    expect(watch.feed.work()).toEqual(
+      expect.objectContaining({ state: "live" }),
+    );
     // The panel reads them all in one poll.
     const panel = harness(files, listed, at(10));
     panel.feed.start(SESSION);

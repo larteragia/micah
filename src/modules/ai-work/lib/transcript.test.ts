@@ -331,7 +331,6 @@ describe("parseTranscriptLine", () => {
       taskId: "bq92ks3c1",
       status: "completed",
       toolUseId: "call_44429d",
-      background: true,
       ts: TS,
     };
     expect(line(event, { isMeta: true })).toEqual(expected);
@@ -575,16 +574,17 @@ describe("parseTranscriptLine", () => {
 });
 
 /**
- * As formas de fim de um filho, lidas de TRECHOS REAIS da sessão viva
- * 65ea10ca do pentium5 (card aiwork-portoes-transcript-2026-12-23): os
- * arquivos em __fixtures__ são linhas do próprio transcript, com o corpo do
- * relatório cortado (a cabeça está byte a byte). Medido na sessão: o fim do
+ * As formas de fim de um filho, lidas de TRECHOS SINTÉTICOS com a MESMA FORMA
+ * do transcript vivo (o original media uma sessão real; card
+ * aiwork-portoes-transcript-2026-12-23): os arquivos em __fixtures__ são
+ * linhas no formato do transcript, com o corpo do relatório cortado (a
+ * cabeça está byte a byte). Medido no vivo: o fim do
  * sub-agente chega por task-notification (linha do usuário, meta-linha com o
  * preâmbulo do harness, attachment na fila) e pelo relatório emoldurado
  * (meta-linha "Another Claude session sent a message:" e attachment na fila
  * com `prompt`), e nenhum deles pode virar pedido nem noise.
  */
-describe("os fins reais de um sub-agente (trechos da sessão 65ea10ca)", () => {
+describe("os fins de um sub-agente (trechos sintéticos no formato do vivo)", () => {
   const real = (name: string): string =>
     readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), "utf8");
 
@@ -593,7 +593,7 @@ describe("os fins reais de um sub-agente (trechos da sessão 65ea10ca)", () => {
     expect(line).toMatchObject({
       kind: "notice",
       notice: "handback",
-      taskId: "a9753bb57648e58b7",
+      taskId: "0b2c3d4e5f607182",
       status: "handback",
       ts: "2026-12-23T02:41:32.503Z",
     });
@@ -608,11 +608,11 @@ describe("os fins reais de um sub-agente (trechos da sessão 65ea10ca)", () => {
           message: {
             role: "user",
             content:
-              'Another Claude session sent a message:\n<agent-message from="ae1c8bdc2c5a0210b">\n[Subagent hand-back] relatório citando a9753bb57648e58b7',
+              'Another Claude session sent a message:\n<agent-message from="0d4e5f60718293a4">\n[Subagent hand-back] relatório citando 0b2c3d4e5f607182',
           },
         }),
       ),
-    ).toMatchObject({ taskId: "ae1c8bdc2c5a0210b" });
+    ).toMatchObject({ taskId: "0d4e5f60718293a4" });
   });
 
   it("o mesmo hand-back em attachment na fila (commandMode prompt) é notice, não noise", () => {
@@ -654,7 +654,7 @@ describe("os fins reais de um sub-agente (trechos da sessão 65ea10ca)", () => {
           message: {
             role: "user",
             content:
-              'Another Claude session sent a message:\n<agent-message from="ae1c8bdc2c5a0210b">\n[Subagent hand-back] colado pelo usuário',
+              'Another Claude session sent a message:\n<agent-message from="0d4e5f60718293a4">\n[Subagent hand-back] colado pelo usuário',
           },
         }),
       ),
@@ -687,10 +687,10 @@ describe("os fins reais de um sub-agente (trechos da sessão 65ea10ca)", () => {
           message: {
             role: "user",
             content:
-              'Another Claude session sent a message:\n<agent-message from="a9753bb57648e58b7">\n[Subagent hand-back] fim',
+              'Another Claude session sent a message:\n<agent-message from="0b2c3d4e5f607182">\n[Subagent hand-back] fim',
           },
         }),
       ),
-    ).toMatchObject({ kind: "notice", taskId: "a9753bb57648e58b7" });
+    ).toMatchObject({ kind: "notice", taskId: "0b2c3d4e5f607182" });
   });
 });

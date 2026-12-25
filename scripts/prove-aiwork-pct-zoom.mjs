@@ -1,7 +1,7 @@
 /**
  * Prova E2E do card aiwork-pct-zoom-2026-12-23: o número do % ("84%") ao lado
  * da barra lime NUNCA mais corta por baixo quando o zoom da janela sobe
- * (ordem do Rodrigo, 23/12: "ao dar zoom o % vai sumindo, precisa subir ele").
+ * (ordem da pessoa, 23/12: "ao dar zoom o % vai sumindo, precisa subir ele").
  *
  * Método da casa (prove-aiwork-header-progresso.mjs): build de PRODUÇÃO
  * (vite preview), chromium real via playwright, o Tauri stubado antes de
@@ -12,11 +12,11 @@
  * 1.5, 2) — a APROXIMAÇÃO declarada do zoom da webview do Tauri: a mesma
  * classe de efeito (o CSS px é rasterizado em escala fracionária, com o
  * arredondamento físico independente das bordas das caixas), sem a janela
- * real do app (LEI 29: janelas do Rodrigo intocadas).
+ * real do app (LEI 29: janelas da pessoa intocadas).
  *
  * O ESTADO: (a) running real da curva calibrada (lib/progress.ts) com o
  * carimbo 30 min no passado — a curva lê 74% e fica estável (teto 74,7%
- * só 3h depois, e ocioso > 1h o painel trata de outro jeito); (b) o 84% do print do Rodrigo: este build nunca chega
+ * só 3h depois, e ocioso > 1h o painel trata de outro jeito); (b) o 84% do print da pessoa: este build nunca chega
  * a 84 pela curva (teto 74,7%), então o estado held congelado ganha o texto
  * "84%" por override declarado no DOM — só para a fidelidade visual do
  * glifo; as medidas de recorte valem para qualquer % de dois dígitos
@@ -432,7 +432,7 @@ const run = async () => {
         if ((await esperaEstado(page, "held")) === null)
           throw new Error(`${build.nome} z${z}: painel não chegou em held`);
         await sleep(400);
-        // override DECLARADO do texto para o "84%" do print do Rodrigo: a
+        // override DECLARADO do texto para o "84%" do print da pessoa: a
         // curva deste build teta em 74,7% e nunca leria 84; held não tem
         // relógio, então o texto pode ficar estável até o screenshot.
         await page.evaluate(() => {

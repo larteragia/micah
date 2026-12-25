@@ -20,7 +20,6 @@ import {
   type ScanFn,
 } from "./globalWorkers";
 import { markInputActivity, resetInputActivity } from "../../../lib/inputActivity";
-import { agentNamesFor } from "./agentNames";
 import type { Stage } from "./fold";
 import type { ExecutorInfo } from "./workers";
 import type { TailChunk } from "./useWorkFeed";
@@ -229,15 +228,14 @@ describe("GlobalWorkersWatch", () => {
     expect(useGlobalWorkersStore.getState().bySession[QUIET] ?? []).toHaveLength(0);
   });
 
-  it("every stage the store holds is nameable by the acervo rule (f)", async () => {
+  it("every stage the store holds has an id the app can name (f)", async () => {
     watch.sync([OTHER, NEWER], PANEL);
     await settle(() => {
       const all = Object.values(useGlobalWorkersStore.getState().bySession).flat();
       return all.length >= 2;
     });
     const all = Object.values(useGlobalWorkersStore.getState().bySession).flat();
-    const names = agentNamesFor(all.map((stage) => stage.agent));
-    for (const stage of all) expect(names.get(stage.agent) ?? "").not.toBe("");
+    for (const stage of all) expect(stage.agent).toMatch(/^[\w-]{1,80}$/);
     // the async launch of NEWER is a card of its own, wearing the stream id
     const newer = useGlobalWorkersStore.getState().bySession[NEWER] ?? [];
     expect(newer.map((stage) => stage.agent)).toContain("agent-abf0fa3c5da5dd021");

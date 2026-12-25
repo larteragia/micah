@@ -9,9 +9,25 @@ import { redactSensitive } from "@/modules/ai/lib/redact";
 const URL_SECRET =
   /([?&](?:access_?token|api_?key|apikey|key|password|passwd|secret|sig|signature|token)=)[^&\s"'<>]+/gi;
 
+/** A private key, whole or missing its end; prose that only names it stays. */
+const PRIVATE_KEY =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]{1,20000}?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\\n|\r?\n|[A-Za-z0-9+/=]{16,})*)/g;
+/** The end of a private key whose start was left out of the read. */
+const PRIVATE_KEY_END =
+  /^(?:[A-Za-z0-9+/=]+\r?\n)+-----END [A-Z0-9 ]*PRIVATE KEY-----/;
+/** A secret in JSON: the quote after the name hides it from the shared masker. */
+const JSON_SECRET =
+  /((?:api_?key|secret|password|passwd|private_?key|(?:access|auth|refresh)_?token)[\w-]*\\?"\s*:\s*\\?")(?:[^"\\]|\\(?!"))+/gi;
+
 /** Masks what must never reach a title or a detail. */
 export function maskSecrets(text: string): string {
-  return redactSensitive(text).replace(URL_SECRET, "$1<REDACTED>");
+  return redactSensitive(
+    text
+      .replace(PRIVATE_KEY, "<REDACTED:private-key>")
+      .replace(PRIVATE_KEY_END, "<REDACTED:private-key>"),
+  )
+    .replace(URL_SECRET, "$1<REDACTED>")
+    .replace(JSON_SECRET, "$1<REDACTED>");
 }
 
 export type ClickTarget = {
@@ -89,6 +105,20 @@ export function requestTitle(text: string): string {
     if (cut === -1) return "";
     rest = rest.slice(cut + 1);
   }
+}
+
+/**
+ * A request in running text, for a place of more than one line: every line of
+ * it but the wrappers, joined. `input` is masked already; a cut never splits a
+ * character.
+ */
+export function requestSummary(input: string, max: number): string {
+  const linhas = input
+    .slice(0, max * 20)
+    .split("\n")
+    .map((linha) => linha.trim())
+    .filter((linha) => linha !== "" && !TAG_ONLY_LINE.test(linha));
+  return truncate(linhas.join(" ").replace(/\s+/g, " "), max);
 }
 
 function str(input: Record<string, unknown>, ...keys: string[]): string {

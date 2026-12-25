@@ -899,32 +899,106 @@ describe("the module outside palette.ts", () => {
     expect(area).not.toMatch(/text-\[13px\] font-semibold/);
     expect(area).toContain("text-xs");
     expect(area).toContain("text-[11px]");
-    // The owner's boxes: the header is a block of 200 px and "Sendo feito
-    // agora" is 300 px, both fixed, empty or full (20/12 00:04 and 00:10).
-    // Requisições and Modificações keep their maximum heights, so the middle
-    // still flexes.
-    expect(area).toContain("h-[200px]");
-    expect(area).toContain("h-[300px]");
-    expect(area).toContain("max-h-[200px]");
-    expect(area).toContain("min-h-[88px]");
-    expect(area).not.toContain("max-h-[250px]");
+    // The owner's briefing (23/12): header, Requisições, Em segundo plano and
+    // Modificações are 200 px each, empty or full; "Feito" takes the rest.
+    expect(area).toContain('cn("h-[200px] shrink-0", semConversa && "order-1")');
+    expect(area.match(/className=\{caixa\}/g)).toHaveLength(3);
+    expect(area).not.toMatch(/h-\[300px\]|max-h-\[200px\]/);
+    expect(area).toContain("min-h-[132px]");
+    // WebKitGTK does not scale rem under CSS zoom: the panel spaces in px.
+    expect(area).toContain("[--spacing:4px]");
     expect(area).toContain("flex-1");
     expect(area).toContain("splitZones(");
-    expect(area).toContain("clipDone(");
+    // REESCRITO card 6: o Feito é cortado por grupos, com o botão dos N antes.
+    expect(area).toContain("clipDoneGroups(");
+    expect(area).toContain("feitoGroups(");
+    expect(area).toContain("Mostrar as {hidden} ações anteriores");
     expect(area).toContain("paletteFor(");
     // The zeros of the signals stay: the proof reads "+n" and "-n" as text.
     expect(area).toContain("+{item.change.added}");
     expect(area).toContain("-{item.change.removed}");
-    expect(area).toContain("+{file.added}");
-    expect(area).toContain("-{file.removed}");
+    // REESCRITO card 6: Modificações é linha por edição (uma por parte),
+    // com o clique que relocaliza — os totais vêm da linha.
+    expect(area).toContain("+{row.added}");
+    expect(area).toContain("-{row.removed}");
+    expect(area).toContain("editRowsFrom(");
+    expect(area).toContain("localizar(");
     // Done is green by icon and by color.
     expect(area).toMatch(/Tick02Icon[\s\S]{0,80}palette\.done\.text/);
     // A card never tied to a call says so.
     expect(area).toContain("sem delegação");
-    // The chips scroll inside a capped container; the root scrolls in a short window.
-    expect(area).toMatch(/max-h-\[164px\] flex-wrap gap-1\.5 overflow-y-auto/);
+    // The chips scroll with the body of their box; the panel scrolls in a short window.
+    expect(area).not.toContain("max-h-[164px]");
     expect(area).toMatch(/flex-col gap-2 overflow-y-auto p-2/);
     expect(area).not.toContain("overflow-visible");
+  });
+
+  it("Modificações (correção 3b): nome de sub-agente, o porquê do —, o selo que sai e o cabeçalho honesto", () => {
+    const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
+    // T4: a linha de edição de sub-agente mostra o nome dele, com o mesmo
+    // componente e cor dos nomes no painel.
+    expect(area).toContain("data-ai-work-row-agent=");
+    expect(area).toMatch(/data-ai-work-row-agent=[\s\S]{0,300}palette\.agent\.badge/);
+    // T5: o "—" nunca é calado; o title diz o porquê. Emenda L1: o title dos
+    // dois casos de trecho (com e sem linha) é verdadeiro para arquivo
+    // grande ou binário também — o clique deles não procura nada.
+    expect(area).toContain("Sem referência no transcript");
+    expect(area).toContain(
+      "procura o trecho (grande ou binário abre no começo)",
+    );
+    expect(area).toContain(
+      "procura o lugar de hoje (grande ou binário abre nesta linha)",
+    );
+    // T9: o clique que acha o arquivo tira o selo "apagado" (4b: o caminho é
+    // o abrirNoLugar partilhado com as linhas de comando — a chave é `key`).
+    expect(stripComments(area)).toContain("delete(key)");
+    // T10: o botão de recolher diz o seu estado; cabeçalho sem pedido lido é
+    // texto, não um botão que não faz nada.
+    expect(area).toContain("aria-expanded={!closed}");
+    expect(area).toContain("pedido === undefined");
+  });
+
+  it("Modificações (etapa 4): a linha de comando na mesma lista, com o title do H13", () => {
+    const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
+    expect(area).toContain("linhasDeComando(");
+    // H13: é o que se mede.
+    expect(area).toContain("mudou durante o comando: ");
+    // Os selos com ícone, na linha: comando, novo, apagado, autoria incerta,
+    // varredura incompleta — e o "+N arquivos" do teto.
+    for (const texto of ["comando", "novo", "apagado", "autoria incerta", "varredura incompleta"])
+      expect(area, texto).toMatch(new RegExp(`>\\s*${texto}\\s*<`));
+    const join = files.find((f) => f.file.endsWith("mudancas.ts"))?.text ?? "";
+    expect(join).toMatch(/\+\$\{mais\} arquivos/);
+  });
+
+  it("Modificações (correção 4b): o clique do comando é o mesmo caminho seguro das edições, e o +N arquivos abre o Leitor", () => {
+    const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
+    // U8: sem âncora, o localizar das edições — o arquivo que sumiu depois
+    // abre o Leitor com "apagado", nunca o editor com um caminho morto.
+    expect(area).toContain(
+      "void abrirNoLugar(row.path, { line: row.line }, row.item.id, row.key)",
+    );
+    // U5: o gancho já disse apagado, ou a linha é o "+N arquivos" — nenhum
+    // arquivo próprio: o Leitor do comando o segura.
+    expect(area).toMatch(/if \(row\.deleted \|\| row\.path === ""\)/);
+    // E a lista inteira sai do mesmo merge com a hora (U1), com o teto de
+    // linhas e o botão de Feito (U9).
+    expect(area).toContain("const BOTAO_MAIS =");
+    expect(area).toContain("Mostrar as {modHidden} anteriores");
+  });
+
+  it("Modificações (emenda L5): o clique que resolve tarde só abre na vista e na vez dele", () => {
+    const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
+    // A vista do clique (a aba e a sessão que o painel mostra, o mesmo
+    // `listed` que recomeça a lista) fica presa antes da corrida, e a vez é
+    // contada: na resolução, só o último clique e só na mesma vista passam —
+    // nem o Leitor da outra aba é tocado. Cheque de fonte, declarado: a
+    // suíte renderiza estático, sem DOM, e não há clique de verdade aqui.
+    expect(area).toContain("const vista = listed.current;");
+    expect(area).toContain("const clique = ++cliques.current;");
+    expect(stripComments(area)).toContain(
+      "if (clique !== cliques.current || vista !== listed.current) return;",
+    );
   });
 
   it("AiWorkArea: every time is São Paulo's, the states say their word, and the proof's hooks are there", () => {
@@ -975,7 +1049,9 @@ describe("the module outside palette.ts", () => {
     expect(area).toContain("data-ai-work-stage-status={stage.status}");
     expect(area).toContain("data-ai-work-stale=");
     expect(area).toContain("interrompido");
-    expect(area).toContain("sem atividade há");
+    expect(area).toContain("encerrou sem aviso");
+    expect(area).toContain("sem como confirmar");
+    expect(area).toContain("data-ai-work-calado=");
     expect(area).toContain("Nada em andamento");
     expect(area).toContain('zone="now"');
     expect(area).toContain('zone="done"');
@@ -1001,7 +1077,7 @@ describe("the module outside palette.ts", () => {
       /<h1\s+className=\{cn\(\s*"[^"]*font-normal",\s*palette\.titleSoft,?\s*\)\}\s*>\s*AI at Work\s*<\/h1>/,
     );
     expect(line).not.toMatch(
-      /font-semibold|<button|<input|data-ai-work-(desc|last-action|attention|tab-name)/,
+      /font-semibold|<input|data-ai-work-(desc|last-action|attention|tab-name)/,
     );
     // The model's name: on this line, pushed to the right edge, the pill the
     // badge wore where it used to sit. The call for attention never comes
@@ -1022,7 +1098,7 @@ describe("the module outside palette.ts", () => {
     expect(existsSync(join(MODULE, "SessionDescription.tsx"))).toBe(false);
     // The name of the tab wears the palette's orange, nothing by hand.
     expect(area).toMatch(
-      /data-ai-work-tab-name=\{scope\.tabTitle \?\? ""\}[\s\S]{0,160}?palette\.accent\.text/,
+      /data-ai-work-tab-name=\{scope\.tabTitle \?\? ""\}[\s\S]{0,400}?palette\.accent\.text/,
     );
     // The call for attention keeps the header's last line's right end — the
     // line that stopped being the model's and became the estimate's (22/12).
@@ -1040,7 +1116,7 @@ describe("the module outside palette.ts", () => {
     );
   });
 
-  it("the header is five layers in the owner's order, in a block of 200 px; 'Em segundo plano' is a box of 300 px that never folds", () => {
+  it("the header is five layers in the owner's order, in a block of 200 px; 'Em segundo plano' is a box of 200 px that never folds", () => {
     // Owner, 20/12 00:06: "Entao na ordem: AI at Work, Nome da aba exato, A
     // última requisição se aberto ou fechado, Nome do modelo. Tudo em 200px de
     // altura"; 00:10: "tamanho fixo de 300px também mesmo que fique vazio a
@@ -1119,18 +1195,45 @@ describe("the module outside palette.ts", () => {
     expect(boxAt).toBeGreaterThan(-1);
     const start = area.lastIndexOf("<Section", boxAt);
     const box = area.slice(start, area.indexOf("</Section>", boxAt));
-    expect(box).toContain('className="h-[300px] shrink-0"');
+    expect(box).toContain("className={caixa}");
     expect(box).toContain('zone="now"');
     expect(box).not.toMatch(/max-h-|sectionKey/);
     expect(area).not.toContain('sectionKey="agora"');
     // It is behind no condition: the box is there, session or not.
-    expect(area.slice(start - 40, start)).toMatch(/\) : null\}\s*$/);
+    expect(area.slice(start - 40, start)).toMatch(/<\/Section>\s*$/);
     expect(area).not.toMatch(/showingItems/);
     // The card of an agent says what it is doing, and waits in its own word.
     expect(area).toContain("stageAction(stage)");
     expect(area).toContain("data-ai-work-stage-doing={doing}");
     expect(area).toContain('"em segundo plano"');
     expect(area).toContain("data-ai-work-stage-waiting={waiting");
+  });
+
+  it("the tab's semaphore reaches the header: the estimate layer names its reason, the attention keeps the right end (card 5)", () => {
+    const area = files.find((f) => f.file === "AiWorkArea.tsx")?.text ?? "";
+    const facts = files.find((f) => f.file === "HeaderFacts.tsx")?.text ?? "";
+    // The panel computes the tab's own semaphore over the reading it
+    // publishes, with the waits of the plugin and the gates of the delivery.
+    expect(area).toContain("const semaforoDaAba = useMemo(");
+    expect(area).toContain("semaforo({");
+    expect(area).toContain("useAtencaoStore");
+    expect(area).toContain("seenBySession");
+    // The reason and the color go to the header as props.
+    expect(area).toMatch(
+      /cor=\{semaforoDaAba\.cor\}\s+motivo=\{semaforoDaAba\.motivo\}\s+\/>/,
+    );
+    // The chip of the reason sits in the estimate's layer, before the
+    // attention's right end.
+    const estimate = facts.indexOf('data-ai-work-layer="estimate"');
+    const motivoAt = facts.indexOf('data-ai-work-motivo={motivo}');
+    expect(estimate).toBeGreaterThan(-1);
+    expect(motivoAt).toBeGreaterThan(estimate);
+    expect(motivoAt).toBeLessThan(facts.indexOf('data-ai-work-attention="1"'));
+    // The lilás of the agents' role names the reason; the "pronta" wears the
+    // created orange.
+    expect(facts).toMatch(
+      /cor === "laranja" \? palette\.created\.pill : palette\.agent\.pill/,
+    );
   });
 
   it("'Em segundo plano' holds every agent in execution, the ones in the background included: a card with its name, what it was asked and what it is doing", () => {
@@ -1151,12 +1254,11 @@ describe("the module outside palette.ts", () => {
     // A worker running says "em segundo plano", whatever it waits for, and
     // its clock counts from the call that launched it.
     expect(area).toContain("worker?.since ??");
-    expect(area).toContain("worker?.kind === \"task\" ? undefined : stageAction(stage)");
-    // The card of every worker goes by the same drawn names as a sub-agent's —
-    // and the global box (card aiwork-caixa-global-segundo-plano) names the
-    // WHOLE merge, its own stages first and every other session's workers
-    // after, so no card anywhere reads by a raw id.
-    expect(area).toContain("agentNamesFor(stagesAll.map((st) => st.agent))");
+    expect(area).toContain(
+      'worker?.kind === "task" ? undefined : stageAction(stage)',
+    );
+    // The card of every worker goes by a name the app gave, as a sub-agent's.
+    expect(area).toContain("useAgentNames(view.sessionId, stagesAll)");
     // The sources the measurement found: the task the harness still has out
     // (the transcript's own record), the AI sessions a tool launched (the
     // live system), and what the task printed (the harness's output file).
@@ -1215,8 +1317,8 @@ describe("the module outside palette.ts", () => {
     // model and the last request, both decided by lib/header.ts.
     expect(area).toContain('data-ai-work-tab-name={scope.tabTitle ?? ""}');
     expect(area).toContain('{scope.tabTitle ?? "aba"}');
-    expect(area).toContain(
-      "headerFacts({ model: feed.model, items, sessionId: feed.sessionId })",
+    expect(area).toMatch(
+      /headerFacts\(\{\s*model: view\.model,\s*items,\s*sessionId: view\.sessionId,\s*gates: gates \?\? undefined,\s*\}\)/,
     );
     // The model's name went up to the title's line (owner, 22/12): it is no
     // longer a prop of HeaderFacts.

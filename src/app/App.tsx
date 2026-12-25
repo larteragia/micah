@@ -67,9 +67,16 @@ import {
   useAiWorkPanel,
 } from "@/modules/ai-work";
 import {
+  mirrorRuns,
+  noticeOf,
   scopeTabId as pickScopeTabId,
   scopeTabName,
 } from "@/modules/ai-work/lib/sessionPick";
+import {
+  initRequestGates,
+  useCienciaDaEntrega,
+} from "@/modules/ai-work/lib/requestGates";
+import { initAtencao } from "@/modules/ai-work/lib/atencao";
 import { useTabWatch, watchedTabs } from "@/modules/ai-work/lib/tabWatch";
 import {
   SIDEBAR_MAX_WIDTH,
@@ -101,6 +108,20 @@ import {
   useWorkspaceCwd,
 } from "@/modules/tabs";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
+import { liveLeaves, liveSessionOf } from "@/modules/tabs/lib/liveSessions";
+import { ownerOf } from "@/modules/tabs/lib/sessionOwner";
+import type { SessionClaim } from "@/modules/tabs/lib/sessionOwner";
+import {
+  dropRecomecando,
+  dropRecomecandoVivos,
+  isRecomecando,
+  noteRecomecando,
+  recomecarErroOf,
+  recomecandoVersion,
+  subscribeRecomecando,
+} from "@/modules/spaces/lib/claudeResumeBoot";
+import { IS_LINUX } from "@/lib/platform";
+import { warmLeafSession } from "@/modules/terminal/lib/useTerminalSession";
 import {
   clearFocusedTerminal,
   collectLeafResumes,
@@ -141,6 +162,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { CloseDialogs } from "./components/CloseDialogs";
 import {
@@ -152,6 +174,28 @@ import { useAppCloseGuard } from "./hooks/useAppCloseGuard";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
 import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
 import { WindowResizeHandles } from "@/modules/window/WindowResizeHandles";
+
+/**
+ * The short phrase for what the backend's new-conversation shepherd ended
+ * with (L2): nothing was typed, the link stays, the button is back. `typed`
+ * never reaches here — that is the one answer that erases the link.
+ */
+function fraseRecomecar(state: string): string {
+  switch (state) {
+    case "busy":
+      return "o terminal está ocupado; nada foi digitado";
+    case "skipped":
+      return "nada foi digitado: o banco desta conversa não pôde ser aberto aqui";
+    case "no-session":
+      return "a sessão deste painel não foi encontrada";
+    case "already":
+      return "outra retomada está em andamento neste painel";
+    case "no-cli":
+      return "o claude novo não apareceu no terminal";
+    default:
+      return "o micah interno não soube dizer o que houve";
+  }
+}
 
 export default function App() {
   const {
@@ -189,7 +233,9 @@ export default function App() {
     updateTab,
     selectByIndex,
     setLeafCwd,
-    setLeafResume,
+    claimSession,
+    claudeGone,
+    recomecar,
     focusPane,
     focusNextPaneInTab,
     swapActivePaneInDirection,
@@ -264,6 +310,7 @@ export default function App() {
 
   const activeSpaceId = useSpaces((s) => s.activeId);
   const spacesHydrated = useSpaces((s) => s.hydrated);
+  const spacesList = useSpaces((s) => s.spaces);
   const activeSpaceIdRef = useRef(activeSpaceId);
   useLayoutEffect(() => {
     tabsRef.current = tabs;
@@ -304,16 +351,16 @@ export default function App() {
 
   useAbaAutoresume(tabs);
 
-  // tmux-backed panes get their cwd and Claude anchor from the backend (the
-  // shell's OSC signals never cross the tmux boundary); the restore gate in
-  // useAbaAutoresume keeps the replay off live sessions.
+  // tmux-backed panes get their cwd and their claude from the backend (the
+  // shell's OSC signals never cross the tmux boundary); the binding itself
+  // goes through the owner rule, via the two callbacks of useTabs.
   const abaSyncApply = useMemo(
     () => ({
-      setLeafResume: (leafId: number, session: string) =>
-        setLeafResume(leafId, session),
       setLeafCwd: (leafId: number, cwd: string) => setLeafCwd(leafId, cwd),
+      claimSession: (claim: SessionClaim) => claimSession(claim),
+      claudeGone: (leafId: number) => claudeGone(leafId),
     }),
-    [setLeafResume, setLeafCwd],
+    [setLeafCwd, claimSession, claudeGone],
   );
   useAbaSync(tabs, abaSyncApply);
 
@@ -459,8 +506,10 @@ export default function App() {
     handlePathDeleted,
   } = useTabCloseGuards({ tabs, disposeTab });
 
-  const { pendingAppClose, confirmAppClose, cancelAppClose } =
-    useAppCloseGuard(tabsRef, saveTabsNow);
+  const { pendingAppClose, confirmAppClose, cancelAppClose } = useAppCloseGuard(
+    tabsRef,
+    saveTabsNow,
+  );
 
   useEffect(() => {
     const live = new Set<number>();
@@ -909,14 +958,32 @@ export default function App() {
   // about its own project (MediaWorkArea), never about a terminal.
   const lastTerminalTabIdRef = useRef<number | null>(null);
   if (activeTerminalTab) lastTerminalTabIdRef.current = activeTerminalTab.id;
-  const aiWorkTabId = pickScopeTabId(activeTab, lastTerminalTabIdRef.current);
+  const aiWorkTabId = pickScopeTabId(
+    activeTab,
+    lastTerminalTabIdRef.current,
+    tabs,
+  );
 
   // The watch of the other tabs' icons is mounted here, at the root: whatever
   // view the sidebar shows, and collapsed too, the sessions of the tabs the
   // panel is not reading are read for their glow. It takes the same tab the
   // panel takes, so the two never read one tab twice.
   const watched = useMemo(() => watchedTabs(spaceTabs), [spaceTabs]);
-  useTabWatch(watched, aiWorkPanel.open ? aiWorkTabId : null);
+  // Every terminal tab of the app, all spaces, the panel's one included:
+  // the watch reads it to know when a folder is one tab's alone and when a
+  // session is another tab's.
+  const allTerminalTabs = useMemo(
+    () => tabs.filter((t) => t.kind === "terminal"),
+    [tabs],
+  );
+  useEffect(() => initRequestGates(), []);
+  // The waits the plugin records (card 5): the store's own round, once per
+  // app — the tab of the panel never passes through the watch (A11).
+  useEffect(() => initAtencao(), []);
+  // The ciência of the active tab (card 5): a pending delivery is marked as
+  // seen on the switch, or when it happens with the tab already active.
+  useCienciaDaEntrega(activeId);
+  useTabWatch(watched, aiWorkPanel.open ? aiWorkTabId : null, allTerminalTabs);
   // The sessions the global box aggregates: the bound ones now (the watch of
   // the box adds the recently written ones itself, and re-syncs as tabs come
   // and go — abas futuras cobertas).
@@ -947,24 +1014,48 @@ export default function App() {
     },
     [tabs],
   );
-  // AI at Work learns from the Claude at the terminal of a pane which
-  // conversation lives there; the pane's anchor is rewritten to say so.
-  const anchorLeaf = useCallback(
-    (leafId: number, session: string) => setLeafResume(leafId, session),
-    [setLeafResume],
+  // The mirror of the Cavalo's TUI: the preference turns it on, and only
+  // while the app holds exactly one terminal whose name says Cavalo TUI.
+  const mirrorEnabled = usePreferencesStore((s) => s.aiWorkTuiMirror.enabled);
+  const espelhoTui = useMemo(
+    () => mirrorRuns(tabs, mirrorEnabled),
+    [tabs, mirrorEnabled],
   );
 
-  // AI at Work binds the tab to its session once; from there only the tab's
-  // own pane events (its Claude, a /clear, a resume) re-anchor it. The
-  // binding rides the tab, so it persists in micah-spaces.json.
-  const bindSessao = useCallback(
-    (tabId: number, session: string) => updateTab(tabId, { sessao: session }),
-    [updateTab],
+  // The owner rule answers who owns a session against the tabs of this
+  // render and the live leaves now: the chooser of "Trocar sessão" reads it.
+  const ownerOfHere = useCallback(
+    (session: string) => ownerOf(tabs, session, liveLeaves()),
+    [tabs],
+  );
+
+  // Why a restart typed nothing is the restart store's own memory now, one
+  // phrase per leaf: a tab's failure never stands on another tab's panel.
+  // The panel's button reads the store of the restarts through its version
+  // (L5): the click that marks one, its failure and its ceiling of 60 s all
+  // re-derive this scope by themselves, with no other event to depend on.
+  const recomecandoVersao = useSyncExternalStore(
+    subscribeRecomecando,
+    recomecandoVersion,
   );
 
   const aiWorkScope = useMemo<TabScope>(() => {
+    // The store's version is this memo's own reason to re-derive itself when
+    // the restart store changes (L5): the predicate below reads the set, the
+    // version is what React sees change.
+    void recomecandoVersao;
     const tab = tabs.find((t) => t.id === aiWorkTabId);
     const terminal = tab?.kind === "terminal" ? tab : null;
+    // The typed hand of the button only exists where the backend can read
+    // the pane's screen (L3): a local space, no blocks layer, tmux's own
+    // platform. Everywhere else the button is not shown at all — the honest
+    // notice stays, no dead button.
+    const noTmux =
+      terminal === null ||
+      !IS_LINUX ||
+      terminal.blocks === true ||
+      (spacesList.find((s) => s.id === terminal.spaceId)?.env.kind ??
+        "local") !== "local";
     return {
       tabId: terminal?.id ?? null,
       tabTitle: scopeTabName(tabs, aiWorkTabId),
@@ -978,18 +1069,114 @@ export default function App() {
       anchoredLeaves,
       visibleLeafIds: terminal ? leafIds(terminal.paneTree) : [],
       resolveLeafResume,
-      anchorLeaf,
       tabSessao: terminal?.sessao ?? null,
-      bindSessao: bindSessao,
+      // The notice only names a tab while the rule still finds its dona:
+      // with the dona gone the panel says the tab has no session (E6).
+      cedida: noticeOf(tabs, terminal, liveLeaves()),
+      claimSession,
+      claudeGone,
+      ownerOf: ownerOfHere,
+      // The hand of the button (etapa 2 do card 7), in the order that never
+      // loses the link (L2): the click marks the restart, the terminal is
+      // opened, the backend waits for an idle shell, checks it and types
+      // (L3, the same rule the resume applies) — and only a `typed` answer
+      // erases the link. Anything else keeps the link, brings the button
+      // back and says a short phrase.
+      onRecomecar:
+        terminal !== null && !noTmux
+          ? (session: string) => {
+              const leafId =
+                anchoredLeaves.find(
+                  (r) => r.resume.toLowerCase() === session.toLowerCase(),
+                )?.leafId ?? terminal.activeLeafId;
+              if (isRecomecando(leafId)) return;
+              noteRecomecando(leafId);
+              void (async () => {
+                try {
+                  const key = findLeafAba(terminal.paneTree, leafId);
+                  if (key === undefined)
+                    throw new Error("este painel não tem sessão do tmux");
+                  // A cold leaf's tmux session is born with its client: the
+                  // backend waits for the idle shell itself afterwards.
+                  const warm = await warmLeafSession(
+                    leafId,
+                    findLeafCwd(terminal.paneTree, leafId) ?? terminal.cwd,
+                    terminal.blocks,
+                  );
+                  if (!warm) throw new Error("o terminal não abriu");
+                  const answer = await invoke<{ state: string }>(
+                    "pty_aba_new_conversation",
+                    { key, session },
+                  ).catch(() => {
+                    throw new Error("o micah interno não respondeu");
+                  });
+                  if (answer.state !== "typed")
+                    throw new Error(fraseRecomecar(answer.state));
+                  recomecar(leafId, session);
+                } catch (e) {
+                  dropRecomecando(
+                    leafId,
+                    e instanceof Error && e.message
+                      ? `Não começou: ${e.message}`
+                      : "Não começou; nada foi digitado.",
+                  );
+                }
+              })();
+            }
+          : undefined,
+      recomecando:
+        terminal !== null && leafIds(terminal.paneTree).some(isRecomecando),
+      // The failure phrase of THIS tab's leaf alone (the one the restart of
+      // `session` would have worn): another tab's failure never shows here.
+      recomecarErroDe:
+        terminal !== null
+          ? (session: string | null) => {
+              if (session === null) return null;
+              const vestida = collectLeafResumes(terminal.paneTree).find(
+                (r) => r.resume.toLowerCase() === session.toLowerCase(),
+              );
+              return recomecarErroOf(vestida?.leafId ?? terminal.activeLeafId);
+            }
+          : undefined,
+      // A conversa que um claude vivo desta aba responde (prova de processo,
+      // liveSessions) nasce sem transcript: o painel a anuncia como nova em
+      // vez de perdida (etapa 2d). Lida no desenho — o relógio do painel (5 s)
+      // re-renderiza sem evento nenhum, e o claude que morre sem nunca gravar
+      // devolve o aviso sozinho.
+      sessaoVivaDe:
+        terminal !== null
+          ? (session: string | null) => {
+              if (session === null) return false;
+              const alvo = session.toLowerCase();
+              const vivos = liveLeaves();
+              return leafIds(terminal.paneTree).some(
+                (leafId) => vivos.get(leafId) === alvo,
+              );
+            }
+          : undefined,
+      espelhoTui,
     };
   }, [
     tabs,
     aiWorkTabId,
     anchoredLeaves,
     resolveLeafResume,
-    anchorLeaf,
-    bindSessao,
+    claimSession,
+    claudeGone,
+    recomecar,
+    ownerOfHere,
+    espelhoTui,
+    spacesList,
+    recomecandoVersao,
   ]);
+
+  // A restart ends when the new conversation begins: a live claude answering
+  // for the leaf is the proof, and the panel loses the button then — never
+  // before. The store's own emission (dropRecomecandoVivos now emits) is
+  // what re-derives the scope; the ceiling of 60 s needs no render at all.
+  useEffect(() => {
+    dropRecomecandoVivos((leafId) => liveSessionOf(leafId));
+  });
 
   const handleCloseTabOrPane = useCallback(() => {
     const t = tabsRef.current.find((x) => x.id === activeId);
@@ -1805,8 +1992,8 @@ export default function App() {
             tabs={tabs}
             activeId={activeId}
             onActivate={onActivateAgent}
-            setLeafResume={setLeafResume}
-            bindSessao={bindSessao}
+            claimSession={claimSession}
+            claudeGone={claudeGone}
           />
           <Toaster position="bottom-right" />
 

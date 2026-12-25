@@ -144,6 +144,59 @@ pub struct ClaudeExecutor {
     pub headless: bool,
 }
 
+/// A Claude Code CLI alive now, and the session it drives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LiveDriver {
+    pub session: String,
+    /// When the process started, in epoch milliseconds: what the session did
+    /// before it was done by a process that is gone.
+    pub started_ms: u64,
+    /// Births of the tool shells right under it that write to no task file: a
+    /// Monitor writes to a pipe, and a command may send its output elsewhere.
+    pub shells: Vec<u64>,
+}
+
+/// A command of the harness some process still writes the output file of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LiveTask {
+    pub id: String,
+    /// The session the CLI that launched it drives now, else the one named in
+    /// the command's own environment.
+    pub session: Option<String>,
+    pub started_ms: u64,
+    /// The CLI holds the file open too: its turn waits for this command.
+    pub foreground: bool,
+}
+
+/// What the live system proves about the work of the sessions of this machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LiveWork {
+    /// False where processes cannot be read: absence then proves nothing.
+    pub known: bool,
+    /// When the look began, in epoch milliseconds: what was launched after it
+    /// is not in it, and its absence proves nothing.
+    pub at_ms: u64,
+    /// Some CLI is alive and nothing says which session it drives.
+    pub unnamed: bool,
+    pub drivers: Vec<LiveDriver>,
+    pub tasks: Vec<LiveTask>,
+}
+
+/// The id of a background task, from the file its command writes to:
+/// `<tmp>/claude-<uid>/<project>/<session>/tasks/<id>.output`. The session in
+/// that path is the one the CLI was born with, not the one it drives now
+/// (measured 24/12: 98 of 457 differ), so only the id is read.
+pub(crate) fn task_of_path(path: &str) -> Option<&str> {
+    let path = path.strip_suffix(" (deleted)").unwrap_or(path);
+    let (dir, file) = path.rsplit_once('/')?;
+    let id = file.strip_suffix(".output")?;
+    (dir.ends_with("/tasks")
+        && dir.contains("/claude-")
+        && (1..=64).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+    .then_some(id)
+}
+
 /// The session a tool's environment says it came from: `CLAUDE_CODE_SESSION_ID`,
 /// when it names a session. The harness writes it into every process a tool
 /// spawns (measured 20/12 in the environment of a shell of the Bash tool and
@@ -337,10 +390,12 @@ mod linux {
     use std::collections::{HashMap, HashSet};
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::{
-        ClaudeExecutor, ClaudeProcess, MAX_ANCESTORS, ProcessFacts, ProcRow, claude_in_tree,
-        is_executor_cmdline, is_headless, launcher_in, parse_stat, registry_session_of, session_arg,
+        ClaudeExecutor, ClaudeProcess, LiveDriver, LiveTask, LiveWork, MAX_ANCESTORS, ProcessFacts,
+        ProcRow, claude_in_tree, is_executor_cmdline, is_headless, launcher_in, parse_stat,
+        registry_driving, registry_session_of, session_arg, task_of_path,
     };
     use crate::modules::pty::aba;
 
@@ -465,6 +520,91 @@ mod linux {
                 })
             })
             .collect()
+    }
+
+    /// The task files a process has open, among the descriptors asked for.
+    fn task_files(pid: u32, wanted: impl Fn(u32) -> bool) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|e| e.file_name().to_str().and_then(|n| n.parse().ok()).is_some_and(&wanted))
+            .filter_map(|e| std::fs::read_link(e.path()).ok())
+            .filter_map(|path| task_of_path(path.to_str()?).map(str::to_string))
+            .collect()
+    }
+
+    /// The CLIs alive, the session each drives, and the commands still out
+    /// under them, over one `/proc` walk. A command is alive while a process
+    /// has its output file as stdout or stderr: the shell the harness starts
+    /// for it holds both until it ends.
+    pub(crate) fn live_work() -> LiveWork {
+        let at_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let table = proc_table();
+        if table.is_empty() {
+            return LiveWork::default();
+        }
+        let (boot_ms, tick_ms) = clock();
+        let born = |row: &ProcRow| boot_ms + row.start_ticks * tick_ms;
+        let mut out = LiveWork { known: true, at_ms, ..LiveWork::default() };
+        // By pid: where each CLI is in `out.drivers`, when its session is known.
+        let mut clis: HashMap<u32, Option<usize>> = HashMap::new();
+        let mut waited: HashSet<String> = HashSet::new();
+        for row in &table {
+            let Some(facts) = facts(row.pid).filter(|f| is_executor_cmdline(&f.args)) else {
+                continue;
+            };
+            waited.extend(task_files(row.pid, |fd| fd > 2));
+            let session = facts
+                .registry_dir
+                .as_deref()
+                .and_then(|dir| registry_driving(dir, row.pid, row.start_ticks))
+                .or_else(|| session_arg(&facts.args));
+            out.unnamed |= session.is_none();
+            clis.insert(row.pid, session.map(|session| {
+                out.drivers.push(LiveDriver { session, started_ms: born(row), shells: Vec::new() });
+                out.drivers.len() - 1
+            }));
+        }
+        for row in &table {
+            let ids = task_files(row.pid, |fd| fd == 1 || fd == 2);
+            let parent = clis.get(&row.ppid).copied().flatten();
+            if ids.is_empty() && (parent.is_none() || clis.contains_key(&row.pid)) {
+                continue;
+            }
+            let env = words(&Path::new("/proc").join(row.pid.to_string()).join("environ"));
+            let cli = env
+                .iter()
+                .find_map(|w| w.strip_prefix(b"CLAUDE_PID="))
+                .and_then(|v| std::str::from_utf8(v).ok()?.parse::<u32>().ok());
+            if ids.is_empty() {
+                // Only a tool's shell is told the CLI's pid; an MCP server is not.
+                if let (Some(at), Some(_)) = (parent, cli) {
+                    out.drivers[at].shells.push(born(row));
+                }
+                continue;
+            }
+            let session = cli
+                .and_then(|pid| clis.get(&pid).copied().flatten())
+                .map(|at| out.drivers[at].session.clone())
+                .or_else(|| launcher_in(&env));
+            for id in ids {
+                match out.tasks.iter_mut().find(|t| t.id == id) {
+                    Some(task) => {
+                        task.started_ms = task.started_ms.min(born(row));
+                        task.session = task.session.take().or_else(|| session.clone());
+                    }
+                    None => out.tasks.push(LiveTask {
+                        foreground: waited.contains(&id),
+                        id,
+                        session: session.clone(),
+                        started_ms: born(row),
+                    }),
+                }
+            }
+        }
+        out
     }
 
     /// Boot time is known to the second; the start time in ticks.
@@ -599,6 +739,14 @@ pub(crate) use linux::claude_in_aba;
 pub(crate) use linux::live_claudes_jobs;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::executors;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::live_work;
+
+/// No `/proc` to read: nothing is proved either way.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn live_work() -> LiveWork {
+    LiveWork::default()
+}
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn live_claudes_jobs(_jobs: &[(u32, Option<String>)]) -> Vec<LiveClaude> {
@@ -1038,5 +1186,77 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sessions(find(Some(config.clone()))), (None, None));
+    }
+
+    #[test]
+    fn the_task_is_named_by_its_output_file() {
+        for (path, id) in [
+            ("/tmp/claude-1000/-p/s/tasks/b8lfhpg6f.output", Some("b8lfhpg6f")),
+            ("/tmp/claude-1000/-p/s/tasks/b8.output (deleted)", Some("b8")),
+            ("/tmp/claude-1000/-p/s/tasks/a b.output", None),
+            ("/tmp/claude-1000/-p/s/b8.output", None),
+            ("/home/x/tasks/b8.output", None),
+        ] {
+            assert_eq!(super::task_of_path(path), id, "{path}");
+        }
+    }
+
+    /// Real processes: a CLI by name, with a registry line, and under it a
+    /// command that writes to a task file, one that writes elsewhere, and an
+    /// MCP server.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn live_work_reads_the_commands_of_a_cli() {
+        use std::process::{Command, Stdio};
+        let tmp = tempfile::tempdir().unwrap();
+        let tasks = tmp.path().join("claude-9/-p/s/tasks");
+        std::fs::create_dir_all(&tasks).unwrap();
+        std::fs::create_dir_all(tmp.path().join("sessions")).unwrap();
+        let id = format!("t{}", std::process::id());
+        let script = r#"
+            start=$(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)
+            echo "{\"sessionId\":\"$SID\",\"procStart\":\"$start\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+            CLAUDE_PID=$$ sleep 60 > "$OUT" 2>&1 &
+            CLAUDE_PID=$$ sleep 61 > /dev/null 2>&1 &
+            sleep 62 > /dev/null 2>&1 &
+            echo pronto; wait"#;
+        const SID: &str = "0f0f0f0f-aaaa-4bbb-8ccc-0123456789ab";
+        let mut cli = Command::new("bash");
+        std::os::unix::process::CommandExt::arg0(&mut cli, "claude");
+        std::os::unix::process::CommandExt::process_group(&mut cli, 0);
+        let mut cli = cli
+            .args(["-c", script])
+            .env("SID", SID)
+            .env("CLAUDE_CONFIG_DIR", tmp.path())
+            .env("OUT", tasks.join(format!("{id}.output")))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(cli.stdout.take().unwrap()),
+            &mut line,
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let live = super::live_work();
+        assert!(live.at_ms >= before && live.at_ms < before + 2000);
+        // Only the group this test made.
+        unsafe { libc::kill(-(cli.id() as i32), libc::SIGKILL) };
+        cli.wait().unwrap();
+        let driver = live.drivers.iter().find(|d| d.session == SID).unwrap();
+        assert!(live.known);
+        assert_eq!(driver.shells.len(), 1, "only the tool's shell without a task file");
+        let task = live.tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(task.session.as_deref(), Some(SID));
+        assert!(!task.foreground);
+        assert!(task.started_ms >= driver.started_ms);
+        let after = super::live_work();
+        assert!(after.tasks.iter().all(|t| t.id != id));
+        assert!(after.drivers.iter().all(|d| d.session != SID));
     }
 }

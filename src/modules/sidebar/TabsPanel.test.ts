@@ -2,7 +2,7 @@ import type { Tab } from "@/modules/tabs";
 import { describe, expect, it } from "vitest";
 import { matchesTabQuery, shortenPath, tabSubtitle } from "./TabsPanel";
 
-const HOME = "C:\\Users\\Zigzag";
+const HOME = "C:\\Users\\Usuario";
 
 function terminal(id: number, cwd: string, customTitle?: string): Tab {
   return {
@@ -32,8 +32,8 @@ function media(nome: string): Tab {
 
 describe("shortenPath", () => {
   it("collapses the home prefix to ~", () => {
-    expect(shortenPath("C:\\Users\\Zigzag", HOME)).toBe("~");
-    expect(shortenPath("C:\\Users\\Zigzag\\projetos\\micah", HOME)).toBe(
+    expect(shortenPath("C:\\Users\\Usuario", HOME)).toBe("~");
+    expect(shortenPath("C:\\Users\\Usuario\\projetos\\micah", HOME)).toBe(
       "~/projetos/micah",
     );
   });
@@ -44,15 +44,15 @@ describe("shortenPath", () => {
   });
 
   it("does not treat a sibling directory as being inside home", () => {
-    expect(shortenPath("C:\\Users\\ZigzagOther", HOME)).toBe(
-      "C:/Users/ZigzagOther",
+    expect(shortenPath("C:\\Users\\UsuarioOther", HOME)).toBe(
+      "C:/Users/UsuarioOther",
     );
   });
 });
 
 describe("tabSubtitle", () => {
   it("uses the cwd of a terminal tab", () => {
-    expect(tabSubtitle(terminal(1, "C:\\Users\\Zigzag\\projetos"), HOME)).toBe(
+    expect(tabSubtitle(terminal(1, "C:\\Users\\Usuario\\projetos"), HOME)).toBe(
       "~/projetos",
     );
   });
@@ -64,7 +64,7 @@ describe("tabSubtitle", () => {
 });
 
 describe("matchesTabQuery", () => {
-  const tab = terminal(1, "C:\\Users\\Zigzag\\projetos\\micah");
+  const tab = terminal(1, "C:\\Users\\Usuario\\projetos\\micah");
 
   it("matches everything on an empty query", () => {
     expect(matchesTabQuery(tab, HOME, "   ")).toBe(true);

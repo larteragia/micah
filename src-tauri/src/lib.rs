@@ -1,7 +1,8 @@
 pub mod modules;
 
 use modules::{
-    agent, control, fs, git, history, lsp, media, net, ponte, pty, renasce, secrets, shell, workspace,
+    agent, agent_names, control, fs, git, history, lsp, media, net, painel, ponte, pty, renasce, request_gates, secrets,
+    shell, workspace,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -289,6 +290,11 @@ pub fn run() {
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
                 log::warn!("could not start Micah control server: {error}");
             }
+            if let (Ok(data), Some(cli)) =
+                (_app.path().app_data_dir(), control::find_bundled_cli())
+            {
+                painel::start(&data, &cli);
+            }
             // The process behind the window's content can end while the app
             // runs, and WebKitGTK keeps a frame that answers nothing. Inside
             // the unit that is a death like any other: the app leaves and the
@@ -344,10 +350,16 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             pty::pty_open,
             pty::pty_aba_status,
+            request_gates::request_gates_load,
+            request_gates::request_gates_close,
+            request_gates::request_gates_seen,
+            painel::painel_atencao_load,
+            agent_names::agent_names_claim,
             pty::aba_scroll_state,
             pty::aba_scroll,
             pty::retomar::pty_aba_resume,
             pty::retomar::pty_aba_answer,
+            pty::retomar::pty_aba_new_conversation,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_close,
@@ -387,6 +399,7 @@ pub fn run() {
             fs::grep::fs_glob,
             fs::claude_session::claude_session_tail,
             fs::claude_session::claude_executors,
+            fs::claude_session::claude_live_work,
             fs::claude_session::claude_task_output,
             fs::claude_session::claude_sessions_recent,
             fs::claude_session::claude_session_subagents,

@@ -46,7 +46,8 @@ describe("AI at Work com aba de mídia ativa", () => {
       "|AI at Work|Natal em casa|Sendo feito agora|0|Nada em andamento|Feito|0|",
     );
     expect(html).toContain("h-[200px]");
-    expect(html).toContain("h-[300px]");
+    expect(html.match(/h-\[200px\]/g)).toHaveLength(2);
+    expect(html).not.toContain("h-[300px]");
     expect(html).not.toMatch(/data-ai-work-(model|session|last-action)/);
   });
 });

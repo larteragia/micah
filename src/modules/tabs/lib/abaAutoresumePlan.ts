@@ -9,6 +9,7 @@ import {
 import {
   findLeafAba,
   findLeafCwd,
+  findLeafResume,
   leafIds,
   type PaneNode,
 } from "@/modules/terminal/lib/panes";
@@ -59,12 +60,15 @@ export type Owing = {
 
 /**
  * Every leaf that still owes a resume. A warm tab resumes when it is
- * rendered; a cold one only when its turn was cut, and that resume belongs
- * to the boot, where it can go one at a time.
+ * rendered; a cold one belongs to the boot, where it goes one at a time:
+ * `"cold-cut"` only when its turn was cut, `"cold-anchor"` for every cold
+ * leaf with an anchored conversation, turn cut or finished. A queue entry
+ * whose anchor is gone from the tree owes nothing: the owner rule already
+ * took the session away, so the pane must not resume it on activation.
  */
 export function leavesOwing(
   tabs: ReadonlyArray<Tab>,
-  cold: "warm" | "cold-cut" | "any",
+  cold: "warm" | "cold-cut" | "cold-anchor" | "any",
 ): Owing[] {
   const out: Owing[] = [];
   for (const tab of tabs) {
@@ -72,14 +76,20 @@ export function leavesOwing(
     for (const leafId of leafIds(tab.paneTree)) {
       const pending = peekClaudeResume(leafId);
       if (!pending) continue;
+      const ancorado = findLeafResume(tab.paneTree, leafId);
+      if (ancorado?.toLowerCase() !== pending.sessionId.toLowerCase()) continue;
+      const key = findLeafAba(tab.paneTree, leafId) ?? null;
       if (tab.cold) {
         if (cold === "warm") continue;
         if (cold === "cold-cut" && !pending.inTask) continue;
-      } else if (cold === "cold-cut") continue;
+        // No tmux layer (WSL, blocks): the plain replay keeps exactly its old
+        // boot right — cut turns only; a finished conversation waits.
+        if (cold === "cold-anchor" && key === null && !pending.inTask) continue;
+      } else if (cold === "cold-cut" || cold === "cold-anchor") continue;
       out.push({
         leafId,
         tabId: tab.id,
-        key: findLeafAba(tab.paneTree, leafId) ?? null,
+        key,
         pending,
         cold: Boolean(tab.cold),
         blocks: Boolean(tab.blocks),
@@ -88,4 +98,15 @@ export function leavesOwing(
     }
   }
   return out;
+}
+
+/**
+ * Boot order for a batch of owing leaves: cut turns first, so the work that
+ * was interrupted resumes before idle ones; the rest keep their saved order.
+ */
+export function queueOrder(owing: Owing[]): Owing[] {
+  return [
+    ...owing.filter((o) => o.pending.inTask),
+    ...owing.filter((o) => !o.pending.inTask),
+  ];
 }

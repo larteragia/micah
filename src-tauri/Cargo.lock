@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "micah"
-version = "0.8.49"
+version = "0.8.50"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2708,6 +2708,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "micah-agent-names",
  "micah-control-protocol",
  "notify",
  "nucleo-matcher",
@@ -2739,11 +2740,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "micah-agent-names"
+version = "0.8.50"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "micah-cli"
-version = "0.8.49"
+version = "0.8.50"
 dependencies = [
  "dirs 6.0.0",
  "libc",
+ "micah-agent-names",
  "micah-control-protocol",
  "serde_json",
  "tempfile",
@@ -2752,7 +2763,7 @@ dependencies = [
 
 [[package]]
 name = "micah-control-protocol"
-version = "0.8.49"
+version = "0.8.50"
 dependencies = [
  "serde",
  "serde_json",

@@ -6,6 +6,8 @@
  * every action twice.
  */
 
+import { isClaudeSessionId } from "@/modules/terminal/lib/claudeResume";
+
 export type Block = {
   type: string;
   id?: string;
@@ -27,17 +29,19 @@ export type TaskNotice = {
   /** `<status>`: `completed`, `stopped`, or whatever else the harness says. */
   status: string;
   toolUseId?: string;
-  /**
-   * The note ends a command the stream itself left in the background, not a
-   * sub-agent: it is the harness waking the stream, and names no agent.
-   */
-  background?: true;
   ts?: string;
 };
 
 export type ParsedLine =
   | { kind: "noise" }
-  | { kind: "prompt"; text: string; ts?: string; messageId?: string }
+  | {
+      kind: "prompt";
+      text: string;
+      ts?: string;
+      messageId?: string;
+      /** The line's own `uuid`: what names the request on disk. */
+      uuid?: string;
+    }
   | TaskNotice
   | { kind: "notice"; notice: "interrupted"; ts?: string }
   | {
@@ -127,7 +131,8 @@ const SYSTEM_NOTE = "[SYSTEM NOTIFICATION - NOT USER INPUT]";
 /**
  * The frame the harness puts a sub-agent's report in when the session was
  * mid-turn at the delivery: a meta line naming the session that sent it.
- * Measured 23/12 on a live session (id a9753bb57648e58b7, 02:41:32Z): the
+ * Measured 23/12 on a live session (id sintetico aqui: 0b2c3d4e5f607182,
+ * 02:41:32Z): the
  * only shape of an agent's end that opens no `<task-notification>`, so
  * without it an ended agent stays in the background box.
  */
@@ -182,9 +187,8 @@ function taskNotice(text: string, ts: string | undefined): TaskNotice | null {
 /**
  * The end of a background task, as the harness delivers it to the sub-agent
  * that launched it: a line signed `isMeta` that opens with the harness's
- * preamble, the note a few lines in. Measured 20/12 over every transcript of
- * a machine: it comes in no other shape, and the note of a sub-agent's end
- * never does (that one is never a meta line).
+ * preamble, the note a few lines in. Measured 23/12 over every transcript of a
+ * machine: 28 of commands and one of a sub-agent that a sub-agent launched.
  *
  * The report of a sub-agent the session itself launched comes as the other
  * meta shape, the hand-back: it names no `<task-notification>`, and is what
@@ -204,8 +208,7 @@ function taskEvent(text: string, ts: string | undefined): TaskNotice | null {
   }
   const at = text.indexOf("<task-notification>");
   if (at === -1) return null;
-  const notice = taskNotice(text.slice(at), ts);
-  return notice === null ? null : { ...notice, background: true };
+  return taskNotice(text.slice(at), ts);
 }
 
 /**
@@ -268,6 +271,9 @@ export function parseTranscriptLine(line: string): ParsedLine {
   }
   if (root.type !== "user" && root.type !== "assistant")
     return { kind: "noise" };
+  // The summary the harness writes when it compacts the conversation, signed
+  // as a user's line with no isMeta: not a request, and the one open goes on.
+  if (root.isCompactSummary === true) return { kind: "noise" };
   const message = asRecord(root.message);
   if (!message) return { kind: "noise" };
   const blocks = asBlocks(message.content);
@@ -289,6 +295,7 @@ export function parseTranscriptLine(line: string): ParsedLine {
       if (text !== "" && !isHarnessNotice(text)) {
         const prompt: ParsedLine = { kind: "prompt", text, ts };
         if (messageId !== undefined) prompt.messageId = messageId;
+        if (isClaudeSessionId(root.uuid)) prompt.uuid = root.uuid;
         return prompt;
       }
       if (text.startsWith("[Request interrupted by user"))

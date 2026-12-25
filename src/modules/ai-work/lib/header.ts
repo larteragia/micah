@@ -11,11 +11,11 @@
  * deliberately no list of tabs in here: a chip for every other tab of the
  * space was what the owner rejected in that same word.
  */
-import { isCavaloSessionId } from "./cavaloTranscript";
+import type { Declarado } from "./declaracao";
 import type { ItemStatus, WorkItem } from "./fold";
 import { displayTitle, epochOf } from "./layout";
 import type { RequestGates } from "./progress";
-import { truncate } from "./titles";
+import { requestSummary, truncate } from "./titles";
 
 /** How a request of the person stands, in the words of the panel. */
 export const REQUEST_STATE: Record<string, string> = {
@@ -44,13 +44,18 @@ export const REQUEST_PHASE: Record<string, string> = {
 /** A request still open in a stream nobody heard of for over an hour. */
 const STALE_STATE = "sem atividade";
 
-/** Runes of a request on screen; the whole of it is the tooltip. */
-const REQUEST_MAX = 90;
+/** Runes of a request on screen: more than two lines of the widest panel hold,
+ * so the ellipsis is the screen's. A click opens the whole of it. */
+const REQUEST_MAX = 600;
 
 export type LastRequest = {
   /** `<stream>:<n>` of the request's row: what tells one request from the next. */
   id: string;
-  /** The ask without its "Pedido:" verb, cut to fit a line. */
+  /** With `sessionId`, what the request's marks are kept under. */
+  requestKey?: string;
+  /** The session the feed read, never the tab's. */
+  sessionId?: string;
+  /** The AI's summary of the ask, else the ask without its "Pedido:" verb, cut to fit. */
   title: string;
   /** How it stands. */
   state: string;
@@ -67,15 +72,8 @@ export type LastRequest = {
   unanswered?: true;
   /** The three gates of the delivery, as they stand (absent reads all open). */
   gates?: RequestGates;
-  /** Epoch milliseconds of the request's carimbo; null when the row has none that can be read. */
-  startedMs: number | null;
-  /**
-   * False when the session's carimbos cannot time a request. The mirror of
-   * the Cavalo's TUI gives every line the session's own creation time
-   * (lib/cavaloTranscript.ts): there the bar of the estimate counts from the
-   * moment the panel first saw the request instead.
-   */
-  timed: boolean;
+  /** What the AI of the tab declared of it. */
+  declarado?: Declarado;
 };
 
 export type HeaderFacts = {
@@ -98,21 +96,6 @@ export function sessionModel(model: string | undefined): string | null {
 export function requestState(status: ItemStatus): string {
   if (status === "stale") return STALE_STATE;
   return REQUEST_STATE[status] ?? status;
-}
-
-/**
- * When the bar and the words of the estimate count from: the request's own
- * carimbo when the carimbos can time it, else the moment the panel first saw
- * THAT request (owner's ask of 20/12, kept by the card of 22/12) — which is
- * never more than the truth. Null only with no request at all.
- */
-export function requestStart(
-  request: LastRequest | null,
-  seenAt: number,
-): number | null {
-  if (request === null) return null;
-  if (request.timed && request.startedMs !== null) return request.startedMs;
-  return seenAt;
 }
 
 /**
@@ -163,7 +146,8 @@ export function requestPhase(args: {
   if (args.status === "running")
     return args.bgPending === true ? "respondido_bg_pendente" : "em_andamento";
   if (args.status === "done") {
-    if (args.gates?.validacao !== true) return "respondido_aguardando_validacao";
+    if (args.gates?.validacao !== true)
+      return "respondido_aguardando_validacao";
     if (args.gates?.entrega !== true) return "respondido_aguardando_entrega";
     if (args.gates?.teste !== true) return "respondido_aguardando_teste";
     return "pronta";
@@ -171,12 +155,26 @@ export function requestPhase(args: {
   return args.status;
 }
 
-const phaseWord = (phase: string): string =>
+/** The words of a phase, as the header writes them. */
+export const requestWord = (phase: string): string =>
   REQUEST_PHASE[phase] ?? requestState(phase as ItemStatus);
 
 /**
+ * The words of a request's row in "Requisições": the header's own, except
+ * that a replied request reads "respondido" there whatever its gates say.
+ */
+export function requestRowWord(
+  item: Pick<WorkItem, "status" | "bgPending" | "unanswered">,
+): string {
+  const phase = requestPhase(item);
+  return phase.startsWith("respondido_aguardando_")
+    ? REQUEST_STATE.done
+    : requestWord(phase);
+}
+
+/**
  * `items` are what the feed read, in any order. `sessionId` is the session
- * the panel reads: its shape says whether its carimbos can time a request.
+ * the panel reads: with the request's key, it names the request on disk.
  * `gates` are the three of the house law; absent reads all open, so an
  * answered request never reads pronta before the whole delivery is in.
  */
@@ -208,15 +206,22 @@ export function headerFacts(args: {
         ? null
         : {
             id: ask.id,
-            title: truncate(displayTitle(ask), REQUEST_MAX),
-            state: phaseWord(phase),
+            ...(ask.requestKey !== undefined && args.sessionId
+              ? { requestKey: ask.requestKey, sessionId: args.sessionId }
+              : {}),
+            title:
+              ask.declarado?.resumo ||
+              requestSummary(ask.input, REQUEST_MAX) ||
+              truncate(displayTitle(ask), REQUEST_MAX),
+            state: requestWord(phase),
             phase,
             status: ask.status,
             ...(ask.bgPending === true ? { bgPending: true } : {}),
             ...(ask.unanswered === true ? { unanswered: true } : {}),
             gates,
-            startedMs: epochOf(ask.ts),
-            timed: !isCavaloSessionId(args.sessionId ?? ""),
+            ...(ask.declarado === undefined
+              ? {}
+              : { declarado: ask.declarado }),
           },
   };
 }

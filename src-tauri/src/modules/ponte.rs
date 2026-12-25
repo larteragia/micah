@@ -390,7 +390,7 @@ mod tests {
         PonteSide {
             name: "laptop".into(),
             host: "100.64.0.10".into(),
-            user: "Zigzag".into(),
+            user: "Usuario".into(),
             port: port.into(),
             cmd: "micah flash -p --output-format json".into(),
             timeout_ms: 120_000,
@@ -413,7 +413,7 @@ mod tests {
                 "ConnectTimeout=10",
                 "-p",
                 "2222",
-                "Zigzag@100.64.0.10",
+                "Usuario@100.64.0.10",
                 "micah flash -p --output-format json",
             ]
         );
@@ -427,7 +427,7 @@ mod tests {
         s.port = String::new();
         let argv = build_ssh_argv(&s, "cmd");
         assert!(!argv.contains(&"-p".to_string()));
-        assert_eq!(argv[5], "Zigzag@100.64.0.10");
+        assert_eq!(argv[5], "Usuario@100.64.0.10");
     }
 
     #[test]
@@ -456,7 +456,7 @@ mod tests {
         );
         assert!(!is_safe_remote_cwd("$(boom)"));
         assert!(!is_safe_remote_cwd("a\nb"));
-        assert!(is_safe_remote_cwd("C:/Users/Zigzag/Volur"));
+        assert!(is_safe_remote_cwd("C:/Users/Usuario/ProjetoA"));
     }
 
     #[test]

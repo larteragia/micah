@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { describe, expect, it, vi } from "vitest";
+import { semaforo } from "@/modules/tabs/lib/semaforo";
+import type { TabWork } from "@/modules/tabs/lib/tabGlow";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
-import { tabGlows, type TabWork } from "@/modules/tabs/lib/tabGlow";
 import { cavaloReader } from "./cavaloReader";
 import type { RecentSession } from "./useSessionScope";
 import { defaultReader, type SubagentInfo } from "./useWorkFeed";
@@ -32,7 +33,11 @@ const carimbo = (secondsAgo = 0) =>
   new Date(clock - secondsAgo * 1000).toISOString();
 const line = (o: unknown) => `${JSON.stringify(o)}\n`;
 const ask = (text: string, ago = 0) =>
-  line({ type: "user", timestamp: carimbo(ago), message: { role: "user", content: text } });
+  line({
+    type: "user",
+    timestamp: carimbo(ago),
+    message: { role: "user", content: text },
+  });
 const call = (id: string, name: string, input: unknown, ago = 0) =>
   line({
     type: "assistant",
@@ -48,7 +53,10 @@ const result = (id: string, extra: Record<string, unknown> = {}, ago = 0) =>
   line({
     type: "user",
     timestamp: carimbo(ago),
-    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] },
+    message: {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: id, content: "ok" }],
+    },
     ...extra,
   });
 const over = (ago = 0) =>
@@ -74,6 +82,16 @@ const QUIET = `${WAITING}${result("t1")}${over()}`;
 /** A session at rest: everything it wrote goes back ten minutes. */
 const REST = `${ask("roda a suite do Card 1", 600)}${call("t1", "Read", { file_path: "/p/a.ts" }, 600)}${result("t1", {}, 600)}${over(600)}`;
 
+/**
+ * The state a reading tells, matched on its own: what changed in the scene.
+ * (The sessão and the pedido the semaforo reads come with it; the pedido is
+ * asserted in whole where a test below leans on it.)
+ */
+const estado = (
+  state: "live" | "open" | "quiet",
+  over: Record<string, unknown> = {},
+): Record<string, unknown> => expect.objectContaining({ state, ...over });
+
 type File = { data: string; mtime_ms?: number; at?: number };
 
 function fakeReader(
@@ -90,7 +108,11 @@ function fakeReader(
     gate: null as Promise<void> | null,
   };
   const reader = {
-    tail: async (sessionId: string, offset: number | null, agent: string | null) => {
+    tail: async (
+      sessionId: string,
+      offset: number | null,
+      agent: string | null,
+    ) => {
       calls.tail.push([sessionId, offset, agent]);
       if (calls.gate !== null) await calls.gate;
       if (calls.failNext) {
@@ -99,9 +121,20 @@ function fakeReader(
       }
       const file = files.get(`${sessionId}/${agent ?? "main"}`);
       if (file === undefined)
-        return { found: false, data: "", next_offset: 0, has_more: false, clipped: false, total: 0 };
+        return {
+          found: false,
+          data: "",
+          next_offset: 0,
+          has_more: false,
+          clipped: false,
+          total: 0,
+        };
       const total = file.data.length;
-      const start = file.at ?? (offset === null ? Math.max(0, total - CHUNK) : Math.min(offset, total));
+      const start =
+        file.at ??
+        (offset === null
+          ? Math.max(0, total - CHUNK)
+          : Math.min(offset, total));
       const end = Math.min(start + CHUNK, total);
       const data = file.data.slice(start, end);
       return {
@@ -151,16 +184,26 @@ function fakeTimers() {
   };
 }
 
-type State = { phases: Record<number, "working" | "attention" | "idle">; agents: Record<number, string> };
+type State = {
+  phases: Record<number, "working" | "attention" | "idle">;
+  agents: Record<number, string>;
+};
 
 function arena(
   files: Map<string, File>,
   extra: {
     listed?: () => SubagentInfo[];
     executors?: () => ExecutorInfo[];
-    process?: (leafId: number) => Promise<{ pid: number; session: string | null; config_dir: string | null; started_ms: number } | null>;
+    process?: (leafId: number) => Promise<{
+      pid: number;
+      session: string | null;
+      config_dir: string | null;
+      started_ms: number;
+    } | null>;
     written?: (cwd: string, live: unknown) => Promise<string | null>;
     recent?: (cwd: string) => Promise<RecentSession[]>;
+    /** The leaves' live pty registry, as the moment of the signal reads it. */
+    ptys?: (tabId: number) => readonly number[];
   } = {},
 ) {
   clock = Date.parse("2026-12-21T12:00:00.000Z");
@@ -176,10 +219,12 @@ function arena(
     process: extra.process ?? (async () => null),
     written: extra.written ?? (async () => null),
     recent: extra.recent ?? (async () => []),
+    ...(extra.ptys && { ptys: extra.ptys }),
     setWork: (tabId, work) => told.push([tabId, work]),
   });
   const lastOf = (tabId: number): TabWork | null => {
-    for (let i = told.length - 1; i >= 0; i--) if (told[i][0] === tabId) return told[i][1];
+    for (let i = told.length - 1; i >= 0; i--)
+      if (told[i][0] === tabId) return told[i][1];
     return undefined as never;
   };
   return {
@@ -202,8 +247,23 @@ const bound = (tabId: number, session: string, pty = tabId): WatchedTab => ({
   leafId: null,
   cwd: null,
 });
-const tabOf = (tabId: number): Tab => ({ id: tabId, kind: "terminal", spaceId: "default", title: "shell", paneTree: { kind: "leaf", id: tabId }, activeLeafId: tabId }) as Tab;
-const young = (agent: string): SubagentInfo => ({ agent_id: agent, size_bytes: 0, mtime_ms: clock, tool_use_id: null, finished: null, meta_mtime_ms: null });
+const tabOf = (tabId: number): Tab =>
+  ({
+    id: tabId,
+    kind: "terminal",
+    spaceId: "default",
+    title: "shell",
+    paneTree: { kind: "leaf", id: tabId },
+    activeLeafId: tabId,
+  }) as Tab;
+const young = (agent: string): SubagentInfo => ({
+  agent_id: agent,
+  size_bytes: 0,
+  mtime_ms: clock,
+  tool_use_id: null,
+  finished: null,
+  meta_mtime_ms: null,
+});
 const executorOf = (launcher: string, session: string): ExecutorInfo => ({
   pid: 4242,
   started_ms: clock,
@@ -217,56 +277,108 @@ const executorOf = (launcher: string, session: string): ExecutorInfo => ({
 describe("the watch reads, for their icons, the tabs the panel is not reading", () => {
   it("a call of the session still waiting lights the tab, with the panel closed", async () => {
     const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(h.lastOf(1)).toEqual(estado("live"));
+  });
+
+  it("what it tells is the whole reading the semaforo leans on", async () => {
+    const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
+    h.watch.sync([bound(1, SESS_A)], null, []);
+    await h.watch.tick();
+    expect(h.lastOf(1)).toEqual({
+      state: "live",
+      sessao: SESS_A,
+      pedido: {
+        key: expect.any(String),
+        status: "running",
+        aberto: true,
+        escritoEm: expect.any(Number),
+        chamadaParadaDesde: expect.any(Number),
+        caladoSeg: 0,
+        vida: "incerto",
+      },
+    });
   });
 
   it("a sub-agent in the background lights it, and an executor alive too", async () => {
     const files = new Map<string, File>([
       [`${SESS_B}/main`, { data: launch("a1", AGENT) }],
-      [`${SESS_B}/${AGENT}`, { data: `${ask("revise o plano")}${call("s1", "Read", { file_path: "/p/b.md" })}` }],
-      [`${SESS_C}/main`, { data: `${ask("revisa no executor")}${call("m9", "Bash", { command: 'claude -p "revise o plano de novo" > exec.log 2>&1', description: "Lança o executor" })}${result("m9")}${over()}` }],
-      [`${EXEC}/main`, { data: `${ask("revise o plano de novo")}${call("e1", "Read", { file_path: "/p/brief.md" })}` }],
+      [
+        `${SESS_B}/${AGENT}`,
+        {
+          data: `${ask("revise o plano")}${call("s1", "Read", { file_path: "/p/b.md" })}`,
+        },
+      ],
+      [
+        `${SESS_C}/main`,
+        {
+          data: `${ask("revisa no executor")}${call("m9", "Bash", { command: 'claude -p "revise o plano de novo" > exec.log 2>&1', description: "Lança o executor" })}${result("m9")}${over()}`,
+        },
+      ],
+      [
+        `${EXEC}/main`,
+        {
+          data: `${ask("revise o plano de novo")}${call("e1", "Read", { file_path: "/p/brief.md" })}`,
+        },
+      ],
     ]);
     const h = arena(files, {
       listed: () => [young(AGENT)],
       executors: () => [executorOf(SESS_C, EXEC)],
     });
-    h.watch.sync([bound(2, SESS_B), bound(3, SESS_C)], null);
+    h.watch.sync([bound(2, SESS_B), bound(3, SESS_C)], null, []);
     // First round: both transcripts are read; the launch counts at once.
     await h.watch.tick();
-    expect(h.lastOf(2)).toEqual({ state: "live" });
+    expect(h.lastOf(2)).toEqual(estado("live"));
     // The executor is listed on a whole read: the tab is at work, so the next round is whole.
     h.advance(1000);
     await h.watch.tick();
     expect(h.calls.executors).toBe(1);
-    expect(h.lastOf(3)).toEqual({ state: "live" });
-    expect(tabGlows({ tab: tabOf(2), signal: null, work: h.lastOf(2) })).toBe(true);
-    expect(tabGlows({ tab: tabOf(3), signal: null, work: h.lastOf(3) })).toBe(true);
+    expect(h.lastOf(3)).toEqual(estado("live"));
+    expect(
+      semaforo({
+        tab: { kind: "terminal" },
+        signal: null,
+        work: h.lastOf(2),
+        atencao: null,
+        agora: clock,
+      }).cor,
+    ).toBe("limao");
+    expect(
+      semaforo({
+        tab: { kind: "terminal" },
+        signal: null,
+        work: h.lastOf(3),
+        atencao: null,
+        agora: clock,
+      }).cor,
+    ).toBe("limao");
   });
 
   it("a tab at rest is asked only its transcript every third round, and read whole every twelfth", async () => {
     const old = { mtime_ms: clock - 10 * MIN };
     const h = arena(new Map([[`${SESS_A}/main`, { data: REST, ...old }]]));
-    h.watch.sync([bound(1, SESS_A)], null);
-    const tails = () => h.calls.tail.filter((c) => c[0] === SESS_A && c[2] === null).length;
+    h.watch.sync([bound(1, SESS_A)], null, []);
+    const tails = () =>
+      h.calls.tail.filter((c) => c[0] === SESS_A && c[2] === null).length;
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "quiet" });
+    expect(h.lastOf(1)).toEqual(estado("quiet"));
     expect(tails()).toBe(1);
     for (let round = 2; round <= 11; round++) {
       h.advance(5000);
       await h.watch.tick();
       expect(tails(), `rodada ${round}`).toBe(1 + Math.floor(round / 3));
-      expect(h.calls.lists).toBe(0);
-      expect(h.calls.executors).toBe(0);
+      // The first read was whole: only it shows a quiet agent of a tab nobody visited.
+      expect(h.calls.lists).toBe(1);
+      expect(h.calls.executors).toBe(1);
     }
     // Twelfth: whole.
     h.advance(5000);
     await h.watch.tick();
     expect(tails()).toBe(5);
-    expect(h.calls.lists).toBe(1);
-    expect(h.calls.executors).toBe(1);
+    expect(h.calls.lists).toBe(2);
+    expect(h.calls.executors).toBe(2);
   });
 
   it("a tab at work is read whole every round, and the walk of processes is once for all tabs", async () => {
@@ -276,17 +388,16 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
         [`${SESS_B}/main`, { data: WAITING }],
       ]),
     );
-    h.watch.sync([bound(1, SESS_A), bound(2, SESS_B)], null);
-    // The first read asks for the transcript alone; from then on the tab is at work.
+    h.watch.sync([bound(1, SESS_A), bound(2, SESS_B)], null, []);
     for (let round = 1; round <= 3; round++) {
       h.advance(5000);
       await h.watch.tick();
-      expect(h.calls.executors, `rodada ${round}`).toBe(round - 1);
+      expect(h.calls.executors, `rodada ${round}`).toBe(round);
     }
     // The listing of sub-agents is a directory each feed reads for its own session.
-    expect(h.calls.lists).toBe(4);
-    expect(h.lastOf(1)).toEqual({ state: "live" });
-    expect(h.lastOf(2)).toEqual({ state: "live" });
+    expect(h.calls.lists).toBe(6);
+    expect(h.lastOf(1)).toEqual(estado("live"));
+    expect(h.lastOf(2)).toEqual(estado("live"));
   });
 
   it("the tab the panel reads is not watched", async () => {
@@ -296,34 +407,34 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
         [`${SESS_B}/main`, { data: WAITING }],
       ]),
     );
-    h.watch.sync([bound(1, SESS_A), bound(2, SESS_B)], 1);
+    h.watch.sync([bound(1, SESS_A), bound(2, SESS_B)], 1, []);
     await h.watch.tick();
     expect(h.calls.tail.some((c) => c[0] === SESS_A)).toBe(false);
     expect(h.lastOf(1)).toBeUndefined();
-    expect(h.lastOf(2)).toEqual({ state: "live" });
+    expect(h.lastOf(2)).toEqual(estado("live"));
   });
 
   it("the panel opens on a watched tab: it is forgotten; the panel leaves: it is read again", async () => {
     const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "live" });
-    h.watch.sync([bound(1, SESS_A)], 1);
+    expect(h.lastOf(1)).toEqual(estado("live"));
+    h.watch.sync([bound(1, SESS_A)], 1, []);
     expect(h.lastOf(1)).toBeNull();
     const antes = h.calls.tail.length;
     await h.watch.tick();
     expect(h.calls.tail.length).toBe(antes);
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(h.lastOf(1)).toEqual(estado("live"));
     expect(h.calls.tail.length).toBe(antes + 1);
   });
 
   it("a closed tab is forgotten, and its reading with it", async () => {
     const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     await h.watch.tick();
-    h.watch.sync([], null);
+    h.watch.sync([], null, []);
     expect(h.lastOf(1)).toBeNull();
   });
 
@@ -337,7 +448,12 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
     const h = arena(files, {
       process: async (leafId) => {
         asked.push(leafId);
-        return { pid: 100 + leafId, session: null, config_dir: "/home/u/.claude", started_ms: clock - MIN };
+        return {
+          pid: 100 + leafId,
+          session: null,
+          config_dir: "/home/u/.claude",
+          started_ms: clock - MIN,
+        };
       },
       written: async (cwd) => {
         writtenFor.push(cwd);
@@ -351,13 +467,13 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
       leafId,
       cwd,
     });
-    h.watch.sync([loose(1, 11, "/p/a"), loose(2, 12, "/p/b")], null);
+    h.watch.sync([loose(1, 11, "/p/a"), loose(2, 12, "/p/b")], null, []);
     await h.watch.tick();
     // Each pane was asked by its own leaf, each directory by its own path.
     expect(asked).toEqual([11, 12]);
     expect(writtenFor).toEqual(["/p/a", "/p/b"]);
-    expect(h.lastOf(1)).toEqual({ state: "live" });
-    expect(h.lastOf(2)).toEqual({ state: "quiet" });
+    expect(h.lastOf(1)).toEqual(estado("live"));
+    expect(h.lastOf(2)).toEqual(estado("quiet"));
     // The watch has no way to bind a tab: the entries it was given are as they came.
     expect(loose(1, 11, "/p/a").session).toBeNull();
   });
@@ -369,16 +485,26 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
     ]);
     const writtenFor: string[] = [];
     const h = arena(files, {
-      process: async () => ({ pid: 5, driving: SESS_A, session: SESS_B, config_dir: "/home/u/.claude", started_ms: clock }),
+      process: async () => ({
+        pid: 5,
+        driving: SESS_A,
+        session: SESS_B,
+        config_dir: "/home/u/.claude",
+        started_ms: clock,
+      }),
       written: async (cwd) => {
         writtenFor.push(cwd);
         return SESS_B;
       },
     });
-    h.watch.sync([{ tabId: 1, session: null, ptyIds: [1], leafId: 11, cwd: "/p/a" }], null);
+    h.watch.sync(
+      [{ tabId: 1, session: null, ptyIds: [1], leafId: 11, cwd: "/p/a" }],
+      null,
+      [],
+    );
     await h.watch.tick();
     expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_A]);
-    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(h.lastOf(1)).toEqual(estado("live"));
     // Neither the command line nor the guess is asked.
     expect(writtenFor).toEqual([]);
   });
@@ -390,10 +516,20 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
     ]);
     let daVez: "linha" | "escrita" = "linha";
     const h = arena(files, {
-      process: async () => ({ pid: 5, driving: null, session: daVez === "linha" ? SESS_B : null, config_dir: "/home/u/.claude", started_ms: clock }),
+      process: async () => ({
+        pid: 5,
+        driving: null,
+        session: daVez === "linha" ? SESS_B : null,
+        config_dir: "/home/u/.claude",
+        started_ms: clock,
+      }),
       written: async () => SESS_B,
     });
-    h.watch.sync([{ tabId: 1, session: null, ptyIds: [1], leafId: 11, cwd: "/p/a" }], null);
+    h.watch.sync(
+      [{ tabId: 1, session: null, ptyIds: [1], leafId: 11, cwd: "/p/a" }],
+      null,
+      [],
+    );
     await h.watch.tick();
     expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_B]);
     daVez = "escrita";
@@ -402,12 +538,16 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
       await h.watch.tick();
     }
     expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_B, SESS_B]);
-    expect(h.lastOf(1)).toEqual({ state: "quiet" });
+    expect(h.lastOf(1)).toEqual(estado("quiet"));
   });
 
   it("a tab with no session and no Claude in its pane reads nothing", async () => {
     const h = arena(new Map());
-    h.watch.sync([{ tabId: 1, session: null, ptyIds: [1], leafId: 11, cwd: "/p/a" }], null);
+    h.watch.sync(
+      [{ tabId: 1, session: null, ptyIds: [1], leafId: 11, cwd: "/p/a" }],
+      null,
+      [],
+    );
     await h.watch.tick();
     expect(h.calls.tail).toEqual([]);
     expect(h.lastOf(1)).toBeUndefined();
@@ -438,7 +578,7 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
         written: async () => null,
         setWork: (tabId, work) => told.push([tabId, work]),
       });
-      watch.sync([bound(1, "cavalo-abc123"), bound(2, SESS_A)], null);
+      watch.sync([bound(1, "cavalo-abc123"), bound(2, SESS_A)], null, []);
       await watch.tick();
       expect(claude).toHaveBeenCalledTimes(1);
       expect(claude).toHaveBeenCalledWith(SESS_A, null, null);
@@ -451,37 +591,60 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
   });
 
   it("an open turn with no carimbo, or with one ahead of the clock, does not light the tab", async () => {
-    const open = `${line({ type: "user", message: { role: "user", content: "roda a suite do Card 1" } })}${line({
-      type: "assistant",
-      message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }] },
-    })}${line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } })}`;
+    const open = `${line({ type: "user", message: { role: "user", content: "roda a suite do Card 1" } })}${line(
+      {
+        type: "assistant",
+        message: {
+          role: "assistant",
+          stop_reason: "tool_use",
+          content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }],
+        },
+      },
+    )}${line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } })}`;
     const h = arena(new Map([[`${SESS_A}/main`, { data: open }]]));
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "open", fresh: false });
-    expect(tabGlows({ tab: tabOf(1), signal: null, work: h.lastOf(1) })).toBe(false);
+    expect(h.lastOf(1)).toEqual(estado("open", { fresh: false }));
+    expect(
+      semaforo({
+        tab: { kind: "terminal" },
+        signal: null,
+        work: h.lastOf(1),
+        atencao: null,
+        agora: clock,
+      }).cor,
+    ).toBeNull();
 
-    const ahead = arena(new Map([[`${SESS_A}/main`, { data: open, mtime_ms: clock + 30 * MIN }]]));
-    ahead.watch.sync([bound(1, SESS_A)], null);
+    const ahead = arena(
+      new Map([[`${SESS_A}/main`, { data: open, mtime_ms: clock + 30 * MIN }]]),
+    );
+    ahead.watch.sync([bound(1, SESS_A)], null, []);
     await ahead.watch.tick();
-    expect(ahead.lastOf(1)).toEqual({ state: "open", fresh: false });
+    expect(ahead.lastOf(1)).toEqual(estado("open", { fresh: false }));
   });
 
   it("the detector waking a tab reads it at once, and keeps it at work for a while", async () => {
     const files = new Map([
       [`${SESS_A}/main`, { data: QUIET, mtime_ms: clock - 10 * MIN }],
     ]);
-    const h = arena(files);
-    h.watch.sync([bound(1, SESS_A)], null);
+    // The pty registry stands in: the tab of the test is not in the app's
+    // own list the default read walks (2f, C3).
+    const h = arena(files, { ptys: (tabId) => [tabId] });
+    h.watch.sync([bound(1, SESS_A)], null, []);
     h.watch.start();
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "quiet" });
+    expect(h.lastOf(1)).toEqual(estado("quiet"));
     // The person submits a prompt: the harness writes it, then the marker.
-    files.set(`${SESS_A}/main`, { data: `${QUIET}${ask("de novo")}${call("t2", "Read", { file_path: "/p/b.ts" })}`, mtime_ms: clock });
+    files.set(`${SESS_A}/main`, {
+      data: `${QUIET}${ask("de novo")}${call("t2", "Read", { file_path: "/p/b.ts" })}`,
+      mtime_ms: clock,
+    });
     h.activity.setState({ phases: { 1: "working" }, agents: { 1: "claude" } });
     for (let i = 0; i < 12; i++) await Promise.resolve();
-    expect(h.lastOf(1)).toEqual({ state: "live" });
-    expect(h.told.filter(([tabId]) => tabId === 1).length).toBeGreaterThanOrEqual(2);
+    expect(h.lastOf(1)).toEqual(estado("live"));
+    expect(
+      h.told.filter(([tabId]) => tabId === 1).length,
+    ).toBeGreaterThanOrEqual(2);
     // Still read as at work a while later even if nothing else says so.
     h.advance(100 * 1000);
     await h.watch.tick();
@@ -495,7 +658,11 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
     for (let n = 1; n <= 5; n++)
       files.set(`s${n}/main`, { data: REST, mtime_ms: clock - 10 * MIN });
     const h = arena(files);
-    h.watch.sync([1, 2, 3, 4, 5].map((n) => bound(n, `s${n}`)), null);
+    h.watch.sync(
+      [1, 2, 3, 4, 5].map((n) => bound(n, `s${n}`)),
+      null,
+      [],
+    );
     const readSoFar = () => new Set(h.calls.tail.map((c) => c[0])).size;
     await h.watch.tick();
     expect(readSoFar()).toBe(2);
@@ -518,7 +685,11 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
         return null;
       },
     });
-    h.watch.sync([{ tabId: 1, session: null, ptyIds: [1], leafId: 11, cwd: "/p/a" }], null);
+    h.watch.sync(
+      [{ tabId: 1, session: null, ptyIds: [1], leafId: 11, cwd: "/p/a" }],
+      null,
+      [],
+    );
     await h.watch.tick();
     expect(asked).toEqual([11]);
     // Nothing is waiting: no round is called for soon (it would never end).
@@ -544,22 +715,22 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
       ],
     ]);
     const h = arena(files);
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "open", fresh: true });
+    expect(h.lastOf(1)).toEqual(estado("open", { fresh: true }));
     const lists = () => h.calls.lists;
-    expect(lists()).toBe(0);
-    h.advance(5000);
-    await h.watch.tick();
     expect(lists()).toBe(1);
     h.advance(5000);
     await h.watch.tick();
     expect(lists()).toBe(2);
+    h.advance(5000);
+    await h.watch.tick();
+    expect(lists()).toBe(3);
   });
 
   it("a tab that leaves while its transcript is being read is told nothing more", async () => {
     const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     let release: () => void = () => {};
     h.calls.gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -567,21 +738,28 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
     const round = h.watch.tick();
     await Promise.resolve();
     // The panel opens on the tab while the host has not answered.
-    h.watch.sync([bound(1, SESS_A)], 1);
+    h.watch.sync([bound(1, SESS_A)], 1, []);
     expect(h.lastOf(1)).toBeNull();
     h.calls.gate = null;
     release();
     await round;
     expect(h.told).toEqual([[1, null]]);
     // Back to the watch, it is read again as if new.
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(h.lastOf(1)).toEqual(estado("live"));
   });
 
   it("a tab that leaves while its pane is being asked reads nothing and is told nothing more", async () => {
     const files = new Map([[`${SESS_A}/main`, { data: WAITING }]]);
-    let answer: (live: { pid: number; session: string | null; config_dir: string | null; started_ms: number } | null) => void = () => {};
+    let answer: (
+      live: {
+        pid: number;
+        session: string | null;
+        config_dir: string | null;
+        started_ms: number;
+      } | null,
+    ) => void = () => {};
     const h = arena(files, {
       process: () =>
         new Promise((resolve) => {
@@ -589,11 +767,20 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
         }),
       written: async () => SESS_A,
     });
-    h.watch.sync([{ tabId: 1, session: null, ptyIds: [1], leafId: 11, cwd: "/p/a" }], null);
+    h.watch.sync(
+      [{ tabId: 1, session: null, ptyIds: [1], leafId: 11, cwd: "/p/a" }],
+      null,
+      [],
+    );
     const round = h.watch.tick();
     await Promise.resolve();
-    h.watch.sync([], null);
-    answer({ pid: 5, session: null, config_dir: "/home/u/.claude", started_ms: clock });
+    h.watch.sync([], null, []);
+    answer({
+      pid: 5,
+      session: null,
+      config_dir: "/home/u/.claude",
+      started_ms: clock,
+    });
     await round;
     expect(h.calls.tail).toEqual([]);
     expect(h.told).toEqual([[1, null]]);
@@ -601,22 +788,22 @@ describe("the watch reads, for their icons, the tabs the panel is not reading", 
 
   it("a read that fails leaves the tab with what it was last told", async () => {
     const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     await h.watch.tick();
     const antes = h.told.length;
     h.calls.failNext = true;
     h.advance(5000);
     await h.watch.tick();
     expect(h.told.length).toBe(antes);
-    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(h.lastOf(1)).toEqual(estado("live"));
   });
 
   it("stop forgets every tab and reads nothing more", async () => {
     const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     h.watch.start();
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(h.lastOf(1)).toEqual(estado("live"));
     h.watch.stop();
     expect(h.lastOf(1)).toBeNull();
     const antes = h.calls.tail.length;
@@ -630,9 +817,9 @@ describe("a session of hours", () => {
   it("past two megabytes read since the first read, the reading starts again from the end, and the tab does not blink", async () => {
     const files = new Map([[`${SESS_A}/main`, { data: WAITING }]]);
     const h = arena(files);
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(h.lastOf(1)).toEqual(estado("live"));
     const said = h.told.length;
     // The session goes on for hours.
     const big = line({
@@ -650,7 +837,7 @@ describe("a session of hours", () => {
       h.advance(5000);
       await h.watch.tick();
     }
-    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(h.lastOf(1)).toEqual(estado("live"));
     // Nobody told the tab it stopped glowing.
     expect(h.told.slice(said).filter(([, work]) => work === null)).toEqual([]);
     // And the reading began again from the end of the file: after reads by
@@ -659,18 +846,61 @@ describe("a session of hours", () => {
     expect(offsets[0]).toBeNull();
     const again = offsets.indexOf(null, 1);
     expect(again).toBeGreaterThan(4);
-    expect(offsets.slice(1, again).every((offset) => offset !== null)).toBe(true);
+    expect(offsets.slice(1, again).every((offset) => offset !== null)).toBe(
+      true,
+    );
   });
 });
 
 describe("which tabs the column hands to the watch", () => {
   it("the terminals that are the person's own, each with its panes, its binding and the directory of its focused pane", () => {
     const tabs = [
-      { id: 1, kind: "terminal", spaceId: "default", title: "a", cwd: "/p/aba", paneTree: { kind: "leaf", id: 11 }, activeLeafId: 11, sessao: SESS_A },
-      { id: 2, kind: "terminal", spaceId: "default", title: "b", cwd: "/p/aba", paneTree: { kind: "leaf", id: 21, cwd: "/p/folha" }, activeLeafId: 21 },
-      { id: 3, kind: "terminal", spaceId: "default", title: "c", cwd: "/p/privada", paneTree: { kind: "leaf", id: 31 }, activeLeafId: 31, private: true, sessao: SESS_B },
-      { id: 4, kind: "editor", spaceId: "default", title: "d.ts", path: "/p/d.ts", dirty: false, preview: false },
-      { id: 5, kind: "markdown", spaceId: "default", title: "e.md", path: "/p/e.md" },
+      {
+        id: 1,
+        kind: "terminal",
+        spaceId: "default",
+        title: "a",
+        cwd: "/p/aba",
+        paneTree: { kind: "leaf", id: 11 },
+        activeLeafId: 11,
+        sessao: SESS_A,
+      },
+      {
+        id: 2,
+        kind: "terminal",
+        spaceId: "default",
+        title: "b",
+        cwd: "/p/aba",
+        paneTree: { kind: "leaf", id: 21, cwd: "/p/folha" },
+        activeLeafId: 21,
+      },
+      {
+        id: 3,
+        kind: "terminal",
+        spaceId: "default",
+        title: "c",
+        cwd: "/p/privada",
+        paneTree: { kind: "leaf", id: 31 },
+        activeLeafId: 31,
+        private: true,
+        sessao: SESS_B,
+      },
+      {
+        id: 4,
+        kind: "editor",
+        spaceId: "default",
+        title: "d.ts",
+        path: "/p/d.ts",
+        dirty: false,
+        preview: false,
+      },
+      {
+        id: 5,
+        kind: "markdown",
+        spaceId: "default",
+        title: "e.md",
+        path: "/p/e.md",
+      },
     ] as unknown as Tab[];
     expect(watchedTabs(tabs)).toEqual([
       { tabId: 1, session: SESS_A, ptyIds: [], leafId: 11, cwd: "/p/aba" },
@@ -680,7 +910,11 @@ describe("which tabs the column hands to the watch", () => {
 });
 
 describe("the tab with no Claude of its own, read by its directory", () => {
-  const loose = (tabId: number, leafId: number, cwd: string | null): WatchedTab => ({
+  const loose = (
+    tabId: number,
+    leafId: number,
+    cwd: string | null,
+  ): WatchedTab => ({
     tabId,
     session: null,
     ptyIds: [leafId],
@@ -698,12 +932,20 @@ describe("the tab with no Claude of its own, read by its directory", () => {
       },
     });
     const tab = loose(1, 11, "/p/a");
-    h.watch.sync([tab], null);
+    h.watch.sync([tab], null, []);
     await h.watch.tick();
     expect(asked).toEqual(["/p/a"]);
     expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_A]);
-    expect(h.lastOf(1)).toEqual({ state: "live" });
-    expect(tabGlows({ tab: tabOf(1), signal: null, work: h.lastOf(1) })).toBe(true);
+    expect(h.lastOf(1)).toEqual(estado("live"));
+    expect(
+      semaforo({
+        tab: { kind: "terminal" },
+        signal: null,
+        work: h.lastOf(1),
+        atencao: null,
+        agora: clock,
+      }).cor,
+    ).toBe("limao");
     // The watch has no way to bind a tab: the entry it was given is as it came.
     expect(tab.session).toBeNull();
   });
@@ -711,10 +953,14 @@ describe("the tab with no Claude of its own, read by its directory", () => {
   it("a directory whose newest writing is older than the quarter of an hour lights nothing", async () => {
     const h = arena(new Map(), {
       recent: async () => [
-        { session_id: SESS_A, mtime_ms: clock - WATCH_DIRECTORY_WINDOW_MS - 1, size_bytes: 120 },
+        {
+          session_id: SESS_A,
+          mtime_ms: clock - WATCH_DIRECTORY_WINDOW_MS - 1,
+          size_bytes: 120,
+        },
       ],
     });
-    h.watch.sync([loose(1, 11, "/p/a")], null);
+    h.watch.sync([loose(1, 11, "/p/a")], null, []);
     await h.watch.tick();
     expect(h.calls.tail).toEqual([]);
     expect(h.lastOf(1)).toBeUndefined();
@@ -728,10 +974,75 @@ describe("the tab with no Claude of its own, read by its directory", () => {
         return [{ session_id: SESS_A, mtime_ms: clock, size_bytes: 120 }];
       },
     });
-    h.watch.sync([loose(1, 11, "/p/a"), loose(2, 12, "/p/a")], null);
+    h.watch.sync([loose(1, 11, "/p/a"), loose(2, 12, "/p/a")], null, []);
     await h.watch.tick();
     expect(asked).toEqual([]);
     expect(h.calls.tail).toEqual([]);
+  });
+
+  it("the panel's tab in the same folder counts: the directory is not this tab's alone", async () => {
+    // The panel reads its own tab; the watch counts it anyway when it says
+    // whether a folder is one tab's alone.
+    const asked: string[] = [];
+    const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]), {
+      recent: async (cwd) => {
+        asked.push(cwd);
+        return [{ session_id: SESS_A, mtime_ms: clock, size_bytes: 120 }];
+      },
+    });
+    const painel = { ...tabOf(9), cwd: "/p/a" };
+    h.watch.sync([loose(1, 11, "/p/a")], 9, [tabOf(1), painel]);
+    await h.watch.tick();
+    expect(asked).toEqual([]);
+    expect(h.calls.tail).toEqual([]);
+  });
+
+  it("a session another tab owns is not read, bound or found", async () => {
+    // Tab 2 owns SESS_A (it cites it); tab 1's pane claude names SESS_A:
+    // the watch leaves it to the owner and reads nothing for tab 1.
+    const files = new Map([[`${SESS_A}/main`, { data: WAITING }]]);
+    const h = arena(files, {
+      process: async () => ({
+        pid: 5,
+        driving: SESS_A,
+        session: null,
+        config_dir: "/home/u/.claude",
+        started_ms: clock,
+      }),
+    });
+    const dona = { ...tabOf(2), sessao: SESS_A };
+    h.watch.sync([loose(1, 11, "/p/a")], null, [tabOf(1), dona]);
+    await h.watch.tick();
+    expect(h.calls.tail).toEqual([]);
+    expect(h.lastOf(1)).toBeUndefined();
+  });
+
+  it("the tab that owns the session keeps reading it", async () => {
+    const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
+    h.watch.sync([bound(2, SESS_A)], null, [
+      tabOf(1),
+      { ...tabOf(2), sessao: SESS_A } as Tab,
+    ]);
+    await h.watch.tick();
+    expect(h.lastOf(2)).toEqual(estado("live"));
+  });
+
+  it("a pane of a split counts by its own folder, not by its tab's", async () => {
+    const asked: string[] = [];
+    const h = arena(new Map(), {
+      recent: async (cwd) => {
+        asked.push(cwd);
+        return [];
+      },
+    });
+    const outra = {
+      ...tabOf(9),
+      cwd: "/p/b",
+      paneTree: { kind: "leaf", id: 9, cwd: "/p/a" },
+    } as Tab;
+    h.watch.sync([loose(1, 11, "/p/a")], null, [tabOf(1), outra]);
+    await h.watch.tick();
+    expect(asked).toEqual([]);
   });
 
   it("a Claude of the pane's own wins over the directory, the day one arrives", async () => {
@@ -743,11 +1054,19 @@ describe("the tab with no Claude of its own, read by its directory", () => {
     const h = arena(files, {
       process: async () =>
         daVez
-          ? { pid: 5, driving: SESS_B, session: null, config_dir: "/home/u/.claude", started_ms: clock }
+          ? {
+              pid: 5,
+              driving: SESS_B,
+              session: null,
+              config_dir: "/home/u/.claude",
+              started_ms: clock,
+            }
           : null,
-      recent: async () => [{ session_id: SESS_A, mtime_ms: clock, size_bytes: 120 }],
+      recent: async () => [
+        { session_id: SESS_A, mtime_ms: clock, size_bytes: 120 },
+      ],
     });
-    h.watch.sync([loose(1, 11, "/p/a")], null);
+    h.watch.sync([loose(1, 11, "/p/a")], null, []);
     await h.watch.tick();
     expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_A]);
     daVez = true;
@@ -764,7 +1083,7 @@ describe("the tab with no Claude of its own, read by its directory", () => {
         return [];
       },
     });
-    h.watch.sync([loose(1, 11, null)], null);
+    h.watch.sync([loose(1, 11, null)], null, []);
     await h.watch.tick();
     expect(asked).toEqual([]);
     expect(h.calls.tail).toEqual([]);
@@ -779,30 +1098,30 @@ describe("the mount of the watch at the root of the app", () => {
     ]);
     const h = arena(files);
     const mount = new WatchMount(() => h.watch);
-    mount.sync([bound(1, SESS_A), bound(2, SESS_B)], 1);
+    mount.sync([bound(1, SESS_A), bound(2, SESS_B)], 1, []);
     await h.watch.tick();
     expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_B]);
     expect(h.lastOf(1)).toBeUndefined();
     // The panel moves to the other tab: the one it left is read again, and
     // the one it took is forgotten (told so, never read).
-    mount.sync([bound(1, SESS_A), bound(2, SESS_B)], 2);
+    mount.sync([bound(1, SESS_A), bound(2, SESS_B)], 2, []);
     h.advance(5000);
     await h.watch.tick();
     expect(h.calls.tail.map((c) => c[0])).toEqual([SESS_B, SESS_A]);
-    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(h.lastOf(1)).toEqual(estado("live"));
     expect(h.lastOf(2)).toBeNull();
   });
 
   it("starts with the first terminal of the person's own and stops with the last", async () => {
     const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
     const mount = new WatchMount(() => h.watch);
-    mount.sync([], null);
+    mount.sync([], null, []);
     await h.watch.tick();
     expect(h.calls.tail).toEqual([]);
-    mount.sync([bound(1, SESS_A)], null);
+    mount.sync([bound(1, SESS_A)], null, []);
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "live" });
-    mount.sync([], null);
+    expect(h.lastOf(1)).toEqual(estado("live"));
+    mount.sync([], null, []);
     expect(h.lastOf(1)).toBeNull();
     await h.watch.tick();
     expect(h.calls.tail).toHaveLength(1);
@@ -811,7 +1130,7 @@ describe("the mount of the watch at the root of the app", () => {
   it("the mount ending stops the watch: every tab is forgotten", async () => {
     const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
     const mount = new WatchMount(() => h.watch);
-    mount.sync([bound(1, SESS_A)], null);
+    mount.sync([bound(1, SESS_A)], null, []);
     mount.unmount();
     expect(h.lastOf(1)).toBeNull();
     await h.watch.tick();
@@ -820,12 +1139,15 @@ describe("the mount of the watch at the root of the app", () => {
 
   it("a window that is not the one on screen pauses every round and every wake", async () => {
     const h = arena(new Map([[`${SESS_A}/main`, { data: WAITING }]]));
-    h.watch.sync([bound(1, SESS_A)], null);
+    h.watch.sync([bound(1, SESS_A)], null, []);
     h.watch.start();
     vi.stubGlobal("document", { visibilityState: "hidden" });
     try {
       await h.watch.tick();
-      h.activity.setState({ phases: { 1: "working" }, agents: { 1: "claude" } });
+      h.activity.setState({
+        phases: { 1: "working" },
+        agents: { 1: "claude" },
+      });
       for (let i = 0; i < 12; i++) await Promise.resolve();
       expect(h.calls.tail).toEqual([]);
       expect(h.lastOf(1)).toBeUndefined();
@@ -834,7 +1156,59 @@ describe("the mount of the watch at the root of the app", () => {
     }
     // Back on screen, the readings pick up where they left.
     await h.watch.tick();
-    expect(h.lastOf(1)).toEqual({ state: "live" });
+    expect(h.lastOf(1)).toEqual(estado("live"));
   });
 });
 
+// ---- 2f (C3): o sinal é julgado pelos ptys do momento ----
+
+describe("os ptys do sinal (2f, C3)", () => {
+  const silenciosa = (): Map<string, File> =>
+    new Map([[`${SESS_A}/main`, { data: QUIET, mtime_ms: Date.parse("2026-12-21T12:00:00.000Z") - 10 * MIN }]]);
+
+  it("o pty nascido depois do último sync é o que o sinal alcança", async () => {
+    const files = silenciosa();
+    const vivos = new Map<number, number[]>();
+    const h = arena(files, { ptys: (tabId) => vivos.get(tabId) ?? [] });
+    // O sync congelou a lista vazia: o pty não existia ainda.
+    h.watch.sync(
+      [{ tabId: 1, session: SESS_A, ptyIds: [], leafId: null, cwd: null }],
+      null,
+      [],
+    );
+    h.watch.start();
+    await h.watch.tick();
+    expect(h.lastOf(1)).toEqual(estado("quiet"));
+    // A pessoa submete o pedido: o transcript cresce. O pty (7) nasce; nenhum
+    // render correu. O sinal chega nele — e acorda.
+    files.set(`${SESS_A}/main`, {
+      data: `${QUIET}${ask("de novo")}${call("t2", "Read", { file_path: "/p/b.ts" })}`,
+      mtime_ms: clock,
+    });
+    vivos.set(1, [7]);
+    h.activity.setState({ phases: { 7: "working" }, agents: { 7: "claude" } });
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    expect(h.lastOf(1)).toEqual(estado("live"));
+    // O do primeiro tique (o start) e o da releitura do despertar.
+    expect(h.timeouts.length).toBe(2);
+  });
+
+  it("a lista congelada não julga mais: sinal no pty velho não acorda", async () => {
+    const vivos = new Map<number, number[]>([[1, [7]]]);
+    const h = arena(silenciosa(), { ptys: (tabId) => vivos.get(tabId) ?? [] });
+    // O sync congelou [5]: o pty de antes, já substituído pelo 7.
+    h.watch.sync(
+      [{ tabId: 1, session: SESS_A, ptyIds: [5], leafId: null, cwd: null }],
+      null,
+      [],
+    );
+    h.watch.start();
+    await h.watch.tick();
+    expect(h.lastOf(1)).toEqual(estado("quiet"));
+    h.activity.setState({ phases: { 5: "working" }, agents: { 5: "claude" } });
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    expect(h.lastOf(1)).toEqual(estado("quiet"));
+    // Só o tique do start: nada acordou.
+    expect(h.timeouts.length).toBe(1);
+  });
+});

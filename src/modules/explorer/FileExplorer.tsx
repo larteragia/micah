@@ -1001,7 +1001,7 @@ function RootNavigator({
       .catch(() => setDrives([]));
   }, [open, drives]);
 
-  // "C:/Users/Zigzag" -> "C:/Users" -> "C:/"; a drive root has no parent.
+  // "C:/Users/Usuario" -> "C:/Users" -> "C:/"; a drive root has no parent.
   const parent = (() => {
     const trimmed = rootPath.replace(/\/+$/, "");
     const i = trimmed.lastIndexOf("/");

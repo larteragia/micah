@@ -5,7 +5,7 @@
 //! reproduces that list from the same sources the desktop reads, so the sidebar
 //! matches what the user already sees in their file manager.
 //!
-//! **Listing places never touches a remote filesystem.** `/mnt/dsm-*` is CIFS
+//! **Listing places never touches a remote filesystem.** `/mnt/nas-*` is CIFS
 //! behind autofs, and a single `is_dir()` on a share whose NAS is asleep stalls
 //! the SMB client for tens of seconds — the same trap `list_drives_blocking`
 //! documents in `tree.rs`. Existence is only checked for the XDG user dirs and
@@ -284,7 +284,7 @@ pub fn parse_proc_mounts(contents: &str) -> Vec<(String, String, String)> {
 }
 
 /// The mounts worth showing as navigable volumes: everything under the usual
-/// mount roots that is not a pseudo filesystem. `/mnt/dsm-*` can appear twice in
+/// mount roots that is not a pseudo filesystem. `/mnt/nas-*` can appear twice in
 /// `/proc/mounts` (the autofs trigger and the real cifs mount); both are kept as
 /// one row, with the real mount winning over the trigger.
 pub fn navigable_mounts(entries: &[(String, String, String)]) -> Vec<(String, String, String)> {
@@ -334,7 +334,7 @@ pub fn is_network_uri(uri: &str) -> bool {
     !rest.is_empty() && NETWORK_SCHEMES.contains(&scheme.to_lowercase().as_str())
 }
 
-/// `smb://zigzag@host/C$` -> `smb://host/C$`. A place label is rendered, and
+/// `smb://usuario@host/C$` -> `smb://host/C$`. A place label is rendered, and
 /// a username in a tooltip is a credential hint the sidebar does not need.
 pub fn hide_userinfo(uri: &str) -> String {
     let Some((scheme, rest)) = uri.split_once("://") else {
@@ -424,7 +424,7 @@ pub fn build_bookmarks(contents: &str, user_paths: &[String]) -> Vec<PlaceEntry>
 // IO
 // ---------------------------------------------------------------------------
 
-/// Prefix test on path segments — `/home/zig` is not under `/home/zigzag`.
+/// Prefix test on path segments — `/home/zig` is not under `/home/usuario`.
 fn is_under(path: &str, home: &str) -> bool {
     let home = home.trim_end_matches('/');
     path == home || path.starts_with(&format!("{home}/"))
@@ -597,7 +597,7 @@ fn mounts_blocking() -> Vec<PlaceEntry> {
     let parsed = parse_proc_mounts(&contents);
     navigable_mounts(&parsed)
         .into_iter()
-        // The device (`//192.168.1.50/Documents`) is deliberately dropped: it
+        // The device (`//192.168.1.201/Documents`) is deliberately dropped: it
         // carries the server address and share name, the UI has no use for it,
         // and everything the webview holds is readable by any local process
         // while the WebKit inspector is on.
@@ -666,45 +666,45 @@ XDG_VIDEOS_DIR="$HOME/Videos"
 "#;
 
     // The real file on the machine this card was written for.
-    const BOOKMARKS: &str = "file:///home/zigzag/Documents\n\
-file:///home/zigzag/Music\n\
-file:///home/zigzag/Pictures\n\
-file:///home/zigzag/Videos\n\
-file:///home/zigzag/Downloads\n\
-file:///mnt/dsm-documents NAS-DSM · Documentos\n\
-file:///mnt/dsm-home NAS-DSM · Home\n\
-file:///mnt/dsm-fotos NAS-DSM · Fotos e Vídeos\n\
-smb://zigzag@100.64.0.10/C$ laptop\n";
+    const BOOKMARKS: &str = "file:///home/usuario/Documents\n\
+file:///home/usuario/Music\n\
+file:///home/usuario/Pictures\n\
+file:///home/usuario/Videos\n\
+file:///home/usuario/Downloads\n\
+file:///mnt/nas-documentos NAS-DSM · Documentos\n\
+file:///mnt/nas-home NAS-DSM · Home\n\
+file:///mnt/nas-fotos NAS-DSM · Fotos e Vídeos\n\
+smb://usuario@100.64.0.10/C$ laptop\n";
 
     #[test]
     fn user_dirs_expand_home_and_skip_comments() {
-        let dirs = parse_user_dirs(USER_DIRS, "/home/zigzag");
+        let dirs = parse_user_dirs(USER_DIRS, "/home/usuario");
         assert!(dirs.contains(&(
             "XDG_PICTURES_DIR".to_string(),
-            "/home/zigzag/Pictures".to_string()
+            "/home/usuario/Pictures".to_string()
         )));
         assert_eq!(dirs.len(), 8);
     }
 
     #[test]
     fn user_dir_pointing_at_home_is_not_a_place() {
-        assert_eq!(parse_user_dir_value("\"$HOME/\"", "/home/zigzag"), None);
-        assert_eq!(parse_user_dir_value("\"\"", "/home/zigzag"), None);
+        assert_eq!(parse_user_dir_value("\"$HOME/\"", "/home/usuario"), None);
+        assert_eq!(parse_user_dir_value("\"\"", "/home/usuario"), None);
     }
 
     #[test]
     fn user_dir_unescapes_shell_escapes() {
         assert_eq!(
-            parse_user_dir_value(r#""$HOME/My \"Docs\"""#, "/home/zigzag"),
-            Some(r#"/home/zigzag/My "Docs""#.to_string())
+            parse_user_dir_value(r#""$HOME/My \"Docs\"""#, "/home/usuario"),
+            Some(r#"/home/usuario/My "Docs""#.to_string())
         );
     }
 
     #[test]
     fn user_dir_can_be_absolute() {
         assert_eq!(
-            parse_user_dir_value("\"/mnt/dsm-fotos/Pictures\"", "/home/zigzag"),
-            Some("/mnt/dsm-fotos/Pictures".to_string())
+            parse_user_dir_value("\"/mnt/nas-fotos/Pictures\"", "/home/usuario"),
+            Some("/mnt/nas-fotos/Pictures".to_string())
         );
     }
 
@@ -718,37 +718,37 @@ smb://zigzag@100.64.0.10/C$ laptop\n";
 
     /// gvfs keeps `%20` literal in the fuse dirname (`Foto%20e%20V%C3%ADdeos`
     /// mounts as `share=foto%20e%20vídeos`), so the old decoded-only contains
-    /// missed a MOUNTED volume — Lei Rodrigo 23/12/2026: that was the "nao
+    /// missed a MOUNTED volume — Lei da casa 23/12/2026: that was the "nao
     /// esta montado" toast on a share that was up. The caller lowercases the
     /// dirname, as `gvfs_path_for` does before calling this.
     #[test]
     #[cfg(not(windows))]
     fn gvfs_dir_matches_decodes_the_fuse_share_too() {
-        let foto = "smb-share:server=192.168.1.231,share=foto%20e%20vídeos";
+        let foto = "smb-share:server=192.168.1.200,share=foto%20e%20vídeos";
         assert!(gvfs_dir_matches(
             foto,
-            "192.168.1.231",
+            "192.168.1.200",
             &percent_decode("Foto%20e%20V%C3%ADdeos").to_lowercase()
         ));
         // Plain dirnames keep matching.
         assert!(gvfs_dir_matches(
-            "smb-share:server=192.168.1.231,share=documents",
-            "192.168.1.231",
+            "smb-share:server=192.168.1.200,share=documents",
+            "192.168.1.200",
             "documents"
         ));
         // An alternate gvfs spelling, fully escaped, decodes to the same share.
-        let escaped = "smb-share:server=192.168.1.231,share=foto%20e%20v%C3%ADdeos".to_lowercase();
-        assert!(gvfs_dir_matches(&escaped, "192.168.1.231", "foto e vídeos"));
+        let escaped = "smb-share:server=192.168.1.200,share=foto%20e%20v%C3%ADdeos".to_lowercase();
+        assert!(gvfs_dir_matches(&escaped, "192.168.1.200", "foto e vídeos"));
         // Exact share: `home` must not hit `home2`.
         assert!(!gvfs_dir_matches(
-            "smb-share:server=192.168.1.231,share=home2",
-            "192.168.1.231",
+            "smb-share:server=192.168.1.200,share=home2",
+            "192.168.1.200",
             "home"
         ));
         // Wrong host never matches.
         assert!(!gvfs_dir_matches(
             "smb-share:server=10.0.0.5,share=documents",
-            "192.168.1.231",
+            "192.168.1.200",
             "documents"
         ));
     }
@@ -759,23 +759,23 @@ smb://zigzag@100.64.0.10/C$ laptop\n";
         assert_eq!(
             parsed[5],
             (
-                "file:///mnt/dsm-documents".to_string(),
+                "file:///mnt/nas-documentos".to_string(),
                 Some("NAS-DSM · Documentos".to_string())
             )
         );
-        assert_eq!(parsed[0], ("file:///home/zigzag/Documents".to_string(), None));
+        assert_eq!(parsed[0], ("file:///home/usuario/Documents".to_string(), None));
     }
 
     #[test]
     fn bookmarks_drop_the_ones_that_duplicate_user_dirs() {
         let user_paths = vec![
-            "/home/zigzag".to_string(),
-            "/home/zigzag/Desktop".to_string(),
-            "/home/zigzag/Documents".to_string(),
-            "/home/zigzag/Downloads".to_string(),
-            "/home/zigzag/Music".to_string(),
-            "/home/zigzag/Pictures".to_string(),
-            "/home/zigzag/Videos".to_string(),
+            "/home/usuario".to_string(),
+            "/home/usuario/Desktop".to_string(),
+            "/home/usuario/Documents".to_string(),
+            "/home/usuario/Downloads".to_string(),
+            "/home/usuario/Music".to_string(),
+            "/home/usuario/Pictures".to_string(),
+            "/home/usuario/Videos".to_string(),
         ];
         let built = build_bookmarks(BOOKMARKS, &user_paths);
         let labels: Vec<&str> = built.iter().map(|b| b.label.as_str()).collect();
@@ -788,7 +788,7 @@ smb://zigzag@100.64.0.10/C$ laptop\n";
                 "laptop"
             ]
         );
-        assert_eq!(built[0].path.as_deref(), Some("/mnt/dsm-documents"));
+        assert_eq!(built[0].path.as_deref(), Some("/mnt/nas-documentos"));
         assert_eq!(built[3].kind, PlaceKind::Remote);
         assert_eq!(built[3].path, None);
         // The username is stripped before it can reach the webview.
@@ -801,7 +801,7 @@ smb://zigzag@100.64.0.10/C$ laptop\n";
 
     #[test]
     fn bookmark_without_label_falls_back_to_the_decoded_basename() {
-        let built = build_bookmarks("file:///mnt/dsm-fotos/Foto%20e%20V%C3%ADdeos\n", &[]);
+        let built = build_bookmarks("file:///mnt/nas-fotos/Foto%20e%20V%C3%ADdeos\n", &[]);
         assert_eq!(built[0].label, "Foto e Vídeos");
     }
 
@@ -814,8 +814,8 @@ smb://zigzag@100.64.0.10/C$ laptop\n";
     #[test]
     fn file_uri_rejects_other_hosts_and_schemes() {
         assert_eq!(
-            file_uri_to_path("file:///mnt/dsm-home"),
-            Some("/mnt/dsm-home".to_string())
+            file_uri_to_path("file:///mnt/nas-home"),
+            Some("/mnt/nas-home".to_string())
         );
         assert_eq!(
             file_uri_to_path("file://localhost/mnt/x"),
@@ -832,10 +832,10 @@ smb://zigzag@100.64.0.10/C$ laptop\n";
     const PROC_MOUNTS: &str = "sysfs /sys sysfs rw,nosuid 0 0\n\
 /dev/nvme0n1p2 / ext4 rw,relatime 0 0\n\
 tmpfs /run tmpfs rw,nosuid 0 0\n\
-systemd-1 /mnt/dsm-documents autofs rw,relatime 0 0\n\
-systemd-1 /mnt/dsm-fotos autofs rw,relatime 0 0\n\
-//192.168.1.50/Documents /mnt/dsm-documents cifs rw,relatime 0 0\n\
-//192.168.1.50/Foto\\040e\\040Vídeos /mnt/dsm-fotos cifs rw,relatime 0 0\n\
+systemd-1 /mnt/nas-documentos autofs rw,relatime 0 0\n\
+systemd-1 /mnt/nas-fotos autofs rw,relatime 0 0\n\
+//192.168.1.201/Documents /mnt/nas-documentos cifs rw,relatime 0 0\n\
+//192.168.1.201/Foto\\040e\\040Vídeos /mnt/nas-fotos cifs rw,relatime 0 0\n\
 /dev/loop12 /snap/core22/2010 squashfs ro 0 0\n";
 
     #[test]
@@ -845,9 +845,9 @@ systemd-1 /mnt/dsm-fotos autofs rw,relatime 0 0\n\
         let targets: Vec<&str> = mounts.iter().map(|(_, t, _)| t.as_str()).collect();
         // `/` is not a place (it would authorize the whole filesystem), and the
         // squashfs snap loop is not a volume anyone navigates to.
-        assert_eq!(targets, vec!["/mnt/dsm-documents", "/mnt/dsm-fotos"]);
+        assert_eq!(targets, vec!["/mnt/nas-documentos", "/mnt/nas-fotos"]);
         // The autofs trigger came first; the real cifs line must replace it.
-        assert_eq!(mounts[1].0, "//192.168.1.50/Foto e Vídeos");
+        assert_eq!(mounts[1].0, "//192.168.1.201/Foto e Vídeos");
         assert_eq!(mounts[1].2, "cifs");
     }
 
@@ -857,12 +857,12 @@ systemd-1 /mnt/dsm-fotos autofs rw,relatime 0 0\n\
     #[test]
     fn a_share_that_is_only_an_autofs_trigger_is_still_a_place() {
         let parsed = parse_proc_mounts(
-            "systemd-1 /mnt/dsm-home autofs rw,relatime 0 0\n\
+            "systemd-1 /mnt/nas-home autofs rw,relatime 0 0\n\
 /dev/nvme0n1p2 / ext4 rw 0 0\n",
         );
         let mounts = navigable_mounts(&parsed);
         assert_eq!(mounts.len(), 1);
-        assert_eq!(mounts[0].1, "/mnt/dsm-home");
+        assert_eq!(mounts[0].1, "/mnt/nas-home");
     }
 
     #[test]
@@ -892,22 +892,22 @@ systemd-1 /mnt/dsm-fotos autofs rw,relatime 0 0\n\
 
     #[test]
     fn is_under_does_not_match_a_sibling_with_the_same_prefix() {
-        assert!(is_under("/home/zigzag/Pictures", "/home/zigzag"));
-        assert!(is_under("/home/zigzag", "/home/zigzag/"));
-        assert!(!is_under("/home/zigzag2/Pictures", "/home/zigzag"));
-        assert!(!is_under("/mnt/dsm-fotos/Pictures", "/home/zigzag"));
+        assert!(is_under("/home/usuario/Pictures", "/home/usuario"));
+        assert!(is_under("/home/usuario", "/home/usuario/"));
+        assert!(!is_under("/home/usuario2/Pictures", "/home/usuario"));
+        assert!(!is_under("/mnt/nas-fotos/Pictures", "/home/usuario"));
     }
 
     #[test]
     fn userinfo_is_stripped_from_a_uri_before_it_is_shown() {
         assert_eq!(
-            hide_userinfo("smb://zigzag@100.64.0.10/C$"),
+            hide_userinfo("smb://usuario@100.64.0.10/C$"),
             "smb://100.64.0.10/C$"
         );
         assert_eq!(hide_userinfo("smb://host/share"), "smb://host/share");
         // No path part, and no scheme at all: both must survive untouched.
         assert_eq!(hide_userinfo("smb://user@host"), "smb://host");
-        assert_eq!(hide_userinfo("/mnt/dsm-home"), "/mnt/dsm-home");
+        assert_eq!(hide_userinfo("/mnt/nas-home"), "/mnt/nas-home");
     }
 
     #[test]
@@ -930,7 +930,7 @@ systemd-1 /mnt/dsm-fotos autofs rw,relatime 0 0\n\
     #[test]
     fn basename_handles_root_and_trailing_slash() {
         assert_eq!(basename("/"), "/");
-        assert_eq!(basename("/mnt/dsm-home/"), "dsm-home");
-        assert_eq!(basename("/home/zigzag"), "zigzag");
+        assert_eq!(basename("/mnt/nas-home/"), "nas-home");
+        assert_eq!(basename("/home/usuario"), "usuario");
     }
 }

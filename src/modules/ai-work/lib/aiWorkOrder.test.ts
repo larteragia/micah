@@ -174,7 +174,12 @@ describe("the order of the panel: newest on top, in every list", () => {
       row({ id: "main:1", kind: "prompt", ts: T(10), title: "Pedido: dez" }),
       row({ id: "main:2", kind: "prompt", ts: T(30), title: "Pedido: trinta" }),
       row({ id: "main:3", kind: "prompt", ts: T(20), title: "Pedido: vinte" }),
-      row({ id: "main:4", kind: "prompt", ts: undefined, title: "Pedido: sem hora" }),
+      row({
+        id: "main:4",
+        kind: "prompt",
+        ts: undefined,
+        title: "Pedido: sem hora",
+      }),
     ];
     const read = newestAskedFirst(odd);
     expect(read.map((i) => i.title)).toEqual([
@@ -216,9 +221,7 @@ describe("the order is pinned where it is decided", () => {
     // The newest is the larger epoch: turning the subtraction turns the panel.
     expect(layout).toMatch(/b\.epoch - a\.epoch \|\| byArrival\(a, b\)/);
     // "Requisições" reads by the time of each ask, newest first.
-    expect(layout).toMatch(
-      /export function newestAskedFirst\(/,
-    );
+    expect(layout).toMatch(/export function newestAskedFirst\(/);
     expect(layout).toMatch(
       /\.sort\(\(a, b\) => b\.epoch - a\.epoch \|\| a\.order - b\.order\)/,
     );
@@ -226,20 +229,40 @@ describe("the order is pinned where it is decided", () => {
 
   it('"Requisições" reads through the turned list, not from the feed', () => {
     const area = source("AiWorkArea.tsx");
-    expect(area).toContain("newestAskedFirst(items.filter((i) => i.kind === \"prompt\"))");
+    expect(area).toContain(
+      'newestAskedFirst(items.filter((i) => i.kind === "prompt"))',
+    );
     // Filtering the feed alone puts the oldest ask back on top.
     expect(area).not.toMatch(
       /useMemo\(\(\) => items\.filter\(\(i\) => i\.kind === "prompt"\)/,
     );
   });
 
-  it("the card body and the modifications read through the turned lists", () => {
+  it("the card body and the modifications read through the turned lists (REESCRITO card 6, de novo na 4b: a virada é no merge da lista única, o desenho lê o teto)", () => {
     const area = source("AiWorkArea.tsx");
     expect(area).toContain("newestOnTop(stage.items)");
-    expect(area).toContain("newestTouchedFirst(feed.changes)");
+    // U1/U9: edições e comandos juntam-se numa lista só, ordenada pela hora e
+    // virada ali mesmo; o render lê o recorte (modVis), nunca a crua.
+    expect(area).toContain("return newestOnTop(todas);");
+    expect(area).toContain("modVis.map");
+    expect(area).not.toContain("newestOnTop(editRows)");
     // Reading the rows straight from the card puts the oldest back on top.
     expect(area).not.toMatch(/stage\.items\.map\(/);
-    expect(area).not.toMatch(/feed\.changes\.map\(/);
+    expect(area).not.toMatch(/(?:feed|view)\.changes\.map\(/);
+    expect(area).not.toMatch(/(?:feed|view)\.items\.map\(/);
+  });
+
+  it("a choice and an anchor claim as what they are, never as a process", () => {
+    expect(source("AiWorkArea.tsx").match(/proof: "\w+"/g)).toEqual([
+      'proof: "escolha"',
+    ]);
+    const scope = source("lib/useSessionScope.ts");
+    const proofs = scope.match(/proof: "\w+"/g);
+    expect(proofs).toEqual([
+      'proof: "processo"',
+      'proof: "palpite"',
+      'proof: "ancora"',
+    ]);
   });
 
   it("the card body follows its start, not its end", () => {

@@ -1,11 +1,16 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { hydrateTabs } from "@/modules/spaces/lib/serialize";
 import { labelFor } from "@/modules/tabs/lib/tabLabel";
 import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AiWorkArea } from "./AiWorkArea";
-import { AGENT_NAMES, agentNamesFor } from "./lib/agentNames";
+import { type JanelaMudanca, type Mudancas, useAtencaoStore } from "./lib/atencao";
+import { learnNames } from "./lib/agentNames";
+import { useRequestGatesStore } from "./lib/requestGates";
+import { DECLARAR } from "./lib/declaracao";
 import { createFold, pushLine, type WorkItem } from "./lib/fold";
 import { paletteFor } from "./lib/palette";
 import { scopeTabName } from "./lib/sessionPick";
@@ -63,10 +68,25 @@ const { SESSION, TAB, state } = vi.hoisted(() => {
       /** The pty of the tab's pane, when the test gives it one. */
       pty: null as number | null,
       phases: {} as Record<number, string>,
+      /** What HeaderFacts last drew: its real buttons, to be clicked. */
+      header: null as unknown,
     },
   };
 });
 
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async () => undefined),
+}));
+vi.mock("./HeaderFacts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./HeaderFacts")>();
+  return {
+    HeaderFacts: (props: Parameters<typeof real.HeaderFacts>[0]) => {
+      const tree = real.HeaderFacts(props);
+      state.header = tree;
+      return tree;
+    },
+  };
+});
 vi.mock("@/modules/theme", () => ({
   useTheme: () => ({ resolvedMode: "dark", activeTheme: null }),
 }));
@@ -76,6 +96,10 @@ vi.mock("@/modules/settings/preferences", () => ({
 }));
 vi.mock("@/modules/terminal", () => ({
   ptyIdForLeaf: () => state.pty,
+  tabAgentStatus: (phases: Record<number, string>) => ({
+    state: Object.values(phases).includes("attention") ? "attention" : null,
+    agent: null,
+  }),
   useAgentActivityStore: (select: (s: { phases: object }) => unknown) =>
     select({ phases: state.phases }),
 }));
@@ -124,6 +148,7 @@ function sessionOf(...lines: string[]): FeedSnapshot {
     items: fold.items as WorkItem[],
     stages: [],
     changes: [],
+    notas: fold.notas,
     lastActivityAt: Date.UTC(2026, 11, 19, 15, 1, 0),
     lastActionMs: Date.UTC(2026, 11, 19, 15, 1, 0),
     truncated: false,
@@ -139,6 +164,7 @@ const NO_SESSION: FeedSnapshot = {
   items: [],
   stages: [],
   changes: [],
+  notas: new Map(),
   lastActivityAt: null,
   lastActionMs: null,
   truncated: false,
@@ -234,11 +260,18 @@ describe("the header of AI at Work: the bound tab, its model and the last reques
     expect(html).not.toContain("Projeto Gama");
     expect(html).not.toContain("data-ai-work-strip");
     expect(html).not.toContain("data-ai-work-candidate");
-    // No button in the header BESIDES the gates' own (card
-    // fix-typing-latency-0846): the session description button died with the
-    // order of 20/12 11:2x (nothing written beside the title).
-    for (const m of header.matchAll(/<button[^>]*>/g))
-      expect(m[0]).toContain("data-ai-work-gate");
+    // Every fact of the header is a button (briefing of 23/12: "Todos os
+    // ítens clicáveis"): the model, the tab, the request, the percent, the
+    // estimate, and the gates' own.
+    const botoes = [...header.matchAll(/<button[^>]*>/g)].map((m) => m[0]);
+    for (const marca of [
+      "data-ai-work-model-name",
+      "data-ai-work-tab-name",
+      "data-ai-work-estimate",
+      "Ver o progresso da requisição",
+    ])
+      expect(botoes.filter((b) => b.includes(marca))).toHaveLength(1);
+    expect(header).toMatch(/data-ai-work-layer="request"[^>]*><button/);
     expect(header).not.toContain("data-ai-work-desc");
   });
 
@@ -525,7 +558,10 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
       expect(title).not.toContain("data-ai-work-attention");
       expect(title).not.toContain("data-ai-work-tab-name");
       expect(title).not.toContain("Última requisição");
-      expect(title).not.toContain("<button");
+      // The one button of the line is the model's name.
+      expect(title.match(/<button/g)?.length ?? 0).toBe(
+        out === html ? 1 : 0,
+      );
       expect(title).not.toContain("<input");
     }
     // The model: the title's opposite side, near the right edge (owner,
@@ -615,7 +651,7 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
       "Última requisição: em andamento retrabalha o cabeçalho do painel",
     );
     // The request has room for two lines; the screen cuts, the data does not.
-    expect(classesOf(request)).toContain("flex-1");
+    expect(classesOf(request)).toContain("h-[50px]");
     expect(request).toContain("line-clamp-2");
   });
 
@@ -712,7 +748,7 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
       const tab = layerOf(out, "tab");
       expect(tab).toContain('data-ai-work-tab-name="Cavalo TUI"');
       expect(tab).toContain('data-ai-work-cavalo-tui="1"');
-      expect(text(tab)).toMatch(/^Cavalo TUI Sessão do Cavalo no santiago/);
+      expect(text(tab)).toMatch(/^Cavalo TUI Sessão do Cavalo na outra máquina/);
       expect(layersOf(headerOf(out))).toEqual([
         "title",
         "tab",
@@ -733,7 +769,7 @@ describe("the header: a block of 200 px, one layer per line, in the owner's orde
  * barra de rolagem". A class string is all a server render can show; the
  * measured height, empty and full, is the proof's (Playwright).
  */
-describe('"Em segundo plano": 300 px, empty or full, scrolling inside, never collapsing', () => {
+describe('"Em segundo plano": 200 px, empty or full, scrolling inside, never collapsing', () => {
   const expectsTheBox = (html: string) => {
     const box = agoraOf(html);
     expect(box).not.toBe("");
@@ -742,7 +778,7 @@ describe('"Em segundo plano": 300 px, empty or full, scrolling inside, never col
     const classes = classesOf(box);
     // Fixed: one height, never a maximum that follows the content, and never
     // squeezed by the rest of the panel.
-    expect(classes).toContain("h-[300px]");
+    expect(classes).toContain("h-[200px]");
     expect(classes).toContain("shrink-0");
     expect(classes.join(" ")).not.toMatch(/max-h-|min-h-\[/);
     // The body is what scrolls: inside the box, on its own.
@@ -771,7 +807,7 @@ describe('"Em segundo plano": 300 px, empty or full, scrolling inside, never col
     }
   });
 
-  it("empty, with a session at rest: the same 300 px, and it says nothing is being done", () => {
+  it("empty, with a session at rest: the same 200 px, and it says nothing is being done", () => {
     const box = expectsTheBox(
       render(sessionOf(pedido("continue", 1), resposta("ok", "m", 2))),
     );
@@ -779,7 +815,7 @@ describe('"Em segundo plano": 300 px, empty or full, scrolling inside, never col
     expect(text(box)).toContain("Nada em andamento");
   });
 
-  it("full: a call being waited for is in the box, under the same 300 px", () => {
+  it("full: a call being waited for is in the box, under the same 200 px", () => {
     const html = render(
       sessionOf(
         pedido("roda a suíte", 1),
@@ -810,15 +846,32 @@ describe('"Em segundo plano": 300 px, empty or full, scrolling inside, never col
     expect(html).toContain('data-ai-work-zone="done"');
   });
 
-  it("the other boxes keep their maximum heights and their fold: only this one is fixed", () => {
-    const html = render(
+  it("Requisições and Modificações are fixed too, with a session or without one; only Feito folds", () => {
+    const cheio = render(
       sessionOf(pedido("continue", 1), resposta("ok", "m", 2)),
     );
-    expect(html).toContain("max-h-[200px]");
-    expect(html).toContain('data-ai-work-section="requisicoes"');
-    expect(html).toContain('aria-label="Recolher Requisições"');
-    expect(html).toContain('aria-label="Recolher Feito"');
-    expect(agoraOf(html)).not.toContain("aria-label");
+    state.pick = { session: null, why: "none" };
+    let vazio = "";
+    try {
+      vazio = render(NO_SESSION);
+    } finally {
+      state.pick = { session: SESSION, why: "amarrada" };
+    }
+    for (const html of [cheio, vazio]) {
+      for (const name of ["requisicoes", "agora", "modificacoes"]) {
+        const tag =
+          html.match(
+            new RegExp(`<section[^>]*data-ai-work-section="${name}"[^>]*>`),
+          )?.[0] ?? "";
+        expect(classesOf(tag), name).toEqual(
+          expect.arrayContaining(["h-[200px]", "shrink-0"]),
+        );
+      }
+      expect(html).toContain("Nenhuma modificação ainda.");
+      expect(html).not.toContain("Recolher Requisições");
+      expect(html).not.toContain("Recolher Modificações");
+    }
+    expect(cheio).toContain('aria-label="Recolher Feito"');
   });
 });
 
@@ -1010,10 +1063,18 @@ const WOKEN = line({
   },
 });
 
+/** The names the app would answer: one of its own for each card. */
+function named(stages: readonly { agent: string }[]): Map<string, string> {
+  const names = new Map(stages.map((s, i) => [s.agent, `Nome${i}`]));
+  learnNames(Object.fromEntries(names));
+  return names;
+}
+
 describe("the agents in execution are in 'Em segundo plano', each under its name and with what it is doing", () => {
   it("one working and one waiting are in the box; the one that ended with nothing out is not", async () => {
     const { files, listed } = threeAgents();
     const snapshot = await readSession(files, listed, 0);
+    const names = named(snapshot.stages);
     const html = render(snapshot);
     const agora = agoraOf(html);
     const feito = feitoOf(html);
@@ -1027,24 +1088,25 @@ describe("the agents in execution are in 'Em segundo plano', each under its name
         [AG_DONE, "done", false],
       ]),
     );
-    // The box: two cards, the two that are in execution.
-    expect(agora.match(/data-ai-work-stage=/g)).toHaveLength(2);
+    // The box: the two that are in execution, and the command one of them left out.
+    expect(agora.match(/data-ai-work-stage=/g)).toHaveLength(3);
+    expect(agora).toContain(`data-ai-work-stage="task-${BG_TASK}"`);
+    expect(agora).toContain(`data-ai-work-owner="${names.get(AG_WAIT)}"`);
     expect(agora).toContain(`data-ai-work-stage="${AG_WORK}"`);
     expect(agora).toContain(`data-ai-work-stage="${AG_WAIT}"`);
     expect(agora).not.toContain(`data-ai-work-stage="${AG_DONE}"`);
     expect(feito).toContain(`data-ai-work-stage="${AG_DONE}"`);
     expect(feito).not.toContain(`data-ai-work-stage="${AG_WAIT}"`);
     // The drawn name of the roster, the same the panel draws for each.
-    const names = agentNamesFor(snapshot.stages.map((s) => s.agent));
     for (const agent of [AG_WORK, AG_WAIT]) {
       const name = names.get(agent) ?? "";
-      expect(AGENT_NAMES).toContain(name);
       expect(agora).toContain(`data-ai-work-agent-name="${name}"`);
     }
     expect(text(agora)).toContain(names.get(AG_WAIT) ?? "@");
     // What each is doing, and how it stands.
     expect(agora).toContain('data-ai-work-stage-doing="Leu plano.md"');
-    expect(agora).toContain('data-ai-work-stage-doing="O vigia me acorda."');
+    // The one that waits shows the command it waits for.
+    expect(agora).toContain('data-ai-work-stage-doing="Rodou Vigiar o render"');
     expect(agora).toMatch(
       new RegExp(
         `data-ai-work-stage="${AG_WORK}"[\\s\\S]*?data-ai-work-stage-state="em andamento"`,
@@ -1062,7 +1124,7 @@ describe("the agents in execution are in 'Em segundo plano', each under its name
     );
     expect(text(agora)).toMatch(/aguardando há \d+ min/);
     // Both cards open the side view, as every card does.
-    expect(agora.match(/<button/g)).toHaveLength(2);
+    expect(agora.match(/<button/g)).toHaveLength(3);
   });
 
   it("the harness waking the waiting one ends the wait: it leaves the box once its turn is over", async () => {
@@ -1090,15 +1152,21 @@ describe("the agents in execution are in 'Em segundo plano', each under its name
     expect(feitoOf(html)).toContain(`data-ai-work-stage="${AG_WAIT}"`);
   });
 
-  it("an hour of silence takes the waiting one out of the box, as it does with anything at rest", async () => {
+  it("an hour of silence with nothing to prove it alive keeps it in the box, saying so", async () => {
     const { files, listed } = threeAgents();
-    // The waiting one's last line is 20 minutes old: 65 minutes of silence.
+    // The waiting one's last line is 20 minutes old: 65 minutes of silence to
+    // the feed, 20 to the clock of the screen, which is the real one.
     const snapshot = await readSession(files, listed, 45);
     const html = render(snapshot);
-    expect(snapshot.stages.find((s) => s.agent === AG_WAIT)?.status).toBe(
-      "stale",
+    expect(snapshot.stages.find((s) => s.agent === AG_WAIT)).toMatchObject({
+      status: "stale",
+      unproved: true,
+    });
+    const agora = agoraOf(html);
+    expect(agora).toContain(`data-ai-work-stage="${AG_WAIT}"`);
+    expect(text(agora)).toMatch(
+      /Agent\(Tarefa dois\) sem como confirmar[\s\S]*calado há 20 min/,
     );
-    expect(agoraOf(html)).not.toContain(`data-ai-work-stage="${AG_WAIT}"`);
   });
 });
 
@@ -1225,9 +1293,9 @@ describe("every agent in execution is in 'Em segundo plano', the ones in the bac
   it("an executor and a command still out are each a card: name of the roster, what it was asked, what it is doing", async () => {
     const { files, live } = backgroundWork();
     const snapshot = await readSession(files, [], 0, live);
+    const names = named(snapshot.stages);
     const html = render(snapshot);
     const agora = agoraOf(html);
-    const names = agentNamesFor(snapshot.stages.map((s) => s.agent));
     // The two that are in execution: the executor (which is what the first call's task is) and the watcher.
     expect(
       snapshot.stages.map((s) => [s.agent, s.status, s.worker?.kind]),
@@ -1239,7 +1307,6 @@ describe("every agent in execution is in 'Em segundo plano', the ones in the bac
     for (const id of [W_ID, `task-${W_TASK}`]) {
       expect(agora).toContain(`data-ai-work-stage="${id}"`);
       const name = names.get(id) ?? "@";
-      expect(AGENT_NAMES).toContain(name);
       expect(agora).toContain(`data-ai-work-agent-name="${name}"`);
       expect(agora).toMatch(
         new RegExp(
@@ -1342,13 +1409,784 @@ describe("every agent in execution is in 'Em segundo plano', the ones in the bac
     expect(snapshot.backgroundAgents).toBe(0);
   });
 
-  it("the box keeps its 300 px with workers inside, and a worker opens the side view like every card", async () => {
+  it("the box keeps its 200 px with workers inside, and a worker opens the side view like every card", async () => {
     const { files, live } = backgroundWork();
     const html = render(await readSession(files, [], 0, live));
     const agora = agoraOf(html);
     expect(classesOf(agora.match(/<section[^>]*>/)?.[0] ?? "")).toContain(
-      "h-[300px]",
+      "h-[200px]",
     );
     expect(agora.match(/<button/g)).toHaveLength(2);
+  });
+});
+
+/**
+ * Etapa 2 do card aiwork-048-1: o painel nunca mostra a conversa de outra
+ * aba. Um feed que ainda le a sessao anterior sai vazio enquanto o pedido
+ * novo nao e concedido, e a aba cuja conversa e de outra aba diz de quem
+ * ela e, sem mostrar o id inteiro.
+ */
+describe("o painel nunca mostra a conversa de outra sessao", () => {
+  const OUTRA = "bbbbbbbb-1111-4222-8333-444444444444";
+
+  it("um feed que ainda le a sessao anterior nao mostra nada dela", () => {
+    const feedAntigo = {
+      ...sessionOf(
+        pedido("pedido da sessao antiga", 0),
+        resposta("resposta antiga", "modelo-x", 1),
+      ),
+      sessionId: OUTRA,
+    };
+    const pickAntes = state.pick;
+    state.pick = { session: SESSION, why: "amarrada" };
+    try {
+      const html = render(feedAntigo);
+      expect(html).not.toContain("pedido da sessao antiga");
+      expect(html).not.toContain("resposta antiga");
+      expect(html).toContain("Lendo a sessão");
+    } finally {
+      state.pick = pickAntes;
+      state.feed = NO_SESSION;
+    }
+  });
+
+  it("a aba cuja conversa e de outra aba diz de quem ela e", () => {
+    const pickAntes = state.pick;
+    const scopeAntes = state.scope;
+    state.pick = { session: null, why: "de-outra-aba" };
+    state.scope = {
+      ...scopeAntes,
+      tabId: 7,
+      cedida: { session: SESSION, dona: "Estacao5" },
+    } as unknown as TabScope;
+    try {
+      const html = render(NO_SESSION);
+      expect(html).toContain("Esta conversa é da aba");
+      expect(html).toContain("&quot;Estacao5&quot;");
+      expect(html).toContain(
+        `A conversa ${SESSION.slice(0, 8)} só aparece na aba dona.`,
+      );
+      expect(html).not.toContain(SESSION);
+    } finally {
+      state.pick = pickAntes;
+      state.scope = scopeAntes;
+      state.feed = NO_SESSION;
+    }
+  });
+
+  it("sem a dona na lista, o aviso some e o painel diz que a aba nao tem sessao", () => {
+    const pickAntes = state.pick;
+    const scopeAntes = state.scope;
+    state.pick = { session: null, why: "none" };
+    state.scope = {
+      ...scopeAntes,
+      tabId: 7,
+      cedida: null,
+    } as unknown as TabScope;
+    try {
+      const html = render(NO_SESSION);
+      expect(html).toContain("Nenhuma sessão nesta aba.");
+      expect(html).not.toContain("Esta conversa é da aba");
+    } finally {
+      state.pick = pickAntes;
+      state.scope = scopeAntes;
+      state.feed = NO_SESSION;
+    }
+  });
+});
+
+/**
+ * Etapa 2d: a conversa nova ainda não tem transcript (o claude só cria o
+ * arquivo no primeiro pedido) e o painel não pode lê-la como perdida. Se um
+ * claude vivo responde por ela (prova de processo, liveSessions), o painel
+ * diz conversa nova e não mostra botão algum; quando o transcript nasce, a
+ * tela normal entra sozinha (o vigia continua procurando — prova própria do
+ * feed); o claude que morre sem nunca gravar devolve o aviso.
+ */
+describe("conversa nova no lugar do aviso de perdida (2d)", () => {
+  const feedPerdida: FeedSnapshot = {
+    ...NO_SESSION,
+    phase: "missing",
+    sessionId: SESSION,
+  };
+  const scopeComViva = (viva: boolean) =>
+    ({
+      ...state.scope,
+      sessaoVivaDe: (session: string | null) =>
+        session !== null && viva && session.toLowerCase() === SESSION,
+      onRecomecar: () => {},
+    }) as unknown as TabScope;
+
+  it("um claude vivo respondendo pela sessão: conversa nova, sem botão", () => {
+    const html = render(feedPerdida, { scope: scopeComViva(true) });
+    expect(html).toContain("data-ai-work-nova");
+    expect(html).toContain("Conversa nova nesta aba.");
+    expect(html).toContain("O primeiro pedido aparece aqui.");
+    expect(html).not.toContain("não foi encontrada em lugar nenhum");
+    expect(html).not.toContain("Começar outra conversa");
+    expect(html).not.toContain("Trocar sessão");
+    // O cabeçalho segue dizendo a aba, nada de modelo ou pedido inventado.
+    expect(headerOf(html)).toContain(`data-ai-work-tab-name="${TAB}"`);
+    expect(html).not.toContain("data-ai-work-model-name");
+  });
+
+  it("o claude vivo morreu sem nunca gravar: o aviso volta, com o botão", () => {
+    const html = render(feedPerdida, { scope: scopeComViva(false) });
+    expect(html).toContain("A conversa desta aba não foi encontrada em lugar nenhum.");
+    expect(html).toContain("data-ai-work-missing");
+    expect(html).not.toContain("data-ai-work-nova");
+    expect(html).toContain("Começar outra conversa");
+  });
+
+  it("sem a leitura de claude vivo no escopo, o aviso fica como era", () => {
+    const html = render(feedPerdida, {
+      scope: { ...state.scope } as unknown as TabScope,
+    });
+    expect(html).toContain("A conversa desta aba não foi encontrada em lugar nenhum.");
+    expect(html).not.toContain("data-ai-work-nova");
+  });
+});
+
+/** The click handler of a gate button in what HeaderFacts drew. */
+function gateClick(node: unknown, gate: string): (() => void) | undefined {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = gateClick(child, gate);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  const props = (node as { props?: Record<string, unknown> } | null)?.props;
+  if (!props) return undefined;
+  if (props["data-ai-work-gate"] === gate) return props.onClick as () => void;
+  return gateClick(props.children, gate);
+}
+
+describe("status, % e palavra saem da mesma leitura, com as marcas", () => {
+  const UUID = "cccccccc-1111-4222-8333-444444444444";
+  const feed = () =>
+    sessionOf(
+      line({
+        type: "user",
+        uuid: UUID,
+        timestamp: ts(1),
+        message: { role: "user", content: "fecha os portões" },
+      }),
+      line({
+        type: "assistant",
+        timestamp: ts(1),
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "t1",
+              name: DECLARAR,
+              input: { porcento: 100 },
+            },
+          ],
+        },
+      }),
+      line({
+        type: "user",
+        timestamp: ts(1),
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }],
+        },
+      }),
+      resposta("pronto", "glm-5.4", 2),
+    );
+  /** A server render reads the store's first state: hand it the current one. */
+  const paint = () => {
+    const first = useRequestGatesStore.getInitialState();
+    const before = first.bySession;
+    first.bySession = useRequestGatesStore.getState().bySession;
+    const header = headerOf(render(feed()));
+    first.bySession = before;
+    return header;
+  };
+  const percentOf = (header: string) =>
+    Number(/aria-valuenow="(\d+)"/.exec(header)?.[1]);
+
+  it("os botões do cabeçalho marcam a sessão e o pedido, e o cabeçalho inteiro concorda", () => {
+    useRequestGatesStore.setState({ bySession: {} });
+    let header = paint();
+    for (const gate of ["validacao", "entrega"]) {
+      const click = gateClick(state.header, gate);
+      expect(click).toBeDefined();
+      click?.();
+      header = paint();
+    }
+    expect(text(header).match(/falta testar/g)).toHaveLength(2);
+    expect(percentOf(header)).toBe(99);
+
+    gateClick(state.header, "teste")?.();
+    header = paint();
+    expect(useRequestGatesStore.getState().bySession).toEqual({
+      [SESSION]: {
+        [`u:${UUID}`]: { validacao: true, entrega: true, teste: true },
+      },
+    });
+    expect(header).toContain('data-ai-work-last-request-state="pronta"');
+    expect(header).toContain('data-ai-work-estimate="pronta"');
+    expect(text(header)).toContain("100%");
+    expect(header).not.toContain("falta validar");
+    expect(header).not.toContain("data-ai-work-gates");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Modificações (correção 4b): edições e comandos numa lista só, os selos que
+// cabem num painel de 480 px, e o corte de linhas como o de Feito.
+// ---------------------------------------------------------------------------
+
+describe("Modificações: correção 4b", () => {
+  const BASE = Date.parse(ts(0));
+  const chamada = (id: string, name: string, input: object, n: number) =>
+    line({
+      type: "assistant",
+      timestamp: ts(n),
+      message: {
+        role: "assistant",
+        model: "glm-5.3-flash",
+        stop_reason: "tool_use",
+        content: [{ type: "tool_use", id, name, input }],
+      },
+    });
+  const resultado = (
+    id: string,
+    content: unknown,
+    n: number,
+    extra: Record<string, unknown> = {},
+  ) =>
+    line({
+      type: "user",
+      timestamp: ts(n),
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: id, content }],
+      },
+      ...extra,
+    });
+  const janelaDe = (o: Record<string, unknown> = {}) => ({
+    id: "b1",
+    pasta: "/r",
+    de: BASE + 3000,
+    ate: BASE + 5000,
+    dur: 2000,
+    arquivos: [],
+    ...o,
+  });
+  const linhas = (...pares: [string, string, object, number, number][]) =>
+    pares.flatMap(([id, name, input, chamou, voltou]) => [
+      chamada(id, name, input, chamou),
+      resultado(id, "ok", voltou, {
+        toolUseResult:
+          name === "Edit"
+            ? {
+                filePath: (input as { file_path: string }).file_path,
+                structuredPatch: [{ oldStart: 3, lines: ["+novo", "-velho"] }],
+              }
+            : { stdout: "" },
+      }),
+    ]);
+  const comMudancas = (janelas: unknown[]) => {
+    const payload: Mudancas = {
+      v: 1,
+      sessoes: { [SESSION]: { janelas: janelas as JanelaMudanca[] } },
+    };
+    // A server render reads the store's first state: hand it the current one.
+    useAtencaoStore.getInitialState().mudancas = payload;
+    useAtencaoStore.setState({ mudancas: payload, mudancasCarimbo: "4b" });
+  };
+
+  afterEach(() => {
+    const first = useAtencaoStore.getInitialState();
+    first.mudancas = null;
+    useAtencaoStore.setState({ mudancas: null, mudancasCarimbo: null });
+  });
+
+  const ordemDosArquivos = (html: string) =>
+    [...html.matchAll(/data-ai-work-change-file="([^"]+)"/g)].map(
+      (m) => m[1],
+    );
+
+  it("U1: edições e comandos são uma lista só pela hora, a mais nova em cima", () => {
+    // O comando termina às :05; a edição foi chamada às :06: ela vem primeiro.
+    comMudancas([
+      janelaDe({
+        arquivos: [{ p: "/r/cmd.ts", m: BASE + 4000, a: 1, r: 0 }],
+      }),
+    ]);
+    const html = render(
+      sessionOf(
+        pedido("muda", 1),
+        ...linhas(
+          ["b1", "Bash", { command: "sed -i x" }, 2, 5],
+          ["e1", "Edit", { file_path: "/r/ed.ts", old_string: "a", new_string: "b" }, 6, 7],
+        ),
+      ),
+    );
+    const [ed, cmd] = ordemDosArquivos(html);
+    expect(ed).toBe("ed.ts");
+    expect(cmd).toBe("cmd.ts");
+  });
+
+  it("U9: a caixa desenha o teto de linhas e diz o resto num botão, como o de Feito", () => {
+    const pares = Array.from({ length: 505 }, (_, i) => {
+      const n = 2 + i * 2;
+      return [
+        `e${i}`,
+        "Edit",
+        { file_path: `/r/f${i}.ts`, old_string: "a", new_string: "b" },
+        n,
+        n + 1,
+      ] as [string, string, object, number, number];
+    });
+    const html = render(sessionOf(...linhas(...pares)));
+    expect(
+      (html.match(/data-ai-work-change-key=/g) ?? []).length,
+    ).toBe(500);
+    expect(html).toContain("Mostrar as 5 anteriores");
+  });
+
+  it("U7, U11 e U6: o title diz o que os números são, os selos apertam, o agente tem nome", () => {
+    // A edição de OUTRA sessão no mesmo arquivo commit.ts marca a dúvida (U4).
+    const payload: Mudancas = {
+      v: 1,
+      sessoes: {
+        [SESSION]: {
+          janelas: [
+            janelaDe({
+              // Um agente que nenhum outro teste aprendeu: o nome curto cai.
+              agente: "agent-4b11111111111111a",
+              corte: true,
+              mais: 2,
+              arquivos: [
+                { p: "/r/sem.ts", m: BASE + 4000, a: 2, r: 1 },
+                { p: "/r/novo.ts", m: BASE + 4000, a: 9, n: true },
+                { p: "/r/commit.ts", m: BASE + 4000, c: true, a: 2, r: 5, l: 3 },
+              ],
+            }),
+          ],
+        },
+        "bbbbbbbb-1111-4222-8333-444444444444": {
+          edicoes: [{ p: "/r/commit.ts", m: BASE + 4000 }],
+        },
+      },
+    };
+    useAtencaoStore.getInitialState().mudancas = payload;
+    useAtencaoStore.setState({ mudancas: payload, mudancasCarimbo: "4b" });
+    const html = render(
+      sessionOf(
+        ...linhas(["b1", "Bash", { command: "sed -i x" }, 2, 5]),
+      ),
+    );
+    // U7: só os números sem commit dizem o que são; os do commit não.
+    expect(
+      (html.match(/total do arquivo desde o último commit/g) ?? []).length,
+    ).toBe(1);
+    // U11: a linha de novo.ts tem três selos — comando, novo e corte — e se
+    // aperta: o texto vai para title e aria-label, só o ícone fica. A linha
+    // de sem.ts tem dois: os textos ficam.
+    expect(html).toContain('title="comando"');
+    expect(html).toContain('aria-label="comando"');
+    expect(html).toContain('title="varredura incompleta"');
+    expect(html.match(/>comando</g)?.length).toBe(2);
+    // A autoria incerta nunca aperta: o texto fica, sem title.
+    expect(html).toContain(">autoria incerta<");
+    expect(html).not.toContain('title="autoria incerta"');
+    // U6: sem nome aprendido, o agente segue na linha, curto.
+    expect(html).toContain('data-ai-work-cmd-agent="agent-4b11111111111111a"');
+    expect(html).toContain(">4b111111<");
+  });
+
+  it("U5: a linha do +N arquivos anuncia o Leitor do comando, com o texto e a hora", () => {
+    comMudancas([
+      janelaDe({
+        arquivos: [{ p: "/r/visto.ts", m: BASE + 4000, a: 1 }],
+        mais: 2,
+      }),
+    ]);
+    const html = render(
+      sessionOf(
+        ...linhas(["b1", "Bash", { command: "sed -i x" }, 2, 5]),
+      ),
+    );
+    expect(html).toContain('data-ai-work-change-file="+2 arquivos"');
+    expect(html).toMatch(
+      /aria-label="Ler o comando Rodou sed -i x às [^"]+"/,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Modificações (correção 4c): a linha inteira — nome incluído — é UM botão
+// que abre o editor no ponto de hoje (o Leitor fica para o arquivo apagado
+// e para o "+N arquivos"); o nome é o span que cede, com reticências, e a
+// hora e a "autoria incerta" ficam inteiras.
+// ---------------------------------------------------------------------------
+
+describe("Modificações: correção 4c", () => {
+  const BASE = Date.parse(ts(0));
+  const chamada = (
+    id: string,
+    name: string,
+    input: Record<string, unknown>,
+    n: number,
+  ) =>
+    line({
+      type: "assistant",
+      timestamp: ts(n),
+      message: {
+        role: "assistant",
+        model: "glm-5.3-flash",
+        stop_reason: "tool_use",
+        content: [{ type: "tool_use", id, name, input }],
+      },
+    });
+  const resultado = (
+    id: string,
+    n: number,
+    toolUseResult: Record<string, unknown> = {},
+  ) =>
+    line({
+      type: "user",
+      timestamp: ts(n),
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: id, content: "ok" }],
+      },
+      toolUseResult,
+    });
+
+  afterEach(() => {
+    const first = useAtencaoStore.getInitialState();
+    first.mudancas = null;
+    useAtencaoStore.setState({ mudancas: null, mudancasCarimbo: null });
+  });
+
+  it("X1: a linha inteira é um botão só, com nome e linha no aria e o caminho no title", () => {
+    const html = render(
+      sessionOf(
+        pedido("muda o arquivo", 1),
+        chamada("e1", "Edit", { file_path: "/r/ed.ts", old_string: "a", new_string: "b" }, 2),
+        resultado("e1", 3, {
+          filePath: "/r/ed.ts",
+          structuredPatch: [{ oldStart: 3, lines: ["+novo", "-velho"] }],
+        }),
+      ),
+    );
+    // Uma linha, um alvo de Tab: cada linha tem exatamente UM botão, e o
+    // nome deixou de ter botão próprio que abria o Leitor.
+    const porLinha = html.split("data-ai-work-change-key=").slice(1);
+    expect(porLinha.length).toBeGreaterThan(0);
+    for (const l of porLinha)
+      expect(l.slice(0, l.indexOf("</div>")).match(/<button/g)).toHaveLength(1);
+    // O botão único diz o que faz: nome e linha no aria-label…
+    expect(html).toMatch(/aria-label="Abrir ed\.ts na linha \d+"/);
+    // …o caminho inteiro mais o texto de hoje no title (emenda L1: os dois
+    // casos, porque o tamanho só se sabe no clique — grande ou binário não
+    // procura, abre na linha do dia)…
+    expect(html).toMatch(
+      /title="L\d+ no dia da edição; procura o lugar de hoje \(grande ou binário abre nesta linha\) — \/r\/ed\.ts"/,
+    );
+    // …e nada abre o Leitor pelo nome.
+    expect(html).not.toContain("no leitor");
+  });
+
+  it("X2 (REESCRITO na 4d): no pior caso o nome é o último a ceder, com piso e reticências, e a hora não", () => {
+    const nome60 = `arquivo-${"m".repeat(52)}`;
+    const payload: Mudancas = {
+      v: 1,
+      sessoes: {
+        [SESSION]: {
+          janelas: [
+            {
+              id: "b1",
+              pasta: "/r",
+              de: BASE + 3000,
+              ate: BASE + 5000,
+              dur: 2000,
+              arquivos: [
+                { p: `/r/${nome60}`, m: BASE + 4000, a: 1234, r: 1234, n: true },
+              ],
+              corte: true,
+              agente: "agent-4c11111111111111a",
+            },
+          ],
+        },
+        "cccccccc-1111-4222-8333-444444444444": {
+          edicoes: [{ p: `/r/${nome60}`, m: BASE + 4000 }],
+        },
+      },
+    };
+    useAtencaoStore.getInitialState().mudancas = payload;
+    useAtencaoStore.setState({ mudancas: payload, mudancasCarimbo: "4c" });
+    const html = render(
+      sessionOf(
+        pedido("pior caso do painel estreito", 1),
+        chamada("b1", "Bash", { command: "python3 gera.py" }, 2),
+        resultado("b1", 5),
+      ),
+    );
+    // O pior caso está na linha: nome de 60 letras, agente, "sem commit
+    // +1234 -1234", comando, novo, autoria incerta e varredura incompleta
+    // (os três selos apertam para ícone com title, pela U11).
+    for (const pedaco of [
+      nome60,
+      "sem commit",
+      "+1234",
+      "-1234",
+      "autoria incerta",
+      'title="varredura incompleta"',
+    ])
+      expect(html, pedaco).toContain(pedaco);
+    // O nome é o ÚLTIMO que cede (4d): o span dele encolhe com reticências e
+    // nunca fica com menos de 8 letras…
+    const classeDoNome =
+      /data-ai-work-change-file="[^"]*" class="([^"]*)"/.exec(html)?.[1] ?? "";
+    expect(classeDoNome).toContain("min-w-[8ch]");
+    expect(classeDoNome).toContain("truncate");
+    expect(classeDoNome).not.toContain("shrink-0");
+    // …e a hora segue inteira.
+    expect(html).toContain("ml-auto shrink-0");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Modificações (correção 4e): a ordem de quem cede num painel de 480 px — o
+// selo "comando" vira só ícone sempre que há "autoria incerta" ou mais de
+// dois selos; o rótulo "sem commit" cede primeiro (peso 10000, sem invólucro:
+// ele, +a e -b são filhos diretos do botão — o invólucro com min-w-0 deixava
+// os números vazarem por cima dos ícones), depois o agente (peso 100, umas 4
+// letras), e o nome do arquivo por último (peso 1), nunca com menos de umas 8
+// letras — nome curto é inteiro, sem espaço reservado. A soma dos pesos é
+// sempre 1 ou mais: o habilitador de largura zero saiu. O vão voltou a
+// gap-1 e o recuo do botão a px-1. Números, L, hora e "autoria incerta"
+// nunca encolhem — tudo por pesos de flex-shrink e larguras mínimas do CSS,
+// sem medir por JavaScript.
+// ---------------------------------------------------------------------------
+
+describe("Modificações: correção 4d", () => {
+  const BASE = Date.parse(ts(0));
+  const chamada = (
+    id: string,
+    name: string,
+    input: Record<string, unknown>,
+    n: number,
+  ) =>
+    line({
+      type: "assistant",
+      timestamp: ts(n),
+      message: {
+        role: "assistant",
+        model: "glm-5.3-flash",
+        stop_reason: "tool_use",
+        content: [{ type: "tool_use", id, name, input }],
+      },
+    });
+  const resultado = (id: string, n: number) =>
+    line({
+      type: "user",
+      timestamp: ts(n),
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: id, content: "ok" }],
+      },
+      toolUseResult: { stdout: "" },
+    });
+
+  afterEach(() => {
+    const first = useAtencaoStore.getInitialState();
+    first.mudancas = null;
+    useAtencaoStore.setState({ mudancas: null, mudancasCarimbo: null });
+  });
+
+  const renderCom = (payload: Mudancas) => {
+    useAtencaoStore.getInitialState().mudancas = payload;
+    useAtencaoStore.setState({ mudancas: payload, mudancasCarimbo: "4d" });
+    return render(
+      sessionOf(
+        pedido("linha apertada do painel de 480", 1),
+        chamada("b1", "Bash", { command: "sed -i x" }, 2),
+        resultado("b1", 5),
+      ),
+    );
+  };
+
+  it("o selo comando vira só ícone quando a linha tem autoria incerta, mesmo com dois selos", () => {
+    // A edição de OUTRA sessão no mesmo arquivo marca a dúvida (U4); a linha
+    // fica com dois selos apenas: comando + autoria incerta.
+    const payload: Mudancas = {
+      v: 1,
+      sessoes: {
+        [SESSION]: {
+          janelas: [
+            {
+              id: "b1",
+              pasta: "/r",
+              de: BASE + 3000,
+              ate: BASE + 5000,
+              dur: 2000,
+              arquivos: [{ p: "/r/incerta.ts", m: BASE + 4000, a: 2, r: 1 }],
+            },
+          ],
+        },
+        "dddddddd-1111-4222-8333-444444444444": {
+          edicoes: [{ p: "/r/incerta.ts", m: BASE + 4000 }],
+        },
+      },
+    };
+    const html = renderCom(payload);
+    expect(html).toContain('title="comando"');
+    expect(html).toContain('aria-label="comando"');
+    expect(html).not.toContain(">comando<");
+    // A autoria incerta segue com o texto, nunca aperta.
+    expect(html).toContain(">autoria incerta<");
+    expect(html).not.toContain('title="autoria incerta"');
+  });
+
+  it("quem cede: sem commit primeiro, depois o agente (4 letras), o nome por último (8 letras)", () => {
+    const nome60 = `arquivo-${"m".repeat(52)}`;
+    const payload: Mudancas = {
+      v: 1,
+      sessoes: {
+        [SESSION]: {
+          janelas: [
+            {
+              id: "b1",
+              pasta: "/r",
+              de: BASE + 3000,
+              ate: BASE + 5000,
+              dur: 2000,
+              arquivos: [
+                { p: `/r/${nome60}`, m: BASE + 4000, a: 1234, r: 1234, n: true },
+              ],
+              corte: true,
+              agente: "agent-4d11111111111111a",
+            },
+          ],
+        },
+        "eeeeeeee-1111-4222-8333-444444444444": {
+          edicoes: [{ p: `/r/${nome60}`, m: BASE + 4000 }],
+        },
+      },
+    };
+    const html = renderCom(payload);
+    // O peso de flex-shrink: a classe `shrink` sem colchetes vale 1.
+    const peso = (classe: string) => {
+      const m = /shrink-\[([\d.]+)\]/.exec(classe);
+      return m === null ? (/\bshrink\b/.test(classe) ? 1 : 0) : Number(m[1]);
+    };
+    const classeDoNome =
+      /data-ai-work-change-file="[^"]*" class="([^"]*)"/.exec(html)?.[1] ?? "";
+    const classeDoAgente =
+      /data-ai-work-cmd-agent="[^"]*" class="([^"]*)"/.exec(html)?.[1] ?? "";
+    const classeDoSemCommit =
+      /class="([^"]*)">sem commit</.exec(html)?.[1] ?? "";
+    // O rótulo "sem commit" cede primeiro (peso 10000), o agente cede depois
+    // (peso 100) e guarda umas 4 letras, e o nome cede por último (peso 1)
+    // com piso de 8 letras: a soma dos pesos é sempre 1 ou mais.
+    expect(peso(classeDoSemCommit)).toBeGreaterThan(peso(classeDoAgente));
+    expect(peso(classeDoAgente)).toBeGreaterThan(peso(classeDoNome));
+    expect(peso(classeDoNome)).toBeGreaterThanOrEqual(1);
+    expect(classeDoSemCommit).toContain("min-w-0");
+    expect(classeDoAgente).toContain("min-w-[38px]");
+    expect(classeDoNome).toContain("min-w-[8ch]");
+    // 4e: o invólucro dos números saiu — "sem commit", +1234 e -1234 são
+    // filhos diretos do botão (um invólucro com min-w-0 encolhia e os filhos
+    // shrink-0 vazavam por cima dos ícones: na foto s9 da 4d só um "2").
+    expect(html).not.toContain("flex min-w-0 shrink-[10] gap-1");
+    expect(html).toMatch(/>\+1234</);
+    expect(html).toMatch(/>-1234</);
+    // 4e: e o habilitador de largura zero saiu junto.
+    expect(html).not.toContain('aria-hidden="true" class="w-0 shrink"');
+    // 4e: o vão entre os itens voltou a gap-1 e o recuo do botão a px-1.
+    expect(html).toContain("items-center gap-1 rounded-md px-1");
+    // Números, L e hora nunca encolhem.
+    expect(html).toContain(
+      'class="shrink-0 tabular-nums" data-ai-work-change-line',
+    );
+    expect(html).toContain("ml-auto shrink-0");
+  });
+});
+
+describe("Precisa de você com o pty nascido depois do painel (etapa 2e)", () => {
+  // O boot da etapa 2b montou o painel antes do pty_open: a lista de ptys da
+  // aba era julgada uma vez sobre as folhas e congelou vazia — o sinal chegou
+  // ao pty certo e o botão não saiu. O server render não guarda o componente
+  // montado entre passes, então a ordem "render, pty nasce, sinal" é provada
+  // por passe (cada um lê o registro do jeito que o julgamento faz), e a
+  // fiação que sobrevive aos passes — ptys lidos dentro do julgamento, nunca
+  // num memo próprio sobre as folhas — lida-se na fonte, como a fiação do
+  // vigia é lida (TabsPanel.glow.test.tsx).
+  afterEach(() => {
+    state.pty = null;
+    state.phases = {};
+  });
+
+  it("o boot que escondeu o defeito: o painel rende sem pty nenhum e não chama", () => {
+    state.pty = null;
+    state.phases = {};
+    expect(render(NO_SESSION)).not.toContain("data-ai-work-attention");
+  });
+
+  it("o pty abre (7) e o sinal chega nele: o botão aparece", () => {
+    state.pty = 7;
+    state.phases = { 7: "attention" };
+    const out = render(sessionOf(pedido("continue", 1)));
+    expect(out.match(/data-ai-work-attention=/g)).toHaveLength(1);
+    expect(layerOf(out, "estimate")).toContain('data-ai-work-attention="1"');
+    expect(text(layerOf(out, "estimate"))).toContain("Precisa de você");
+  });
+
+  it("sinal num pty que não é o da folha não chama: a lista é a das folhas visíveis", () => {
+    state.pty = 7;
+    state.phases = { 9: "attention" };
+    expect(render(NO_SESSION)).not.toContain("data-ai-work-attention");
+  });
+
+  it("reabertura: o pty velho saiu, o novo arma atenção — o botão segue o novo", () => {
+    state.pty = 9;
+    state.phases = { 9: "attention" };
+    const out = render(sessionOf(pedido("continue", 1)));
+    expect(out.match(/data-ai-work-attention=/g)).toHaveLength(1);
+    expect(out).toContain('data-ai-work-attention="1"');
+  });
+
+  it("os ptys são lidos no momento do sinal, não congelados num memo das folhas", () => {
+    const src = readFileSync(join(__dirname, "./AiWorkArea.tsx"), "utf8");
+    expect(src).not.toContain("attentionPtyIds");
+    expect(src).toContain(
+      'ptysDaAba().some((id) => phases[id] === "attention")',
+    );
+    expect(src).toContain("tabAgentStatus(phases, agents, ptysDaAba())");
+  });
+});
+
+describe("a marca lilás é re-sondada pelos dois gatilhos do painel (2f, C1)", () => {
+  // O server render não corre efeitos; a fiação lê-se na fonte, como a do
+  // vigia (TabsPanel.glow.test.tsx).
+  const read = () => readFileSync(join(__dirname, "./AiWorkArea.tsx"), "utf8");
+
+  it("aba ativada e feed saindo de missing re-sondam as folhas marcadas da aba", () => {
+    const src = read();
+    expect(src).toContain("const ativou = ressonarAba.current !== scope.tabId;");
+    expect(src).toContain('ressonarFase.current === "missing"');
+    expect(src).toContain("missingAnchors().has(r.leafId)");
+    expect(src).toContain("ressonarAncorasAusentes(");
+    expect(src).toContain('sessionId: r.resume');
+  });
+
+  it("sem gatilho o efeito sai antes de perguntar: nenhuma consulta por render", () => {
+    const src = read();
+    const guarda = src.indexOf("if (!ativou && !saiuDeMissing) return;");
+    expect(guarda).toBeGreaterThan(-1);
+    expect(guarda).toBeLessThan(src.indexOf("ressonarAncorasAusentes("));
+    // Nenhum relógio da ressonância: a pergunta é só do gatilho.
+    expect(src).not.toContain("setTimeout(() => void ressonar");
+    expect(src).not.toContain("setInterval(() => void ressonar");
   });
 });

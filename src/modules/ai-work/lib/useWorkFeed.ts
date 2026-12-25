@@ -11,6 +11,7 @@ import type { TabWork } from "@/modules/tabs/lib/tabGlow";
 import { atWork, REQUEST_FRESH_SECONDS, turnOpen } from "./atWork";
 import { idleHours } from "./clock";
 import { isCavaloSessionId } from "./cavaloTranscript";
+import type { Notas } from "./declaracao";
 import { toEpochMs } from "./transcript";
 import { cavaloReader } from "./cavaloReader";
 import {
@@ -20,12 +21,16 @@ import {
   type ChangedFile,
   changedFiles,
   createFold,
+  backAlive,
   DELEGATE_TOOLS,
+  DETAIL_MAX,
   deriveAgentState,
+  endUnannounced,
   type Fold,
   IDLE_SECONDS,
   type ItemStatus,
   isSettled,
+  loopDeFalhas,
   pushLine,
   type Stage,
   streamIdleSeconds,
@@ -44,6 +49,8 @@ import {
   workerTitle,
 } from "./workers";
 
+import { agentAlive, type LiveWork, taskAlive, type Vida } from "./vida";
+
 export type TailChunk = {
   found: boolean;
   data: string;
@@ -53,6 +60,8 @@ export type TailChunk = {
   total: number;
   /** Last write of the file, in ms; absent when the reader does not say. */
   mtime_ms?: number | null;
+  /** The conversation ran on another machine: no process here is its. */
+  away?: boolean;
 };
 
 export type SubagentInfo = {
@@ -80,6 +89,8 @@ export type TailReader = {
    * is known then, and the tasks still are.
    */
   executors?(sessionId: string): Promise<ExecutorInfo[]>;
+  /** What is alive on this machine; null when nothing here can say. */
+  live?(sessionId: string): Promise<LiveWork | null>;
   /**
    * The end of the output file of a background task of the harness; null
    * when the path is not one the harness wrote.
@@ -88,15 +99,16 @@ export type TailReader = {
 };
 
 /** A reader that sees the live system: the default one's type, where the asks are forwarded. */
-export type LiveReader = Required<Pick<TailReader, "executors" | "taskOutput">>;
+export type LiveReader = Required<Pick<TailReader, "executors" | "taskOutput">> &
+  Pick<TailReader, "live">;
 
 export const defaultReader: TailReader & LiveReader = {
   tail: (sessionId, offset, agent) =>
     invoke("claude_session_tail", { sessionId, offset, agent }),
   subagents: (sessionId) => invoke("claude_session_subagents", { sessionId }),
   executors: () => invoke("claude_executors"),
-  taskOutput: (_sessionId, path) =>
-    invoke("claude_task_output", { path }),
+  live: () => invoke("claude_live_work"),
+  taskOutput: (_sessionId, path) => invoke("claude_task_output", { path }),
 };
 
 /** The default reader's word on the live system: what a session of this machine is answered with. */
@@ -120,7 +132,11 @@ export const routingReader: TailReader & LiveReader = {
   // on another machine: none is a process of this one, and nothing here is
   // one of its task files.
   executors: (sessionId) =>
-    isCavaloSessionId(sessionId) ? Promise.resolve([]) : local.executors(sessionId),
+    isCavaloSessionId(sessionId)
+      ? Promise.resolve([])
+      : local.executors(sessionId),
+  live: async (sessionId) =>
+    isCavaloSessionId(sessionId) ? null : ((await local.live?.("")) ?? null),
   taskOutput: (sessionId, path) =>
     isCavaloSessionId(sessionId)
       ? Promise.resolve(null)
@@ -142,6 +158,15 @@ export const MAX_START_BYTES = 64 * 1024 * 1024;
  * waits for the next poll, working agents first.
  */
 export const MAX_CHAIN = 6;
+/** Reads of sub-agents per poll: hundreds of small ones do not wait for a block each. */
+export const MAX_AGENT_READS = 64;
+/** Up to this many at work, each is asked on every poll; past it, by the listing. */
+export const ASKED_EACH_POLL = 16;
+/**
+ * Two listings without the process: one may fall between an end and its note.
+ * Under the cadence, as the time of each look comes from another clock.
+ */
+const GONE_MS = SUBAGENTS_POLL_MS - 1000;
 /** Finished sub-agents read per poll, in turn. */
 export const AGENTS_PER_TICK = 8;
 /** Sub-agents a watch reads for the first time in one poll: the rest wait for the next. */
@@ -160,6 +185,8 @@ export type FeedSnapshot = {
   /** Sub-agent rows, one stage per sub-agent. */
   stages: Stage[];
   changes: ChangedFile[];
+  /** The grades the session gave its agents. */
+  notas: Notas;
   /** Clock of the last byte that arrived, in ms. */
   lastActivityAt: number | null;
   /**
@@ -212,6 +239,11 @@ type Stream = {
   tiedCalls?: number;
 };
 
+/** How the harness said a launch ended. */
+type AgentEnd = "completed" | "failed" | "stopped";
+
+type TaskState = { status: ItemStatus } & Partial<Parada>;
+
 type Listener = () => void;
 
 /** A carimbo this far ahead of the clock is a clock that disagrees, not a write just made. */
@@ -221,6 +253,53 @@ const FUTURE_SLACK_MS = 5 * 60_000;
 const idleMark = (seconds: number): number =>
   seconds > IDLE_SECONDS ? idleHours(seconds * 1000) : 0;
 
+/** Why a work is not shown as running: its process is gone, or nobody can say. */
+type Parada = { staleHours: number } & Pick<
+  WorkItem,
+  "unproved" | "quietSince"
+>;
+
+/**
+ * What a `TabWork` says, as a key: everything the tab's semaforo and the
+ * stores read of it. The instant of the last write is keyed whole — a new
+ * value is a new write of truth, and the reading publishes (H7) — and the
+ * idle time in whole minutes keys beside it, so a publish still happens on
+ * the minute's turn and the stall lights and the "há N min" walks. Two
+ * works with the same key are the same work.
+ */
+const minuteOf = (seg: number | null | undefined): number | null =>
+  typeof seg === "number" && Number.isFinite(seg) ? Math.floor(seg / 60) : null;
+
+const workKey = (work: TabWork | null): string =>
+  work === null
+    ? "none"
+    : JSON.stringify([
+        work.state,
+        work.state === "open" ? (work.fresh === true) : null,
+        work.sessao ?? null,
+        work.pedido === undefined
+          ? null
+          : [
+              work.pedido.key ?? null,
+              work.pedido.status,
+              work.pedido.aberto,
+              work.pedido.semResposta === true,
+              work.pedido.perguntaAberta === true,
+              work.pedido.planoAberto === true,
+              work.pedido.erroRecuperado === true,
+              work.pedido.repetidas ?? 0,
+              work.pedido.escritoEm ?? null,
+              work.pedido.chamadaParadaDesde ?? null,
+              minuteOf(work.pedido.caladoSeg),
+              work.pedido.vida ?? null,
+              work.pedido.vistoVivo === true,
+              work.pedido.comandoVivo === true,
+              work.pedido.monitorVivo === true,
+              work.pedido.porcento ?? null,
+              work.pedido.fimTurnoMs ?? null,
+            ],
+      ]);
+
 const IDLE: FeedSnapshot = {
   phase: "idle",
   sessionId: null,
@@ -228,6 +307,7 @@ const IDLE: FeedSnapshot = {
   items: [],
   stages: [],
   changes: [],
+  notas: new Map(),
   lastActivityAt: null,
   lastActionMs: null,
   truncated: false,
@@ -235,9 +315,13 @@ const IDLE: FeedSnapshot = {
   backgroundAgents: 0,
 };
 
+/** The empty reading of no session: what a panel shows on the frame where
+ * the feed still holds a session the tab no longer has. */
+export const EMPTY_FEED: FeedSnapshot = IDLE;
+
 const createStream = (agentId: string | null, fromEnd: boolean): Stream => ({
   agentId,
-  fold: createFold(agentId ?? "main"),
+  fold: createFold(agentId ?? "main", fromEnd ? DETAIL_MAX : undefined),
   // A sub-agent is read from its first byte: its transcript is short and all
   // of it belongs to the stage, so there is no end to ask for first. A watch
   // reads every stream from the end of the file.
@@ -294,6 +378,25 @@ export class WorkFeed {
   private agentTurn = 0;
   /** Sub-agent blocks read in the poll being run. */
   private agentBlocks = 0;
+  private agentBytes = 0;
+  /** The last answer of the live system, when it came, and what it said of this session. */
+  private live: LiveWork | null = null;
+  private liveAt = 0;
+  private liveAskedAt = 0;
+  private liveKey = "";
+  /** The conversation ran on another machine. */
+  private away = false;
+  /** Works seen alive, and since which listing one of them is not. */
+  private readonly seen = new Set<string>();
+  /**
+   * Keys this feed ever saw alive, never pruned: `seen` forgets a work once
+   * its death is confirmed, and the dead-process warning of the tab's
+   * semaforo needs the memory that the death was seen happening (H1).
+   */
+  private readonly everAlive = new Set<string>();
+  /** Commands some process was seen writing the output file of. */
+  private readonly filed = new Set<string>();
+  private readonly gone = new Map<string, number>();
   private phase: Phase = "idle";
   private error: string | null = null;
   private lastActivityAt: number | null = null;
@@ -350,6 +453,15 @@ export class WorkFeed {
     this.agents.clear();
     this.executors.clear();
     this.outputs.clear();
+    this.live = null;
+    this.liveAt = 0;
+    this.liveAskedAt = 0;
+    this.liveKey = "";
+    this.away = false;
+    this.seen.clear();
+    this.everAlive.clear();
+    this.filed.clear();
+    this.gone.clear();
     this.vanished.clear();
     this.inFlight = false;
     this.lastSubagentsAt = 0;
@@ -378,7 +490,12 @@ export class WorkFeed {
     this.inFlight = true;
     const generation = this.generation;
     this.agentBlocks = 0;
+    this.agentBytes = 0;
     try {
+      // First of all: a list that opened without it would show as alive, for
+      // a moment, what ended while the app was closed.
+      await this.refreshLive(generation);
+      if (generation !== this.generation) return;
       await this.readStream(main);
       if (generation !== this.generation) return;
       // Dozens of sub-agents take seconds to read: the main list goes out
@@ -422,13 +539,94 @@ export class WorkFeed {
   work(): TabWork | null {
     const main = this.main;
     if (main === null || this.sessionId === null || !this.synced) return null;
+    const sessao = this.sessionId;
+    const pedido = this.pedidoOf(main);
     if (atWork(this.snapshot.items, this.snapshot.stages))
-      return { state: "live" };
-    if (!turnOpen(main.fold)) return { state: "quiet" };
+      return { state: "live", sessao, pedido };
+    if (!turnOpen(main.fold)) return { state: "quiet", sessao, pedido };
     const idle = this.writtenIdleSeconds();
     return {
       state: "open",
-      fresh: idle !== null && idle <= REQUEST_FRESH_SECONDS,
+      fresh:
+        idle !== null &&
+        idle <= REQUEST_FRESH_SECONDS &&
+        this.vidaOf(null, this.lastSignMs(main)) !== "morto",
+      sessao,
+      pedido,
+    };
+  }
+
+  /**
+   * What the last request of the main stream says, for the semaforo: its
+   * key (the gates answer to it), its honest state, the wait that is the
+   * person's, the error that stopped, the dead process, the stall and the
+   * loop. Undefined when nothing is known of any request — a turn read
+   * from a cut that holds no prompt and is not open says nothing.
+   */
+  private pedidoOf(main: Stream): TabWork["pedido"] | undefined {
+    const fold = main.fold;
+    let last: WorkItem | undefined;
+    for (let i = fold.items.length - 1; i >= 0; i--)
+      if (fold.items[i].kind === "prompt") {
+        last = fold.items[i];
+        break;
+      }
+    const aberto = turnOpen(fold);
+    if (last === undefined && !aberto) return undefined;
+    const idle = this.writtenIdleSeconds();
+    // The absolute instant of the newest write (H7): the wait and the
+    // silence are measured from it against the render's clock, not from a
+    // number frozen at the publish's clock — a reading that arrives late
+    // cannot make a standing wait blink.
+    const escrito = this.newestWriteMs();
+    const erroMs = fold.ultimoErroMs;
+    const repetidas =
+      last === undefined ? 0 : loopDeFalhas(fold, last.id);
+    const mine = this.sessionId?.toLowerCase();
+    const comandoVivo = this.comandoVivo(mine);
+    const monitorVivo =
+      fold.items.some(
+        (item) =>
+          item.backgroundTask?.heldUntilMs !== undefined &&
+          item.backgroundTask.heldUntilMs > this.now(),
+      ) === true;
+    const parada = this.chamadaParadaDesde();
+    return {
+      ...(last?.requestKey === undefined ? {} : { key: last.requestKey }),
+      status: last?.status ?? "running",
+      aberto,
+      ...(last?.unanswered === true ? { semResposta: true } : {}),
+      ...(fold.pending.some((call) => call.item.tool === "AskUserQuestion")
+        ? { perguntaAberta: true }
+        : {}),
+      // The plan waiting for its approval (S2, H15): the same transcript's
+      // own word, for the tool no `Notification` covers either.
+      ...(fold.pending.some((call) => call.item.tool === "ExitPlanMode")
+        ? { planoAberto: true }
+        : {}),
+      ...(last?.declarado?.porcento === undefined
+        ? {}
+        : { porcento: last.declarado.porcento }),
+      // The turn's own end (H3): the newest spoken carimbo, stable once the
+      // request closed — a new word is a new request, and a new pedido.
+      ...(last?.status === "done" && fold.newestSpokenMs !== null
+        ? { fimTurnoMs: fold.newestSpokenMs }
+        : {}),
+      ...(erroMs !== null &&
+      fold.newestSpokenMs !== null &&
+      fold.newestSpokenMs > erroMs
+        ? { erroRecuperado: true }
+        : {}),
+      ...(repetidas > 0 ? { repetidas } : {}),
+      escritoEm: escrito,
+      // The flow holding the outstanding call, by its own newest write (H8):
+      // the semaforo pairs it with the hook's stamp.
+      ...(parada !== null ? { chamadaParadaDesde: parada } : {}),
+      caladoSeg: idle,
+      vida: this.vidaOf(null, this.lastSignMs(main)),
+      ...(this.everAlive.has("main") ? { vistoVivo: true } : {}),
+      ...(comandoVivo ? { comandoVivo: true } : {}),
+      ...(monitorVivo ? { monitorVivo: true } : {}),
     };
   }
 
@@ -451,6 +649,97 @@ export class WorkFeed {
    * clock, which says nothing of when the session was last written to.
    */
   writtenIdleSeconds(): number | null {
+    const newest = this.newestWriteMs();
+    return newest === null ? null : Math.max(0, (this.now() - newest) / 1000);
+  }
+
+  /** Whether a foreground command of the session is alive (`claude_live_work`). */
+  private comandoVivo(mine: string | undefined): boolean {
+    return (
+      this.live?.tasks.some(
+        (task) => task.session === mine && task.foreground,
+      ) === true
+    );
+  }
+
+  /**
+   * The oldest "newest write" among the flows that hold a tool call still
+   * without its result (H8): the main stream, a sub-agent's, an executor's —
+   * none confirmed dead or over. The semaforo pairs it with the hook's stamp
+   * (`desde < at`): the flow silent since the stamp is the one waiting for
+   * it, whatever the other flows wrote after. Null when no flow holds one;
+   * a flow whose own instant cannot be trusted claims nothing (A12).
+   */
+  private chamadaParadaDesde(): number | null {
+    let desde: number | null = null;
+    const take = (ms: number | null | undefined): void => {
+      if (
+        typeof ms !== "number" ||
+        !(ms > 0) ||
+        ms > this.now() + FUTURE_SLACK_MS
+      )
+        return;
+      if (desde === null || ms < desde) desde = ms;
+    };
+    /** A launch of another agent waits for its agent, not for the person. */
+    const segura = (stream: Stream): boolean =>
+      stream.fold.pending.some(
+        (call) => !DELEGATE_TOOLS.has(call.item.tool ?? ""),
+      );
+    const main = this.main;
+    if (main && this.vidaOf(null, this.lastSignMs(main)) !== "morto") {
+      // A foreground command granted and running is the outstanding call
+      // itself (A3): authorized, alive, waiting on nobody.
+      if (
+        this.comandoVivo(this.sessionId?.toLowerCase()) !== true &&
+        segura(main)
+      )
+        take(this.lastSignMs(main));
+    }
+    for (const [id, stream] of this.agents) {
+      if (this.agenteEncerrado(id, stream)) continue;
+      if (segura(stream)) take(this.lastSignMs(stream));
+    }
+    for (const stream of this.executors.values()) {
+      if (stream.ended === true) continue;
+      // The executor's own foreground command, confirmed alive by the live
+      // system, is the authorized call itself (A3): it waits for nobody.
+      const comando =
+        stream.foreign !== null &&
+        this.live?.tasks.some(
+          (task) => task.session === stream.foreign && task.foreground,
+        ) === true;
+      if (!comando && segura(stream)) take(this.lastSignMs(stream));
+    }
+    return desde;
+  }
+
+  /**
+   * Whether the harness proved the sub-agent over (H8): its transcript went
+   * away, its meta file says it closed it, a notice of its end was read, the
+   * live system saw it die, or it went stale by a word that proved it.
+   */
+  private agenteEncerrado(id: string, stream: Stream): boolean {
+    if (this.vanished.has(id.replace(/^agent-/, ""))) return true;
+    if (stream.meta.finished === true) return true;
+    const view = this.views.get(id);
+    if (
+      view !== undefined &&
+      (view.status === "done" ||
+        view.status === "error" ||
+        view.status === "interrupted" ||
+        (view.status === "stale" && view.unproved !== true))
+    )
+      return true;
+    return this.vidaOf(id, this.lastSignMs(stream)) === "morto";
+  }
+
+  /**
+   * The instant of that newest write, absolute (H7): stable while nothing
+   * new is written — the pedido carries it and the semaforo measures from
+   * it at whatever clock reads it. Null by the same word as the idle time.
+   */
+  private newestWriteMs(): number | null {
     const now = this.now();
     let newest: number | null = null;
     const take = (ms: number | null | undefined): void => {
@@ -467,18 +756,13 @@ export class WorkFeed {
       take(stream.fileMtimeMs);
     }
     for (const output of this.outputs.values()) take(output.mtime_ms);
-    return newest === null ? null : Math.max(0, (now - newest) / 1000);
+    return newest;
   }
 
   /** Hands `onWork` the state of the session whenever it changed. */
   private syncWork(): void {
     const work = this.work();
-    const key =
-      work === null
-        ? "none"
-        : work.state === "open"
-          ? `open:${work.fresh}`
-          : work.state;
+    const key = workKey(work);
     if (key === this.publishedWork) return;
     this.publishedWork = key;
     this.onWork?.(work);
@@ -500,7 +784,12 @@ export class WorkFeed {
     if (!file) return;
     let chain = 0;
     for (;;) {
-      if (stream.agentId !== null && this.agentBlocks >= MAX_CHAIN) return;
+      if (
+        stream.agentId !== null &&
+        (this.agentBytes >= MAX_CHAIN * 256 * 1024 ||
+          this.agentBlocks >= MAX_AGENT_READS)
+      )
+        return;
       let chunk = await this.reader.tail(
         file,
         stream.offset,
@@ -521,6 +810,7 @@ export class WorkFeed {
         return;
       }
       if (chunk.mtime_ms) stream.fileMtimeMs = chunk.mtime_ms;
+      if (stream.agentId === null) this.away = chunk.away === true;
       let skipPartial = false;
       if (stream.offset === null) {
         // First read. Without an offset the reader answers with the END of
@@ -549,12 +839,15 @@ export class WorkFeed {
         // The file is shorter than where we were: it was replaced, and the
         // reader already restarted from byte 0. Drop the old fold with it,
         // and whatever half line of the old file was still waiting.
-        stream.fold = createFold(stream.fold.stream);
+        stream.fold = createFold(stream.fold.stream, stream.fold.detailMax);
         stream.carry = "";
         this.dirty = true;
       }
       const arrived = chunk.data !== "";
-      if (arrived && stream.agentId !== null) this.agentBlocks++;
+      if (arrived && stream.agentId !== null) {
+        this.agentBlocks++;
+        this.agentBytes += chunk.data.length;
+      }
       const before = stream.fold.items.length;
       this.consume(stream, chunk.data, skipPartial);
       if (stream.offset === null)
@@ -609,13 +902,23 @@ export class WorkFeed {
    * since it was read. Finished and unchanged ones wait for their turn.
    */
   private isWorking(stream: Stream): boolean {
-    if (!isSettled(stream.fold)) return true;
-    return stream.listedSize !== null && stream.listedSize !== stream.offset;
+    if (stream.listedSize !== null && stream.listedSize !== stream.offset)
+      return true;
+    return (
+      !isSettled(stream.fold) &&
+      this.vidaOf(stream.agentId, this.lastSignMs(stream)) !== "morto"
+    );
   }
 
   private async readWorkingAgents(generation: number): Promise<void> {
-    for (const stream of this.agents.values()) {
-      if (!this.isWorking(stream)) continue;
+    const working = [...this.agents.values()].filter((s) => this.isWorking(s));
+    for (const stream of working) {
+      // Many of them: only what the listing saw grow is worth the asking.
+      if (
+        working.length > ASKED_EACH_POLL &&
+        stream.listedSize === stream.offset
+      )
+        continue;
       await this.readStream(stream);
       if (generation !== this.generation) return;
     }
@@ -698,7 +1001,10 @@ export class WorkFeed {
         if (known.pid === info.pid && known.startedMs === info.started_ms)
           stream = known;
       if (!stream) {
-        stream = createStream(executorId(session, info.pid), this.options.watch === true);
+        stream = createStream(
+          executorId(session, info.pid),
+          this.options.watch === true,
+        );
         stream.pid = info.pid;
         stream.startedMs = info.started_ms;
         stream.foreign = session;
@@ -722,12 +1028,122 @@ export class WorkFeed {
     await this.readTaskOutputs(generation);
   }
 
+  /** What the live system says now, on the slow cadence. */
+  private async refreshLive(generation: number): Promise<void> {
+    const sessionId = this.sessionId;
+    const read = this.reader.live;
+    if (!sessionId || !read) return;
+    const asked = this.now();
+    if (asked - this.liveAskedAt < SUBAGENTS_POLL_MS) return;
+    let live: LiveWork | null = null;
+    try {
+      live = await read.call(this.reader, sessionId);
+    } catch {
+      // Not answered: nothing is proved either way.
+    }
+    if (generation !== this.generation) return;
+    this.live = live?.known === true ? live : null;
+    for (const { id } of this.live?.tasks ?? []) this.filed.add(id);
+    this.liveAskedAt = asked;
+    // The time of the look, not of its answer: a round shares one look between
+    // every tab, and what was launched since is not in it.
+    this.liveAt = Math.min(live?.at_ms || asked, asked);
+    const mine = sessionId.toLowerCase();
+    const key = JSON.stringify([
+      this.live?.unnamed,
+      this.live?.drivers.filter((d) => d.session === mine),
+      this.live?.tasks,
+    ]);
+    // One that is missing may be over at the next listing: look again.
+    if (key !== this.liveKey || this.gone.size > 0) this.dirty = true;
+    this.liveKey = key;
+  }
+
+  /** The verdict of one listing, held back while a work seen alive only just went missing. */
+  private settledVida(key: string, vida: Vida): Vida {
+    if (vida === "vivo") {
+      this.seen.add(key);
+      this.everAlive.add(key);
+      this.gone.delete(key);
+      return vida;
+    }
+    if (vida === "incerto" || !this.seen.has(key)) return vida;
+    const since = this.gone.get(key) ?? this.liveAt;
+    this.gone.set(key, since);
+    if (this.liveAt - since < GONE_MS) return "vivo";
+    this.gone.delete(key);
+    this.seen.delete(key);
+    return vida;
+  }
+
+  /** Newer than the look, and not by a clock that disagrees: it says nothing of this one yet. */
+  private sinceLook(ms: number): boolean {
+    return ms > this.liveAt && ms <= this.now() + FUTURE_SLACK_MS;
+  }
+
+  /** Whether an agent, or the session's own turn (null), is alive. */
+  private vidaOf(agent: string | null, lastMs: number | null): Vida {
+    if (this.live === null || this.away || lastMs === null || !this.sessionId)
+      return "incerto";
+    if (this.sinceLook(lastMs)) return "vivo";
+    return this.settledVida(
+      agent ?? "main",
+      agentAlive(this.live, this.sessionId.toLowerCase(), lastMs, this.liveAt),
+    );
+  }
+
+  private vidaOfTask(id: string, call: WorkItem): Vida {
+    if (this.live === null || this.away || !this.sessionId) return "incerto";
+    const calledMs = toEpochMs(call.ts) ?? 0;
+    const answeredMs = call.backgroundTask?.answeredMs ?? calledMs;
+    if (this.sinceLook(answeredMs)) return "vivo";
+    return this.settledVida(
+      taskWorkerId(id),
+      taskAlive(
+        this.live,
+        this.sessionId.toLowerCase(),
+        {
+          id,
+          calledMs,
+          answeredMs,
+          heldUntilMs: call.backgroundTask?.heldUntilMs,
+          filed: this.filed.has(id),
+        },
+        this.liveAt,
+      ),
+    );
+  }
+
+  private lastSignMs(stream: Stream): number | null {
+    return stream.fold.lastLineMs ?? stream.fileMtimeMs;
+  }
+
+  /** Why the work is not shown as running; undefined while it is. */
+  private paradaOf(vida: Vida, idleSeconds: number): Parada | undefined {
+    if (vida === "vivo") return undefined;
+    if (vida === "morto") return { staleHours: idleHours(idleSeconds * 1000) };
+    return idleSeconds > IDLE_SECONDS
+      ? {
+          staleHours: idleHours(idleSeconds * 1000),
+          unproved: true,
+          quietSince: this.now() - idleSeconds * 1000,
+        }
+      : undefined;
+  }
+
+  /** Every command still out, whoever in the session launched it. */
+  private *tasksOut(): Generator<[string, WorkItem, string | null]> {
+    for (const stream of this.streams())
+      for (const [taskId, call] of stream.fold.background)
+        yield [taskId, call, stream.agentId];
+  }
+
   /** What each background task printed last, when the reader can read it. */
   private async readTaskOutputs(generation: number): Promise<void> {
     const sessionId = this.sessionId;
     const read = this.reader.taskOutput;
     if (!sessionId || !read) return;
-    for (const [taskId, call] of this.main?.fold.background ?? []) {
+    for (const [taskId, call] of [...this.tasksOut()]) {
       const path = call.backgroundTask?.output;
       if (!path) continue;
       let output: TaskOutput | null = null;
@@ -752,7 +1168,8 @@ export class WorkFeed {
     if (generation !== this.generation) return;
     const unread: Stream[] = [];
     let firstReads = 0;
-    for (const info of listed) {
+    // The newest first: of hundreds, the ones at work are read before the rest.
+    for (const info of [...listed].sort((a, b) => b.mtime_ms - a.mtime_ms)) {
       let stream = this.agents.get(info.agent_id);
       if (!stream && this.wentQuiet(info, generation)) continue;
       if (!stream) {
@@ -785,14 +1202,20 @@ export class WorkFeed {
   }
 
   /**
-   * A watch: a sub-agent listed with an hour gone by since its last write is
-   * not at work, by the rule that already marks it stale, and is not read.
-   * Its launch, if the transcript shows one, reads stale too.
+   * A watch does not read a sub-agent whose process is gone or, where nothing
+   * can say, one with an hour gone by since its last write. Its launch, if the
+   * transcript shows one, reads stale too.
    */
   private wentQuiet(info: SubagentInfo, generation: number): boolean {
     if (this.options.watch !== true) return false;
     if (generation !== this.generation) return true;
-    if (info.mtime_ms <= 0 || this.now() - info.mtime_ms <= IDLE_SECONDS * 1000)
+    if (info.mtime_ms <= 0) return false;
+    const vida = this.vidaOf(info.agent_id, info.mtime_ms);
+    if (vida === "vivo") return false;
+    if (
+      vida === "incerto" &&
+      this.now() - info.mtime_ms <= IDLE_SECONDS * 1000
+    )
       return false;
     this.pastHour.add(info.agent_id);
     this.dirty = true;
@@ -848,7 +1271,11 @@ export class WorkFeed {
     // An executor is tied by its launching call (publishWorkers), never by
     // a delegation's prompt that happens to read like its first request.
     if (stream.foreign !== undefined) return;
-    const byAgent = delegations.find((item) => item.agentId === agentId);
+    // The harness answers the call with the bare id; its file adds "agent-".
+    const bare = agentId.replace(/^agent-/, "");
+    const byAgent = delegations.find(
+      (item) => item.agentId?.replace(/^agent-/, "") === bare,
+    );
     const byPrompt =
       stream.fold.firstPrompt === null
         ? undefined
@@ -894,30 +1321,29 @@ export class WorkFeed {
       idle.push(
         streamIdleSeconds(stream.fold.lastLineMs, stream.fileMtimeMs, now),
       );
-    for (const taskId of this.main?.fold.background.keys() ?? [])
-      idle.push(this.taskIdleSeconds(taskId, now));
+    for (const [taskId, call] of this.tasksOut())
+      idle.push(this.taskIdleSeconds(taskId, call, now));
     return idle;
   }
 
   /** Seconds since a background task last wrote its output, counted from its launch when it wrote nothing. */
-  private taskIdleSeconds(taskId: string, now: number): number {
-    const call = this.main?.fold.background.get(taskId);
+  private taskIdleSeconds(taskId: string, call: WorkItem, now: number): number {
     const since = Math.max(
       this.outputs.get(taskId)?.mtime_ms ?? 0,
-      call?.ts ? toEpochMs(call.ts) ?? 0 : 0,
+      toEpochMs(call.ts) ?? 0,
     );
     return since === 0 ? 0 : Math.max(0, (now - since) / 1000);
   }
 
   /**
    * The row of a call whose command is still out in the background: it reads
-   * as running (its card takes its place in the zone), or as without activity
-   * once an hour went by with nothing of its own. The call's answer was a
+   * as running (its card takes its place in the zone), or as stale when its
+   * process is gone or nobody can say. The call's answer was a
    * placeholder, not the command's work.
    */
   private liveTask(
     source: WorkItem,
-    tasks: ReadonlyMap<string, { status: ItemStatus; staleHours?: number }>,
+    tasks: ReadonlyMap<string, TaskState>,
   ): WorkItem | undefined {
     const state =
       source.backgroundTask === undefined
@@ -925,8 +1351,8 @@ export class WorkFeed {
         : tasks.get(source.backgroundTask.id);
     if (!state) return undefined;
     return state.status === "running"
-      ? { ...source, status: "running", waiting: true }
-      : { ...source, status: "stale", staleHours: state.staleHours ?? 1 };
+      ? { ...source, ...state, waiting: true }
+      : { ...source, ...state };
   }
 
   /**
@@ -936,21 +1362,26 @@ export class WorkFeed {
    */
   private publishWorkers(
     now: number,
-    endedByTask: ReadonlyMap<string, "completed" | "stopped">,
+    endedByTask: ReadonlyMap<string, AgentEnd>,
   ): {
     stages: Stage[];
     rows: WorkItem[];
-    tasks: Map<string, { status: ItemStatus; staleHours?: number }>;
+    tasks: Map<string, TaskState>;
     alive: number;
   } {
     const main = this.main?.fold;
     const byId = new Map<string, WorkItem>(
       main?.items.map((item) => [item.id, item] as const) ?? [],
     );
-    const stateOf = (idle: number): { status: ItemStatus; staleHours?: number } =>
-      idle > IDLE_SECONDS
-        ? { status: "stale", staleHours: idleHours(idle * 1000) }
-        : { status: "running" };
+    const stateOf = (vida: Vida, idle: number): TaskState => {
+      const parada = this.paradaOf(vida, idle);
+      return parada === undefined
+        ? { status: "running", quietSince: now - idle * 1000 }
+        : {
+            status: "stale",
+            ...parada,
+          };
+    };
     const stages: Stage[] = [];
     const rows: WorkItem[] = [];
     let alive = 0;
@@ -978,9 +1409,11 @@ export class WorkFeed {
           }
         }
       }
-      const state = stream.ended
-        ? { status: "done" as const }
+      const state: TaskState = stream.ended
+        ? { status: "done" }
         : stateOf(
+            // The live system lists it: its process is there.
+            "vivo",
             streamIdleSeconds(stream.fold.lastLineMs, stream.fileMtimeMs, now),
           );
       const own: WorkItem[] = [];
@@ -989,7 +1422,7 @@ export class WorkFeed {
         const row =
           stream.ended && source.status === "running"
             ? ({ ...source, status: "interrupted" } as WorkItem)
-            : this.derive(source, state.staleHours, endedByTask);
+            : this.derive(source, undefined, endedByTask);
         own.push(row);
         rows.push(row);
       }
@@ -1011,35 +1444,48 @@ export class WorkFeed {
             stream.fold.items[0]?.ts ??
             new Date(stream.startedMs ?? 0).toISOString(),
           ...(stream.foreign ? { session: stream.foreign } : {}),
+          ...(stream.pid === null ? {} : { pid: stream.pid }),
         },
       };
-      for (const row of own) if (row.model !== undefined) stage.model = row.model;
-      if (state.status === "stale") stage.staleHours = state.staleHours ?? 1;
-      if (state.status === "running") stage.waiting = true;
+      for (const row of own)
+        if (row.model !== undefined) stage.model = row.model;
+      if (state.status === "running") {
+        stage.waiting = true;
+        stage.quietSince = state.quietSince;
+      }
       stages.push(stage);
     }
-    const tasks = new Map<string, { status: ItemStatus; staleHours?: number }>();
-    for (const [taskId, call] of main?.background ?? []) {
+    const tasks = new Map<
+      string,
+      TaskState
+    >();
+    const cardOf = (
+      taskId: string,
+      call: WorkItem,
+      owner: string | null,
+      state: TaskState,
+    ): void => {
+      tasks.set(taskId, state);
       // An executor alive under the same call is what the task is: one card.
       const covered = [...this.executors.values()].some(
         (stream) => !stream.ended && stream.parent === call.id,
       );
-      const state = stateOf(this.taskIdleSeconds(taskId, now));
-      tasks.set(taskId, state);
-      if (covered) continue;
+      if (covered) return;
       if (state.status === "running") alive++;
-      const source = this.liveTask(call, tasks) ?? call;
       const member: WorkItem = {
-        ...source,
+        ...call,
+        ...state,
         agent: taskWorkerId(taskId),
         parent: call.id,
       };
       const output = outputLine(this.outputs.get(taskId)?.tail);
+      const { status, ...rest } = state;
       const stage: Stage = {
         agent: member.agent ?? "",
         delegation: call.id,
         title: workerTitle(call),
-        status: state.status,
+        status,
+        ...rest,
         items: [member],
         changes: [],
         worker: {
@@ -1047,13 +1493,102 @@ export class WorkFeed {
           taskId,
           ...(call.ts ? { since: call.ts } : {}),
           ...(output !== "" ? { output } : {}),
+          ...(owner !== null ? { owner } : {}),
         },
       };
-      if (state.status === "stale") stage.staleHours = state.staleHours ?? 1;
-      if (state.status === "running") stage.waiting = true;
+      if (status === "running") {
+        member.waiting = true;
+        stage.waiting = true;
+      }
       stages.push(stage);
+    };
+    for (const [taskId, call, owner] of this.tasksOut()) {
+      const idle = this.taskIdleSeconds(taskId, call, now);
+      cardOf(
+        taskId,
+        call,
+        owner,
+        stateOf(this.vidaOfTask(taskId, call), idle),
+      );
+    }
+    for (const stream of this.streams())
+      for (const [taskId, call] of stream.fold.unannounced)
+        cardOf(taskId, call, stream.agentId, {
+          status: "stale",
+          staleHours: idleHours(
+            this.taskIdleSeconds(taskId, call, now) * 1000,
+          ),
+        });
+    for (const task of this.unreadTasks()) {
+      const since = new Date(task.started_ms).toISOString();
+      cardOf(
+        task.id,
+        {
+          id: `processo:${task.id}`,
+          kind: "tool",
+          ts: since,
+          title: "Comando de antes do trecho lido",
+          status: "running",
+          input:
+            "O processo está vivo. A chamada que o abriu fica antes do trecho lido desta conversa, ou é de antes de um /clear nesta aba.",
+          output: "",
+        },
+        null,
+        { status: "running" },
+      );
     }
     return { stages, rows, tasks, alive };
+  }
+
+  /**
+   * Commands alive under this session whose call was not read: before the
+   * part a watch reads, or before a `/clear`. One the turn waits for is a row
+   * of its own.
+   */
+  private unreadTasks(): LiveWork["tasks"] {
+    const mine = this.sessionId?.toLowerCase();
+    if (this.live === null || !this.synced) return [];
+    const read = new Set<string>();
+    for (const stream of this.streams()) {
+      // A command of an agent not read to its end may be in what is left.
+      if (this.options.watch !== true && stream.listedSize !== null &&
+        stream.listedSize !== stream.offset)
+        return [];
+      for (const id of stream.fold.taskIds) read.add(id);
+    }
+    return this.live.tasks.filter(
+      (task) =>
+        task.session === mine &&
+        !task.foreground &&
+        !read.has(task.id) &&
+        this.liveAt - task.started_ms > 10_000,
+    );
+  }
+
+  /**
+   * A request that was answered stands for its children alone. With none of
+   * them running, and one nobody can say is alive, neither is the request.
+   */
+  private requestParada(
+    row: WorkItem,
+    fold: Fold,
+    tasks: ReadonlyMap<string, TaskState>,
+  ): Parada | undefined {
+    if (row.bgPending !== true) return undefined;
+    let found: Parada | undefined;
+    for (const [id, owner] of fold.children) {
+      if (owner !== row.id) continue;
+      const child = tasks.get(id) ?? this.views.get(`agent-${id}`);
+      if (child === undefined || child.status === "running") return undefined;
+      if (child.unproved === true)
+        found = {
+          staleHours: Math.min(
+            child.staleHours ?? 1,
+            found?.staleHours ?? Number.POSITIVE_INFINITY,
+          ),
+        };
+    }
+    return found;
   }
 
   /**
@@ -1099,17 +1634,30 @@ export class WorkFeed {
   private publish(): void {
     const now = this.now();
     const streams = this.streams();
+    if (this.live !== null && !this.away)
+      for (const { id } of this.live.tasks)
+        for (const stream of streams) backAlive(stream.fold, id);
+    // Before any state is derived: a command that is over holds no agent.
+    for (const [taskId, call, owner] of [...this.tasksOut()])
+      if (this.vidaOfTask(taskId, call) === "morto")
+        endUnannounced(
+          (owner === null ? this.main : this.agents.get(owner))?.fold ??
+            createFold(),
+          taskId,
+        );
     const idle = this.idleSeconds(now);
     this.publishedIdle = idle.map(idleMark).join(",");
     const signals = this.agentSignals();
     // How every background launch ended, by the task id the transcript uses
     // (the agent id, without the stream's `agent-` prefix): a delegation row
     // that was never tied to its agent's stream still gets to know.
-    const endedByTask = new Map<string, "completed" | "stopped">();
+    const endedByTask = new Map<string, AgentEnd>();
     for (const stream of streams) {
       for (const signal of stream.fold.signals) {
         if (signal.kind === "notice-completed")
           endedByTask.set(signal.taskId, "completed");
+        else if (signal.kind === "notice-failed")
+          endedByTask.set(signal.taskId, "failed");
         else if (
           signal.kind === "notice-stopped" ||
           signal.kind === "task-stop"
@@ -1123,7 +1671,8 @@ export class WorkFeed {
     // A watch did not read these: by the rule that marks them stale, their
     // launches are over.
     for (const agent of this.pastHour)
-      if (!views.has(agent)) views.set(agent, { status: "stale", staleHours: 1 });
+      if (!views.has(agent))
+        views.set(agent, { status: "stale", staleHours: 1 });
     for (let i = 0; i < streams.length; i++) {
       const stream = streams[i];
       if (stream.agentId === null) continue;
@@ -1133,13 +1682,19 @@ export class WorkFeed {
         // The harness's own word that it closed the agent.
         stream.meta.finished === true,
       );
-      const status: AgentView["status"] =
-        state.status === "running" && idle[i] > IDLE_SECONDS
-          ? "stale"
-          : state.status;
-      const view: AgentView = { status };
-      if (status === "stale") view.staleHours = idleHours(idle[i] * 1000);
-      if (status === "running" && state.waiting === true) view.waiting = true;
+      let view: AgentView = { status: state.status };
+      if (state.status === "running") {
+        const vida = this.vidaOf(stream.agentId, this.lastSignMs(stream));
+        const parada = this.paradaOf(vida, idle[i]);
+        if (parada !== undefined) view = { status: "stale", ...parada };
+        else {
+          view.quietSince = now - idle[i] * 1000;
+          if (state.waiting === true) view.waiting = true;
+        }
+        if (vida === "morto")
+          for (const s of streams)
+            endUnannounced(s.fold, stream.agentId.replace(/^agent-/, ""));
+      }
       views.set(stream.agentId, view);
     }
     const items: WorkItem[] = [];
@@ -1156,12 +1711,26 @@ export class WorkFeed {
       this.sessionId !== null && isCavaloSessionId(this.sessionId);
     for (let i = 0; i < streams.length; i++) {
       const stream = streams[i];
-      const staleHours =
-        idle[i] > IDLE_SECONDS ? idleHours(idle[i] * 1000) : undefined;
+      const parada = this.paradaOf(
+        this.vidaOf(stream.agentId, this.lastSignMs(stream)),
+        idle[i],
+      );
       for (const source of stream.fold.items) {
         const live = this.liveTask(source, workers.tasks);
+        const row = this.derive(
+          live ?? source,
+          live
+            ? undefined
+            : (parada ??
+              this.requestParada(source, stream.fold, workers.tasks)),
+          endedByTask,
+        );
         items.push(
-          this.derive(live ?? source, live ? undefined : staleHours, endedByTask),
+          row.status === "running" &&
+            row.kind === "tool" &&
+            row.quietSince === undefined
+            ? { ...row, quietSince: now - idle[i] * 1000 }
+            : row,
         );
       }
       const last = byWrite ? stream.fileMtimeMs : stream.fold.lastLineMs;
@@ -1209,6 +1778,7 @@ export class WorkFeed {
         ...workers.stages,
       ],
       changes: changedFiles(items),
+      notas: new Map(this.main?.fold.notas),
       lastActivityAt: this.lastActivityAt,
       lastActionMs,
       truncated: this.truncated,
@@ -1231,13 +1801,16 @@ export class WorkFeed {
    */
   private derive(
     item: WorkItem,
-    staleHours: number | undefined,
-    endedByTask: ReadonlyMap<string, "completed" | "stopped">,
+    parada: Parada | undefined,
+    endedByTask: ReadonlyMap<string, AgentEnd>,
   ): WorkItem {
-    const stale = (row: WorkItem, hours: number | undefined): WorkItem =>
-      hours === undefined
+    // A request is no work of its own: only what works says "sem confirmar".
+    const stale = (row: WorkItem, why: Parada | undefined): WorkItem =>
+      why === undefined
         ? row
-        : { ...row, status: "stale", staleHours: hours };
+        : row.kind === "tool"
+          ? { ...row, status: "stale", ...why }
+          : { ...row, status: "stale", staleHours: why.staleHours };
     const delegation = DELEGATE_TOOLS.has(item.tool ?? "");
     const agent = delegation ? item.agentId : item.agent;
     const view = agent === undefined ? undefined : this.views.get(agent);
@@ -1250,14 +1823,26 @@ export class WorkFeed {
         if (!(delegation && item.status === "done")) return item;
         // A launch answered at once reads as running while the agent is; it
         // says too when the agent is only waiting.
-        return view.waiting === true
-          ? { ...item, status: "running", waiting: true }
-          : { ...item, status: "running" };
+        const running: WorkItem = { ...item, status: "running" };
+        if (view.quietSince !== undefined) running.quietSince = view.quietSince;
+        if (view.waiting === true) running.waiting = true;
+        return running;
       }
+      // The launch says it failed; what it was doing then was cut.
+      if (view.status === "error")
+        return { ...item, status: delegation ? "error" : "interrupted" };
       if (view.status === "interrupted")
         return { ...item, status: "interrupted" };
       if (view.status === "stale")
-        return stale({ ...item, status: "running" }, view.staleHours);
+        return stale(
+          { ...item, status: "running" },
+          {
+            staleHours: view.staleHours ?? 1,
+            ...(view.unproved === true
+              ? { unproved: true, quietSince: view.quietSince }
+              : {}),
+          },
+        );
     }
     // An async launch the transcript proves but no agent stream backs yet
     // still counts: the placeholder result is not the agent's work, and
@@ -1276,10 +1861,21 @@ export class WorkFeed {
           ? undefined
           : endedByTask.get(agent.replace(/^agent-/, ""));
       if (end === undefined)
-        return stale({ ...item, status: "running" }, staleHours);
+        return stale(
+          { ...item, status: "running" },
+          parada ??
+            this.paradaOf(
+              this.vidaOf(
+                `agent-${agent?.replace(/^agent-/, "")}`,
+                toEpochMs(item.ts),
+              ),
+              Math.max(0, this.now() - (toEpochMs(item.ts) ?? 0)) / 1000,
+            ),
+        );
       if (end === "stopped") return { ...item, status: "interrupted" };
+      if (end === "failed") return { ...item, status: "error" };
     }
-    return item.status === "running" ? stale(item, staleHours) : item;
+    return item.status === "running" ? stale(item, parada) : item;
   }
 }
 

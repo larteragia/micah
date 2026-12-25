@@ -51,7 +51,7 @@ pub enum ReadResult {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum StatKind {
     File,
@@ -59,7 +59,7 @@ pub enum StatKind {
     Symlink,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub struct FileStat {
     pub size: u64,
     pub mtime: u64,
@@ -81,7 +81,14 @@ pub async fn fs_read_file(
     force: Option<bool>,
 ) -> Result<ReadResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
-    read_file_sync(&resolve_path(&path, &workspace), force.unwrap_or(false))
+    // Thin async front, same note as tree.rs/search.rs: the disk part may
+    // block for minutes (a FIFO with no writer, a dead mount) and must never
+    // hold an async worker.
+    tauri::async_runtime::spawn_blocking(move || {
+        read_file_sync(&resolve_path(&path, &workspace), force.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("read_file task: {e}"))?
 }
 
 /// Everything still knowable about a path whose bytes we cannot get. The link
@@ -317,10 +324,22 @@ pub async fn fs_canonicalize(
 #[tauri::command]
 pub async fn fs_stat(path: String, workspace: Option<WorkspaceEnv>) -> Result<FileStat, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
-    let p = resolve_path(&path, &workspace);
-    let meta = std::fs::metadata(&p).map_err(|e| e.to_string())?;
+    // Thin async front, same note as tree.rs/search.rs: `fs_stat` on a dead
+    // mount (CIFS hard) may never answer and must never hold an async worker
+    // — the boot's folder watcher probes it once every few seconds.
+    tauri::async_runtime::spawn_blocking(move || {
+        stat_blocking(&resolve_path(&path, &workspace))
+    })
+    .await
+    .map_err(|e| format!("stat task: {e}"))?
+}
+
+/// The disk part of `fs_stat`. Response and error text are the ones the
+/// inline version gave; only the thread that pays for them changed.
+fn stat_blocking(p: &Path) -> Result<FileStat, String> {
+    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
     // fs::metadata follows symlinks, so the link check needs symlink_metadata.
-    let kind = if std::fs::symlink_metadata(&p)
+    let kind = if std::fs::symlink_metadata(p)
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
     {
@@ -504,5 +523,78 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"payload");
         // The pre-staged symlink target must not have been written through.
         assert_eq!(std::fs::read(&outside).unwrap(), b"untouched");
+    }
+
+    /// The proof the commands are thin async fronts: on a runtime with ONE
+    /// worker thread, a `fs_read_file` stuck on a FIFO with no writer (the
+    /// local stand-in for a dead mount) must not stop another task from
+    /// walking. Inline disk work starves the second task and the test dies
+    /// on the `recv_timeout` instead of finishing.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_without_a_writer_does_not_hold_the_only_runtime_worker() {
+        use std::ffi::CString;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("presa.fifo");
+        // No std mkfifo (unstable): libc's own, like the rest of the crate.
+        let nome = CString::new(fifo.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(nome.as_ptr(), 0o600) }, 0);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        // This test binary has no other tauri runtime user; the shared
+        // handle is what makes the single worker the one that matters.
+        tauri::async_runtime::set(rt.handle().clone());
+
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let caminho = fifo.to_string_lossy().into_owned();
+        let motor = std::thread::spawn(move || {
+            rt.block_on(async move {
+                // Stuck forever on the blocking pool: opening a FIFO with no
+                // writer blocks until one shows up. Detached on purpose —
+                // the test never waits for it.
+                let _presa =
+                    tauri::async_runtime::spawn(fs_read_file(caminho, None, None));
+                // The other task walks while the read stays stuck.
+                let _outra = tauri::async_runtime::spawn(async move {
+                    tx.send(()).unwrap();
+                });
+                for _ in 0..100 {
+                    tokio::task::yield_now().await;
+                }
+            });
+            // The stuck read outlives the test; the runtime goes with it.
+            std::mem::forget(rt);
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "fs_read_file starved the single worker: the blocked read held it"
+        );
+        motor.join().unwrap();
+
+        // Same front for fs_stat, with the answer and the error text the
+        // inline version gave.
+        let arquivo = dir.path().join("regular.txt");
+        std::fs::write(&arquivo, b"conteudo").unwrap();
+        let stat = tauri::async_runtime::block_on(fs_stat(
+            arquivo.to_string_lossy().into_owned(),
+            None,
+        ))
+        .unwrap();
+        assert!(matches!(stat.kind, StatKind::File));
+        assert_eq!(stat.size, 8);
+        assert!(stat.mtime > 0);
+        let erro = tauri::async_runtime::block_on(fs_stat(
+            dir.path()
+                .join("fantasma.txt")
+                .to_string_lossy()
+                .into_owned(),
+            None,
+        ))
+        .unwrap_err();
+        assert!(erro.contains("No such file or directory"));
     }
 }

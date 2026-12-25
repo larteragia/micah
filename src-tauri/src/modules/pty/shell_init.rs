@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use portable_pty::CommandBuilder;
 
 use crate::modules::control::ShellControlEnv;
+use crate::modules::painel;
 use crate::modules::workspace::{self, WorkspaceEnv};
 
 #[cfg(windows)]
@@ -222,6 +223,9 @@ fn apply_common(
             }
         }
     }
+    if let Some(value) = painel::env_value() {
+        cmd.env(painel::ENV, value);
+    }
     ensure_utf8_locale(cmd);
 
     let resolved_cwd = cwd
@@ -370,7 +374,8 @@ mod unix {
                 log::info!("aba layer unavailable (MICAH_NO_TMUX or no tmux), spawning plain shell");
                 return Ok(cmd);
             }
-            match aba::client_command(&key, cwd.as_deref(), &shell_path, &args) {
+            let (program, args) = in_tmux(super::painel::env_value(), &shell_path, &args);
+            match aba::client_command(&key, cwd.as_deref(), &program, &args) {
                 Ok((program, client_args)) => {
                     let mut tmux_cmd = CommandBuilder::new(&program);
                     // Identity/session markers of whoever launched the app
@@ -401,6 +406,18 @@ mod unix {
             }
         }
         Ok(cmd)
+    }
+
+    /// The session's command: the shell, told of the panel's plugin by `env`.
+    /// A window of tmux is born with the environment of the SERVER, so what
+    /// the client carries never reaches it.
+    fn in_tmux(plugin: Option<OsString>, shell: &str, args: &[String]) -> (String, Vec<String>) {
+        let Some(value) = plugin.and_then(|v| v.into_string().ok()) else {
+            return (shell.to_string(), args.to_vec());
+        };
+        let mut out = vec![format!("{}={value}", super::painel::ENV), shell.to_string()];
+        out.extend_from_slice(args);
+        ("env".to_string(), out)
     }
 
     /// Shell args AND the env the shell integration needs, applied to `cmd`
@@ -522,6 +539,25 @@ mod unix {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_tab_in_tmux_gets_the_plugin_through_its_own_command() {
+            let args = ["-c".to_string(), "printf %s \"$CLAUDE_CODE_PLUGIN_DIRS\"".to_string()];
+            let value = "/meu:/home/d'agua/painel claude";
+            let (program, all) = super::in_tmux(Some(value.into()), "/bin/sh", &args);
+            // As tmux runs it: one string handed to `sh -c`.
+            let line = crate::modules::pty::aba::command_string(&program, &all);
+            let out = std::process::Command::new("/bin/sh")
+                .env_remove("CLAUDE_CODE_PLUGIN_DIRS")
+                .args(["-c", &line])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), value);
+            assert_eq!(
+                super::in_tmux(None, "/bin/sh", &args),
+                ("/bin/sh".to_string(), args.to_vec())
+            );
+        }
 
         #[test]
         fn classify_maps_known_shells() {

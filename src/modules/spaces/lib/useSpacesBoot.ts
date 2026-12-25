@@ -6,6 +6,10 @@ import { isLeaf, type PaneNode } from "@/modules/terminal/lib/panes";
 import { parseWorkspaceScopeKey, type WorkspaceEnv } from "@/modules/workspace";
 import { useEffect, useRef } from "react";
 import { activeSpaceEnv, freshTabCwd } from "./activeSpace";
+import {
+  consultarAbaStatus,
+  separarDuplicatas,
+} from "./duplicatasBoot";
 import { prepareClaudeResumes } from "./claudeResumeBoot";
 import {
   freshTerminalTab,
@@ -115,16 +119,29 @@ export function useSpacesBoot({
           uniqueCwds(restored).map((cwd) => native.workspaceAuthorize(cwd)),
         );
 
+        // Duplicates of the saved state settle before anything resumes: the
+        // loser's anchor is dropped, so the conversation enters the resume
+        // queue once. It runs with the resume preference off too, and the
+        // 4 s ceiling of the backend question is the longest it can hold
+        // the boot.
+        let tabsToMount = restored;
+        try {
+          tabsToMount = (
+            await separarDuplicatas(restored, consultarAbaStatus)
+          ).tabs;
+        } catch (e) {
+          console.warn("[micah] duplicate sessions boot failed:", e);
+        }
+
         // Prune dead Claude anchors and queue live ones for injection on
         // first activation. Pref off degrades to today's shell-only restore.
         await usePreferencesStore
           .getState()
           .init()
           .catch(() => {});
-        let tabsToMount = restored;
         if (usePreferencesStore.getState().resumeClaudeTabs) {
           try {
-            tabsToMount = await prepareClaudeResumes(restored, home, (id) => {
+            tabsToMount = await prepareClaudeResumes(tabsToMount, home, (id) => {
               const env = spaces.find((s) => s.id === id)?.env;
               return !env || env.kind === "local";
             });

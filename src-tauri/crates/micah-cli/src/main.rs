@@ -1,3 +1,6 @@
+mod mudancas;
+mod painel;
+
 use std::env;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -75,6 +78,19 @@ fn main() -> ExitCode {
 }
 
 fn run(args: Vec<OsString>) -> Result<(), CliError> {
+    // What the plugin of the sessions runs; never typed by a person, so it is
+    // not in the help. `open painel` still opens a file of that name.
+    match args.iter().map(|a| a.to_str()).collect::<Vec<_>>()[..] {
+        [Some("painel"), Some("mcp")] => {
+            return painel::serve(std::io::stdin().lock(), std::io::stdout().lock())
+                .map_err(|e| CliError::new("io", e.to_string(), EXIT_PROTOCOL));
+        }
+        [Some("painel"), Some("gancho"), _] => {
+            painel::run_hook(&PathBuf::from(&args[2]));
+            return Ok(());
+        }
+        _ => {}
+    }
     let config = parse_args(args)?;
     match config.action {
         Action::Help => {

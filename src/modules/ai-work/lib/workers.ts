@@ -34,7 +34,12 @@ export type ExecutorInfo = {
 };
 
 /** The end of a background task's output file (Rust `claude_task_output`). */
-export type TaskOutput = { tail: string; mtime_ms: number | null };
+export type TaskOutput = {
+  tail: string;
+  mtime_ms: number | null;
+  /** The file is longer than what was read of it. */
+  clipped?: boolean;
+};
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

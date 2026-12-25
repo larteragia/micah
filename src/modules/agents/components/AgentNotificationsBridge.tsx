@@ -1,4 +1,6 @@
 import type { Tab } from "@/modules/tabs";
+import type { SessionClaim } from "@/modules/tabs/lib/sessionOwner";
+import { noteLive } from "@/modules/tabs/lib/liveSessions";
 import { hasLeaf, leafIdForPty } from "@/modules/terminal";
 import {
   clearClaudeResume,
@@ -20,9 +22,10 @@ type Ctx = {
   activeId: number;
   focused: boolean;
   onActivate: Activate;
-  setLeafResume: (leafId: number, sessionId: string | null) => void;
-  /** Binds a terminal tab to a session (AI at Work amarra). */
-  bindSessao: (tabId: number, session: string) => void;
+  /** Settles a claim of a session by the owner rule. */
+  claimSession: (claim: SessionClaim) => void;
+  /** The pane's claude ended: hand the tab back to its own session. */
+  claudeGone: (leafId: number) => void;
 };
 
 function tabInfo(
@@ -63,7 +66,7 @@ function route(
   });
 }
 
-function handleSignal(sig: AgentSignal, ctx: Ctx): void {
+export function handleSignal(sig: AgentSignal, ctx: Ctx): void {
   const leafId = leafIdForPty(sig.id);
   if (leafId === null) return;
   const store = useAgentStore.getState();
@@ -93,33 +96,24 @@ function handleSignal(sig: AgentSignal, ctx: Ctx): void {
     }
     case "session": {
       // The shell wrapper announced the Claude session living in this pane.
-      // Anchoring rides the paneTree so every persistence flush carries it;
+      // The announcement is a pty-grade proof: it is noted live and claimed
+      // by the owner rule, which anchors the pane and settles the tab, and
       // a queued boot injection for this leaf is now moot.
       if (isClaudeSessionId(sig.session)) {
         clearClaudeResume(leafId);
         const session = sig.session.toLowerCase();
-        ctx.setLeafResume(leafId, session);
-        // The tab binding follows the pane's own announcement: AI at Work
-        // re-anchors on this same-pane event (never on anything from
-        // outside the tab).
-        const info = tabInfo(ctx.tabs, leafId);
-        const tab =
-          info === null ? undefined : ctx.tabs.find((t) => t.id === info.tabId);
-        if (
-          ctx.bindSessao &&
-          info !== null &&
-          tab?.kind === "terminal" &&
-          tab.sessao !== session
-        ) {
-          ctx.bindSessao(info.tabId, session);
-        }
+        noteLive(leafId, session, "pty");
+        ctx.claimSession({ leafId, session, proof: "anuncio" });
       }
       return;
     }
     case "exited": {
-      // The anchor outlives the exit on purpose: quitting Claude ends the
-      // process, not the conversation, so the pane still resumes it on the
-      // next restore. Only a new session signal replaces the anchor.
+      // The claude of the pane is over: its live entry goes with it and the
+      // tab is handed back to its own session by the owner rule. The anchor
+      // outlives the exit on purpose: quitting Claude ends the process, not
+      // the conversation, so the pane still resumes it on the next restore.
+      noteLive(leafId, null, "pty");
+      ctx.claudeGone(leafId);
       store.finish(leafId);
       useManagedAgentsStore.getState().remove(leafId);
       return;
@@ -131,14 +125,14 @@ export function AgentNotificationsBridge({
   tabs,
   activeId,
   onActivate,
-  setLeafResume,
-  bindSessao,
+  claimSession,
+  claudeGone,
 }: {
   tabs: Tab[];
   activeId: number;
   onActivate: Activate;
-  setLeafResume: (leafId: number, sessionId: string | null) => void;
-  bindSessao: (tabId: number, session: string) => void;
+  claimSession: (claim: SessionClaim) => void;
+  claudeGone: (leafId: number) => void;
 }) {
   const focused = useWindowFocus();
   const ctxRef = useRef<Ctx>({
@@ -146,16 +140,16 @@ export function AgentNotificationsBridge({
     activeId,
     focused,
     onActivate,
-    setLeafResume,
-    bindSessao,
+    claimSession,
+    claudeGone,
   });
   ctxRef.current = {
     tabs,
     activeId,
     focused,
     onActivate,
-    setLeafResume,
-    bindSessao,
+    claimSession,
+    claudeGone,
   };
 
   useEffect(() => {

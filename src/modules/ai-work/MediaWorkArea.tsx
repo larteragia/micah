@@ -42,7 +42,7 @@ export function MediaWorkArea({ aba }: { aba: MediaTab }) {
         name="agora"
         palette={palette}
         zone="now"
-        className="h-[300px] shrink-0"
+        className="h-[200px] shrink-0"
       >
         <p className={cn("px-2 py-1.5 text-[11px]", palette.meta)}>
           Nada em andamento

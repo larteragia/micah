@@ -53,23 +53,23 @@ describe("parseBridgeInput", () => {
 
 describe("mapRemoteCwd", () => {
   const rules = [
-    { from: "/home/zigzag/Volur", to: "C:/Users/Zigzag/Volur" },
+    { from: "/home/usuario/ProjetoA", to: "C:/Users/Usuario/ProjetoA" },
   ];
 
   it("maps an exact project directory across machines", () => {
-    expect(mapRemoteCwd("/home/zigzag/Volur", rules)).toEqual({
-      path: "C:/Users/Zigzag/Volur",
+    expect(mapRemoteCwd("/home/usuario/ProjetoA", rules)).toEqual({
+      path: "C:/Users/Usuario/ProjetoA",
     });
   });
 
   it("maps a subdirectory keeping the tail", () => {
-    expect(mapRemoteCwd("/home/zigzag/Volur/app/src", rules)).toEqual({
-      path: "C:/Users/Zigzag/Volur/app/src",
+    expect(mapRemoteCwd("/home/usuario/ProjetoA/app/src", rules)).toEqual({
+      path: "C:/Users/Usuario/ProjetoA/app/src",
     });
   });
 
   it("falls back to the remote home when no rule matches", () => {
-    expect(mapRemoteCwd("/home/zigzag/other", rules)).toEqual({ path: null });
+    expect(mapRemoteCwd("/home/usuario/outro", rules)).toEqual({ path: null });
     expect(mapRemoteCwd(null, rules)).toEqual({ path: null });
   });
 
@@ -82,8 +82,8 @@ describe("mapRemoteCwd", () => {
 
 describe("isSafeRemoteCwd", () => {
   it("accepts plain paths on both platforms", () => {
-    expect(isSafeRemoteCwd("/home/zigzag/Volur")).toBe(true);
-    expect(isSafeRemoteCwd("C:/Users/Zigzag/Volur")).toBe(true);
+    expect(isSafeRemoteCwd("/home/usuario/ProjetoA")).toBe(true);
+    expect(isSafeRemoteCwd("C:/Users/Usuario/ProjetoA")).toBe(true);
   });
 
   it("rejects quoting and shell metacharacters", () => {

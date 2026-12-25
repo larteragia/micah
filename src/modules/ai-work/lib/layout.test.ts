@@ -2,12 +2,17 @@ import { describe, expect, it } from "vitest";
 import { buildStages, type Stage, type WorkItem } from "./fold";
 import {
   clipDone,
+  clipDoneGroups,
   displayTitle,
   epochOf,
+  type FeitoGroup,
+  feitoGroups,
+  lastDoneKey,
   linesOf,
   splitZones,
   topKey,
   type TopItem,
+  faixaDeAltura,
 } from "./layout";
 import {
   type SubagentInfo,
@@ -59,13 +64,18 @@ describe("splitZones: which zone", () => {
     expect(ids(z.done)).toEqual([c.id, a.id]);
   });
 
-  it("prompt and say always go below, whatever their status", () => {
+  it("a say goes below whatever its status; a prompt leaves the zones (REESCRITO card 6: Requisições o segura, a engrenagem é de lá)", () => {
     reset();
     const ask = row({ kind: "prompt", status: "running" });
     const said = row({ kind: "say", status: "running" });
     const z = splitZones([ask, said]);
     expect(z.now).toEqual([]);
-    expect(ids(z.done)).toEqual([said.id, ask.id]);
+    expect(ids(z.done)).toEqual([said.id]);
+    // A request running (in execution) or done: no row of it in any zone.
+    const tool = row({ status: "running" });
+    const z2 = splitZones([ask, said, tool]);
+    expect(ids(z2.now)).toEqual([tool.id]);
+    expect(ids(z2.done)).toEqual([said.id]);
   });
 
   it("sub-agent rows are not top-level: they stay on their card", () => {
@@ -300,7 +310,9 @@ describe("splitZones: agent cards", () => {
     });
     const z = splitZones([ask, delegation], [card]);
     expect(ids(z.now)).toEqual([`[${card.agent}]`]);
-    expect(ids(z.done)).toEqual([ask.id]);
+    // REESCRITO card 6: the request is no row of a zone — Requisições o
+    // segura, com a engrenagem; o Feito agrupa por ele.
+    expect(z.done).toEqual([]);
     // The zone counts what it shows.
     expect(z.now.length).toBe(1);
   });
@@ -758,21 +770,21 @@ async function feedZones(files: Map<string, string>, listed: SubagentInfo[]) {
 }
 
 describe("invariante descendente: topo e o mais novo, base o mais antigo", () => {
-  it("reads the done zone from the newest happening on top to the oldest at the bottom", async () => {
+  it("reads the done zone from the newest happening on top to the oldest at the bottom (REESCRITO card 6: o pedido é o grupo, não uma linha)", async () => {
     const agent = agentLines();
     const files = new Map<string, string>([
       [`${SESSION}/main`, sessionLines()],
       [`${SESSION}/${AGENT}`, agent],
     ]);
-    const { zones } = await feedZones(files, [agentInfo(agent.length)]);
+    const { snap, zones } = await feedZones(files, [agentInfo(agent.length)]);
     // Nothing is running: every happening is already done, and the sub-agent's
-    // rows stay on their card instead of the zone.
+    // rows stay on their card instead of the zone. The request is no row here.
     expect(zones.now).toEqual([]);
     const tops = zones.done;
-    expect(ids(tops)).toEqual([`[${AGENT}]`, "main:2", "main:1", "main:0"]);
+    expect(ids(tops)).toEqual([`[${AGENT}]`, "main:2", "main:1"]);
     // Top to bottom is newest to oldest, by the stamp each line carries.
     const stamps = tops.map(tsOf);
-    expect(stamps).toEqual([T(5), T(3), T(2), T(1)]);
+    expect(stamps).toEqual([T(5), T(3), T(2)]);
     for (let i = 1; i < stamps.length; i++)
       expect(
         (epochOf(stamps[i]) ?? 0) <= (epochOf(stamps[i - 1]) ?? 0),
@@ -785,6 +797,12 @@ describe("invariante descendente: topo e o mais novo, base o mais antigo", () =>
     expect(
       card?.kind === "stage" ? card.stage.items.map((i) => i.ts) : [],
     ).toEqual([T(5), T(6)]);
+    // The request opens the one group of this reading, with the same rows
+    // inside, the newest on top, and the header naming it.
+    const groups = feitoGroups(snap.items, snap.stages);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.prompt?.title).toContain("abre o painel");
+    expect(ids(groups[0]?.tops ?? [])).toEqual(ids(tops));
   });
 
   it("a new happening lands on top and none of the old ones moves", async () => {
@@ -795,8 +813,8 @@ describe("invariante descendente: topo e o mais novo, base o mais antigo", () =>
     ]);
     const { feed, zones } = await feedZones(files, [agentInfo(agent.length)]);
     const before = zones.done.map(topKey);
-    expect(before.length).toBe(4);
-    // A fourth happening arrives: the snapshot t+1 puts the new one first and
+    expect(before.length).toBe(3);
+    // A new happening arrives: the snapshot t+1 puts the new one first and
     // keeps every old top in its place, below it.
     files.set(`${SESSION}/main`, sessionLines() + sayLine("fechado", 9));
     await feed.tick();
@@ -820,18 +838,281 @@ describe("invariante descendente: topo e o mais novo, base o mais antigo", () =>
       [`${SESSION}/${AGENT}`, agent],
     ]);
     const { zones } = await feedZones(files, [agentInfo(agent.length)]);
-    // 5 lines in the zone: the card's 2 and three rows. A limit of 3 keeps
+    // 4 lines in the zone: the card's 2 and two rows. A limit of 3 keeps
     // the first 3 lines, so the newest happenings stay and the oldest go.
     const clip = clipDone(zones.done, 3);
     expect(clip.visible.map(topKey)).toEqual(
       [zones.done[0], zones.done[1]].map(topKey),
     );
-    expect(clip.hidden).toBe(2);
+    expect(clip.hidden).toBe(1);
     // The newest thing of the zone is still on screen, at the top.
     expect(topKey(clip.visible[0])).toBe(topKey(zones.done[0]));
     expect(clipDone(zones.done, 500)).toEqual({
       visible: zones.done,
       hidden: 0,
     });
+  });
+});
+
+describe("faixaDeAltura", () => {
+  it("baixa below the header and one whole box; alta once the four boxes and a Feito of 132 fit", () => {
+    expect([264, 419, 420, 696, 971, 972, 1260].map(faixaDeAltura)).toEqual([
+      "baixa",
+      "baixa",
+      "media",
+      "media",
+      "media",
+      "alta",
+      "alta",
+    ]);
+  });
+});
+
+describe("feitoGroups: o Feito por requisição (card 6 etapa 2)", () => {
+  const ask = (o: Partial<WorkItem> = {}): WorkItem =>
+    row({
+      kind: "prompt",
+      status: "running",
+      requestKey: `u:k${next}`,
+      title: `Pedido: ${next}`,
+      ...o,
+    });
+
+  it("a request running or done leaves no row in the zones; the gear lives in Requisições only", () => {
+    reset();
+    const open = ask({ id: "main:1", status: "running" });
+    const closed = ask({ id: "main:2", status: "done" });
+    const tool = row({ id: "main:3", status: "done", req: "main:2" });
+    const z = splitZones([open, closed, tool]);
+    expect(z.now).toEqual([]);
+    expect(ids(z.done)).toEqual([tool.id]);
+  });
+
+  it("two requests are two groups, the newest on top, its own rows inside, newest first", () => {
+    reset();
+    const p1 = ask({ id: "main:1", requestKey: "u:um", status: "done", ts: T(1) });
+    const a1 = row({ id: "main:2", ts: T(2), req: "main:1" });
+    const p2 = ask({
+      id: "main:3",
+      requestKey: "u:dois",
+      status: "running",
+      ts: T(3),
+    });
+    const a2 = row({ id: "main:4", ts: T(4), req: "main:3" });
+    const a3 = row({ id: "main:5", ts: T(5), req: "main:3" });
+    const groups = feitoGroups([p1, a1, p2, a2, a3]);
+    expect(groups.map((g) => g.key)).toEqual(["u:dois", "u:um"]);
+    expect(ids(groups[0]?.tops ?? [])).toEqual([a3.id, a2.id]);
+    expect(ids(groups[1]?.tops ?? [])).toEqual([a1.id]);
+    // A call still running belongs to the other zone, not to the group.
+    const running = row({ id: "main:6", ts: T(6), status: "running", req: "main:3" });
+    expect(ids(feitoGroups([p1, a1, p2, a2, a3, running])[0]?.tops ?? [])).toEqual([
+      a3.id,
+      a2.id,
+    ]);
+  });
+
+  it("the header is the declaration, else the request's summary, else the first prompt (REESCRITO T6: grupo sem linha nenhuma não aparece)", () => {
+    reset();
+    const declared = ask({
+      id: "main:1",
+      requestKey: "u:a",
+      status: "done",
+      ts: T(2),
+      input: "pedido com declaração",
+      declarado: { resumo: "fazendo x", atMs: 1 },
+    });
+    const plain = ask({
+      id: "main:2",
+      requestKey: "u:b",
+      status: "done",
+      ts: T(3),
+      input: "arruma a aba\nde novo",
+    });
+    const deUma = row({ id: "main:4", ts: T(4), req: "main:1" });
+    const deOutra = row({ id: "main:5", ts: T(5), req: "main:2" });
+    const orphan = row({ id: "main:3", ts: T(1) });
+    // A request that finished nothing leaves no group behind.
+    const vazia = ask({
+      id: "main:6",
+      requestKey: "u:vazia",
+      status: "done",
+      ts: T(6),
+    });
+    const groups = feitoGroups(
+      [orphan, declared, plain, deUma, deOutra, vazia],
+      [],
+      "o pedido original inteiro",
+    );
+    const byKey = new Map(groups.map((g) => [g.key, g]));
+    expect(byKey.get("u:a")?.header).toBe("fazendo x");
+    expect(byKey.get("u:b")?.header).toBe("arruma a aba de novo");
+    expect(byKey.get("u:vazia")).toBeUndefined();
+    // What arrived before the first request read forms the firstPrompt group,
+    // the oldest of the reading.
+    expect(groups[groups.length - 1]?.key).toBe("primeiro");
+    expect(groups[groups.length - 1]?.header).toBe("o pedido original inteiro");
+    expect(ids(groups[groups.length - 1]?.tops ?? [])).toEqual([orphan.id]);
+  });
+
+  it("a done sub-agent card falls in the delegator's group, which swallows the Delegou row (H3)", () => {
+    reset();
+    const p = ask({ id: "main:1", requestKey: "u:a", status: "done", ts: T(1) });
+    const call = row({ id: "main:2", ts: T(2), title: "Delegou X", req: "main:1" });
+    const delegated = stage({
+      agent: "agent-aaaaaaaaaaaaaaaa",
+      delegation: "main:2",
+      status: "done",
+      items: [row({ id: "s:1", ts: T(3), agent: "agent-aaaaaaaaaaaaaaaa" })],
+    });
+    // One the reading never tied to a call: it falls in the group it arrived in.
+    const loose = stage({
+      agent: "agent-bbbbbbbbbbbbbbbb",
+      status: "done",
+      items: [row({ id: "s:2", ts: T(4), agent: "agent-bbbbbbbbbbbbbbbb" })],
+    });
+    const groups = feitoGroups([p, call], [delegated, loose]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.key).toBe("u:a");
+    expect(ids(groups[0]?.tops ?? [])).toEqual([
+      "[agent-bbbbbbbbbbbbbbbb]",
+      "[agent-aaaaaaaaaaaaaaaa]",
+    ]);
+  });
+
+  it("3,000 lines: the newest groups stay, the oldest are counted for the button", () => {
+    const groupOf = (i: number): FeitoGroup => ({
+      key: `u:g${i}`,
+      header: `g${i}`,
+      ts: T(1),
+      tops: Array.from(
+        { length: 15 },
+        (): TopItem => ({ kind: "row", item: row({ status: "done" }) }),
+      ),
+    });
+    // The display order: the newest group first.
+    const groups = Array.from({ length: 200 }, (_, k) => groupOf(200 - k));
+    const clip = clipDoneGroups(groups, 500);
+    // A group is a header plus its 15 rows: 31 groups fit whole in 500 lines.
+    expect(clip.visible).toHaveLength(31);
+    expect(clip.visible[0]?.key).toBe("u:g200");
+    expect(clip.hidden).toBe(169 * 15);
+    expect(clipDoneGroups(groups, 100_000).hidden).toBe(0);
+  });
+
+  it("the key is stable across publications, so a collapse survives them", () => {
+    reset();
+    const p = ask({ id: "main:1", requestKey: "u:a", status: "done", ts: T(1) });
+    const again = ask({ id: "main:1", requestKey: "u:a", status: "done", ts: T(1) });
+    expect(feitoGroups([p])[0]?.key).toBe(feitoGroups([again])[0]?.key);
+  });
+
+  it("a request that finished nothing leaves no group behind (T6)", () => {
+    reset();
+    const vazia = ask({ id: "main:1", requestKey: "u:vazia", status: "done", ts: T(1) });
+    expect(feitoGroups([vazia])).toEqual([]);
+    // With one finished action of its own, the group stands.
+    const feita = row({ id: "main:2", ts: T(2), req: "main:1" });
+    expect(feitoGroups([vazia, feita])).toHaveLength(1);
+  });
+});
+
+describe("clipDoneGroups: the limit holds inside the newest group too (T7)", () => {
+  const tops = (n: number): TopItem[] =>
+    Array.from({ length: n }, (): TopItem => ({ kind: "row", item: row() }));
+  const grupo = (key: string, n: number): FeitoGroup => ({
+    key,
+    header: key,
+    ts: T(1),
+    tops: tops(n),
+  });
+
+  it("a request with 3,000 actions keeps the newest 499 lines of itself and counts the rest", () => {
+    reset();
+    const clip = clipDoneGroups([grupo("u:grande", 3000)], 500);
+    expect(clip.visible).toHaveLength(1);
+    expect(clip.visible[0]?.tops).toHaveLength(499);
+    expect(clip.hidden).toBe(2501);
+  });
+
+  it("the newest card of the group is never cut, even alone over the line", () => {
+    reset();
+    const card = (n: number): TopItem => ({
+      kind: "stage",
+      stage: stage({
+        agent: `agent-${n}`,
+        items: Array.from({ length: n }, () => row()),
+      }),
+    });
+    const clip = clipDoneGroups(
+      [{ key: "u:g", header: "g", ts: T(1), tops: [card(40), card(40), card(40)] }],
+      10,
+    );
+    expect(clip.visible[0]?.tops).toHaveLength(1);
+    expect(clip.hidden).toBe(80);
+  });
+
+  it("older groups over the line stay out whole, counted for the button", () => {
+    reset();
+    const clip = clipDoneGroups([grupo("u:novo", 9), grupo("u:velho", 3000)], 500);
+    expect(clip.visible).toHaveLength(1);
+    expect(clip.visible[0]?.key).toBe("u:novo");
+    expect(clip.hidden).toBe(3000);
+  });
+
+  it("everything under the limit is whole and hidden says nothing", () => {
+    reset();
+    const groups = [grupo("u:a", 3), grupo("u:b", 4)];
+    const clip = clipDoneGroups(groups, 500);
+    expect(clip.visible).toEqual(groups);
+    expect(clip.hidden).toBe(0);
+  });
+});
+
+describe("lastDoneKey: the newest finished action of the whole box (T8)", () => {
+  const pedido = (id: string, key: string, at: string): WorkItem =>
+    row({
+      id,
+      kind: "prompt",
+      requestKey: key,
+      status: "done",
+      ts: at,
+      title: `Pedido: ${key}`,
+    });
+
+  it("an action born later in an older group is the newest done thing", () => {
+    reset();
+    const p1 = pedido("main:1", "u:a", T(1));
+    const p2 = pedido("main:2", "u:b", T(5));
+    const naVelha = row({ id: "main:3", ts: T(9), req: "main:1" });
+    const naNova = row({ id: "main:4", ts: T(6), req: "main:2" });
+    const groups = feitoGroups([p1, p2, naVelha, naNova]);
+    expect(groups[0]?.key).toBe("u:b");
+    expect(lastDoneKey(groups)).toBe("main:3");
+  });
+
+  it("a new action in the same group moves the key, so the follow re-arms", () => {
+    reset();
+    const p = pedido("main:1", "u:a", T(1));
+    const a = row({ id: "main:2", ts: T(2), req: "main:1" });
+    const groups = feitoGroups([p, a]);
+    expect(lastDoneKey(groups)).toBe("main:2");
+    const b = row({ id: "main:3", ts: T(3), req: "main:1" });
+    expect(lastDoneKey(feitoGroups([p, a, b]))).toBe("main:3");
+  });
+
+  it("a card counts by its first stamp; ties keep the one the screen shows first", () => {
+    reset();
+    const card = stage({
+      agent: "agent-aaaaaaaaaaaaaaaa",
+      items: [row({ ts: T(7), agent: "agent-aaaaaaaaaaaaaaaa" })],
+    });
+    const linha = row({ id: "main:2", ts: T(7) });
+    const groups = feitoGroups([linha], [card]);
+    expect(lastDoneKey(groups)).toBe("main:2");
+  });
+
+  it("nothing done: no key", () => {
+    expect(lastDoneKey([])).toBe("");
   });
 });

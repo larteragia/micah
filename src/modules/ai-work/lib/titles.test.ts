@@ -116,6 +116,28 @@ describe("maskSecrets", () => {
     );
     expect(maskSecrets("ola mundo")).toBe("ola mundo");
   });
+  it("masks a private key, whole, cut at the end or cut at the start", () => {
+    const linhas = "b3BlbnNzaC1rZXktdjEAAAAA\n".repeat(30);
+    const fim = "-----END OPENSSH PRIVATE KEY-----";
+    const comeco = "-----BEGIN OPENSSH PRIVATE KEY-----\n";
+    const M = "<REDACTED:private-key>";
+    expect(maskSecrets(`a\n${comeco}${linhas}${fim}\nb`)).toBe(`a\n${M}\nb`);
+    expect(maskSecrets(`a\n${comeco}${linhas}`)).toBe(`a\n${M}`);
+    expect(maskSecrets(`${linhas}${fim}\nb`)).toBe(`${M}\nb`);
+    const prosa = "procure por -----BEGIN PRIVATE KEY----- no arquivo e siga";
+    expect(maskSecrets(prosa)).toBe(`procure por ${M} no arquivo e siga`);
+  });
+  it("masks a secret written as JSON, plain or escaped", () => {
+    expect(maskSecrets('{"password": "abc def", "user": "eu"}')).toBe(
+      '{"password": "<REDACTED>", "user": "eu"}',
+    );
+    expect(maskSecrets('{\\"accessToken\\":\\"abc\\",\\"n\\":1}')).toBe(
+      '{\\"accessToken\\":\\"<REDACTED>\\",\\"n\\":1}',
+    );
+    expect(maskSecrets('{"max_tokens": 5, "nome": "x"}')).toBe(
+      '{"max_tokens": 5, "nome": "x"}',
+    );
+  });
 });
 
 describe("helpers", () => {

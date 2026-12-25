@@ -1,6 +1,6 @@
 [package]
 name = "micah"
-version = "0.8.49"
+version = "0.8.50"
 description = "Micah — an open-source AI-native terminal emulator"
 authors = ["Rodrigo Campos"]
 license = "Apache-2.0"
@@ -8,12 +8,12 @@ edition = "2021"
 default-run = "micah"
 
 [workspace]
-members = ["crates/micah-cli", "crates/micah-control-protocol"]
-default-members = [".", "crates/micah-cli", "crates/micah-control-protocol"]
+members = ["crates/micah-agent-names", "crates/micah-cli", "crates/micah-control-protocol"]
+default-members = [".", "crates/micah-agent-names", "crates/micah-cli", "crates/micah-control-protocol"]
 resolver = "2"
 
 [workspace.package]
-version = "0.8.49"
+version = "0.8.50"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -36,6 +36,7 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 getrandom = "0.3"
+micah-agent-names = { path = "crates/micah-agent-names" }
 micah-control-protocol = { path = "crates/micah-control-protocol" }
 portable-pty = "0.9"
 dirs = "6"

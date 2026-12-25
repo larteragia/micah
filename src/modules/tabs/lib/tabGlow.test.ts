@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { tabGlows, tabSignal, type TabWork } from "./tabGlow";
+import { tabSignal, type TabWork } from "./tabGlow";
 import type { Tab } from "./useTabs";
 import { useTabWorkStore } from "./tabWorkStore";
 
 /**
- * What lights the icon of a tab in the column: the two sources the app
- * already reads for the tab, the detector of agents and the session's
- * transcripts, and nothing else.
+ * What the tab keeps of its two sources — the detector of agents (here) and
+ * the reading of the transcripts (the store below). The color and the
+ * reason are the semaforo's (lib/semaforo, tested there).
  */
 const tab = (over: Partial<Tab> = {}): Tab =>
   ({
@@ -18,90 +18,6 @@ const tab = (over: Partial<Tab> = {}): Tab =>
     activeLeafId: 7,
     ...over,
   }) as Tab;
-
-const SIGNALS = [null, "working", "attention", "finished"] as const;
-const WORKS: Array<[string, TabWork | null]> = [
-  ["nothing read", null],
-  ["live", { state: "live" }],
-  ["open and fresh", { state: "open", fresh: true }],
-  ["open and stale", { state: "open", fresh: false }],
-  ["quiet", { state: "quiet" }],
-];
-const glows = (signal: (typeof SIGNALS)[number], work: TabWork | null) =>
-  tabGlows({ tab: tab(), signal, work });
-
-describe("tabGlows", () => {
-  it("every signal against every reading: the whole table", () => {
-    const expected: Record<string, Record<string, boolean>> = {
-      null: {
-        "nothing read": false,
-        live: true,
-        "open and fresh": true,
-        "open and stale": false,
-        quiet: false,
-      },
-      working: {
-        "nothing read": true,
-        live: true,
-        "open and fresh": true,
-        "open and stale": true,
-        quiet: false,
-      },
-      attention: {
-        "nothing read": true,
-        live: true,
-        "open and fresh": true,
-        "open and stale": true,
-        quiet: true,
-      },
-      finished: {
-        "nothing read": false,
-        live: true,
-        "open and fresh": true,
-        "open and stale": false,
-        quiet: false,
-      },
-    };
-    for (const signal of SIGNALS)
-      for (const [name, work] of WORKS)
-        expect(glows(signal, work), `${signal} x ${name}`).toBe(
-          expected[String(signal)][name],
-        );
-  });
-
-  it("Precisa de você lights it whatever the transcripts say", () => {
-    expect(glows("attention", { state: "quiet" })).toBe(true);
-  });
-
-  it("the three kinds of work light it with the detector silent (an executor has no hook)", () => {
-    // A call still waiting, a sub-agent, an executor: all three are `live`.
-    expect(glows(null, { state: "live" })).toBe(true);
-    expect(glows(null, { state: "open", fresh: true })).toBe(true);
-  });
-
-  it("a tab whose turn closed does not glow, even with the detector saying working", () => {
-    // A TUI armed by the shell and sitting at its prompt.
-    expect(glows("working", { state: "quiet" })).toBe(false);
-  });
-
-  it("a turn nobody writes to any more does not glow without the detector", () => {
-    expect(glows(null, { state: "open", fresh: false })).toBe(false);
-    expect(glows("finished", { state: "open", fresh: false })).toBe(false);
-  });
-
-  it("nothing but a terminal of the person's own glows, whatever is said of it", () => {
-    const others: Tab[] = [
-      tab({ private: true }) as Tab,
-      { ...tab(), kind: "editor", path: "/p/a.ts", dirty: false, preview: false } as Tab,
-      { ...tab(), kind: "markdown", path: "/p/a.md" } as Tab,
-      { ...tab(), kind: "preview", url: "http://localhost:5173" } as Tab,
-    ];
-    for (const other of others)
-      for (const signal of SIGNALS)
-        for (const [, work] of WORKS)
-          expect(tabGlows({ tab: other, signal, work })).toBe(false);
-  });
-});
 
 describe("tabSignal: what the detector says of the tab", () => {
   const phases = { 7: "working", 8: "attention" } as never;
@@ -122,24 +38,83 @@ describe("tabSignal: what the detector says of the tab", () => {
 });
 
 describe("the reading of each tab, by tab id", () => {
+  const alive = (over: Partial<NonNullable<TabWork["pedido"]>> = {}): TabWork => ({
+    state: "live",
+    sessao: "s",
+    pedido: { status: "running", aberto: false, caladoSeg: 0, vida: "vivo", ...over },
+  });
+
   it("kept while told the same, replaced when it changes, gone when forgotten", () => {
     useTabWorkStore.setState({ byTab: {} });
     const store = useTabWorkStore.getState();
-    store.setWork(7, { state: "live" });
+    store.setWork(7, alive());
     const first = useTabWorkStore.getState().byTab;
-    useTabWorkStore.getState().setWork(7, { state: "live" });
+    // The same reading twice keeps the reference: the store does not churn.
+    useTabWorkStore.getState().setWork(7, alive());
     expect(useTabWorkStore.getState().byTab).toBe(first);
-    useTabWorkStore.getState().setWork(7, { state: "open", fresh: true });
-    useTabWorkStore.getState().setWork(7, { state: "open", fresh: false });
-    expect(useTabWorkStore.getState().byTab[7]).toEqual({
-      state: "open",
-      fresh: false,
-    });
-    expect(first[7]).toEqual({ state: "live" });
+    useTabWorkStore.getState().setWork(7, alive({ aberto: true }));
+    expect(useTabWorkStore.getState().byTab[7]).toEqual(
+      alive({ aberto: true }),
+    );
+    expect(first[7]).toEqual(alive());
     useTabWorkStore.getState().setWork(7, null);
     expect(useTabWorkStore.getState().byTab).toEqual({});
     const empty = useTabWorkStore.getState().byTab;
     useTabWorkStore.getState().setWork(7, null);
     expect(useTabWorkStore.getState().byTab).toBe(empty);
+  });
+
+  it("the clock alone does not churn it: silence within the same minute is the same reading", () => {
+    useTabWorkStore.setState({ byTab: {} });
+    useTabWorkStore.getState().setWork(7, alive({ caladoSeg: 65 }));
+    const after = useTabWorkStore.getState().byTab;
+    useTabWorkStore.getState().setWork(7, alive({ caladoSeg: 95 }));
+    expect(useTabWorkStore.getState().byTab).toBe(after);
+    // Crossing the minute is a new reading.
+    useTabWorkStore.getState().setWork(7, alive({ caladoSeg: 125 }));
+    expect(useTabWorkStore.getState().byTab).not.toBe(after);
+    expect(useTabWorkStore.getState().byTab[7]?.pedido?.caladoSeg).toBe(125);
+  });
+
+  it("H3: the declaration and the turn's end are part of the same summary", () => {
+    useTabWorkStore.setState({ byTab: {} });
+    useTabWorkStore
+      .getState()
+      .setWork(7, alive({ porcento: 99, fimTurnoMs: 500 }));
+    const learned = useTabWorkStore.getState().byTab;
+    useTabWorkStore
+      .getState()
+      .setWork(7, alive({ porcento: 99, fimTurnoMs: 500 }));
+    expect(useTabWorkStore.getState().byTab).toBe(learned);
+    // A new declaration is a new reading.
+    useTabWorkStore.getState().setWork(7, alive({ porcento: 80, fimTurnoMs: 500 }));
+    const baixou = useTabWorkStore.getState().byTab;
+    expect(baixou).not.toBe(learned);
+    // The turn's end moving is one too.
+    useTabWorkStore.getState().setWork(7, alive({ porcento: 80, fimTurnoMs: 600 }));
+    expect(useTabWorkStore.getState().byTab).not.toBe(baixou);
+  });
+
+  it("a session that stops being the tab's is a new reading; an unknown field of the pedido is too", () => {
+    useTabWorkStore.setState({ byTab: {} });
+    useTabWorkStore.getState().setWork(7, { state: "quiet", sessao: "a" });
+    const before = useTabWorkStore.getState().byTab;
+    useTabWorkStore.getState().setWork(7, { state: "quiet", sessao: "b" });
+    expect(useTabWorkStore.getState().byTab).not.toBe(before);
+    const held = useTabWorkStore.getState().byTab;
+    useTabWorkStore.getState().setWork(7, {
+      state: "quiet",
+      sessao: "b",
+      pedido: { status: "done", aberto: false, perguntaAberta: true },
+    });
+    expect(useTabWorkStore.getState().byTab).not.toBe(held);
+    // The same summary back keeps it.
+    const learned = useTabWorkStore.getState().byTab;
+    useTabWorkStore.getState().setWork(7, {
+      state: "quiet",
+      sessao: "b",
+      pedido: { status: "done", aberto: false, perguntaAberta: true },
+    });
+    expect(useTabWorkStore.getState().byTab).toBe(learned);
   });
 });

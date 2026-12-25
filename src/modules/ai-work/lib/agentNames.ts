@@ -1,450 +1,87 @@
 /**
- * The names the sub-agents wear. The list is curated IN the app: ~400 first
- * names from ~40 countries. Names of the owner's circle, of his clients, and
- * the app's own names (Violeta, Cavalo, Micah) are excluded by rule, and the
- * most common Brazilian first names are kept out so nobody in the room is
- * confused with an agent. A sub-agent's name is `list[hash(agentId) % N]`:
- * no state file, the same agent reads the same name after a restart.
+ * The name each agent wears. The app gives it once, when the agent is first
+ * seen, and keeps it on disk (Rust `agent_names.rs`): it does not change when
+ * another agent ends, nor when the app reopens, and no two at work share one.
  */
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import type { Stage } from "./fold";
 
-export const AGENT_NAMES: readonly string[] = [
-  "Hiroshi",
-  "Yuki",
-  "Haruto",
-  "Aiko",
-  "Kenji",
-  "Sakura",
-  "Rin",
-  "Daiki",
-  "Mei",
-  "Sora",
-  "Jiwoo",
-  "Minjun",
-  "Seoyeon",
-  "Doyun",
-  "Hana",
-  "Jiho",
-  "Yuna",
-  "Taeyang",
-  "Sooah",
-  "Bora",
-  "Wei",
-  "Ling",
-  "Chen",
-  "Xia",
-  "Jun",
-  "Yiran",
-  "Hao",
-  "Fang",
-  "Zhen",
-  "Qiao",
-  "Linh",
-  "Minh",
-  "Thu",
-  "Bao",
-  "Hieu",
-  "Trang",
-  "Khoa",
-  "Mai",
-  "Dung",
-  "Quan",
-  "Anong",
-  "Krit",
-  "Malee",
-  "Somchai",
-  "Ploy",
-  "Niran",
-  "Fah",
-  "Chat",
-  "Boon",
-  "Wan",
-  "Putri",
-  "Budi",
-  "Sari",
-  "Agus",
-  "Dewi",
-  "Rizky",
-  "Intan",
-  "Joko",
-  "Mega",
-  "Tari",
-  "Bayani",
-  "Liwayway",
-  "Makisig",
-  "Amihan",
-  "Dalisay",
-  "Bituin",
-  "Alab",
-  "Malaya",
-  "Sinag",
-  "Alon",
-  "Arjun",
-  "Priya",
-  "Vikram",
-  "Ananya",
-  "Rohan",
-  "Ishani",
-  "Kabir",
-  "Meera",
-  "Dev",
-  "Tara",
-  "Zoya",
-  "Bilal",
-  "Ayesha",
-  "Hamza",
-  "Sana",
-  "Umar",
-  "Rida",
-  "Faisal",
-  "Nimra",
-  "Asad",
-  "Aasha",
-  "Bikash",
-  "Sita",
-  "Dipak",
-  "Maya",
-  "Gopal",
-  "Nirmala",
-  "Hari",
-  "Pooja",
-  "Rajesh",
-  "Yasaman",
-  "Kourosh",
-  "Parisa",
-  "Dariush",
-  "Shirin",
-  "Bahram",
-  "Laleh",
-  "Farhad",
-  "Roya",
-  "Siamak",
-  "Elif",
-  "Kerem",
-  "Zeynep",
-  "Emir",
-  "Aylin",
-  "Baran",
-  "Ceren",
-  "Deniz",
-  "Mert",
-  "Selin",
-  "Anahit",
-  "Vahagn",
-  "Lusine",
-  "Tigran",
-  "Narine",
-  "Aram",
-  "Siranush",
-  "Gor",
-  "Yeva",
-  "Hovhannes",
-  "Nino",
-  "Vakhtang",
-  "Tamuna",
-  "Giorgi",
-  "Ketevan",
-  "Levan",
-  "Mariam",
-  "Irakli",
-  "Tinatin",
-  "Dato",
-  "Vladimir",
-  "Anastasia",
-  "Dmitri",
-  "Olga",
-  "Svetlana",
-  "Lev",
-  "Vera",
-  "Yuri",
-  "Kira",
-  "Oksana",
-  "Bohdan",
-  "Yaryna",
-  "Taras",
-  "Sofiyka",
-  "Danylo",
-  "Zoryana",
-  "Mykola",
-  "Kalyna",
-  "Ostap",
-  "Agnieszka",
-  "Piotr",
-  "Zofia",
-  "Kamil",
-  "Halina",
-  "Wojciech",
-  "Basia",
-  "Marek",
-  "Ola",
-  "Staszek",
-  "Anezka",
-  "Vojtech",
-  "Kristyna",
-  "Lukas",
-  "Bohumila",
-  "Radek",
-  "Jarmila",
-  "Tomas",
-  "Jiri",
-  "Zsofia",
-  "Bence",
-  "Virag",
-  "Mate",
-  "Kata",
-  "Zoltan",
-  "Reka",
-  "Gabor",
-  "Ilona",
-  "Barna",
-  "Ioana",
-  "Andrei",
-  "Elena",
-  "Mihai",
-  "Ruxandra",
-  "Vlad",
-  "Corina",
-  "Bogdan",
-  "Luminita",
-  "Catalin",
-  "Thalia",
-  "Nikos",
-  "Despina",
-  "Stavros",
-  "Zoe",
-  "Petros",
-  "Ariadne",
-  "Dimitris",
-  "Melina",
-  "Kostas",
-  "Chiara",
-  "Matteo",
-  "Giulia",
-  "Aldo",
-  "Serena",
-  "Enzo",
-  "Ludovica",
-  "Pietro",
-  "Alba",
-  "Santo",
-  "Inés",
-  "Alvaro",
-  "Lucia",
-  "Javier",
-  "Rocío",
-  "Iker",
-  "Paloma",
-  "Adrián",
-  "Nerea",
-  "Tello",
-  "Madalena",
-  "Vasco",
-  "Teresa",
-  "Duarte",
-  "Afonso",
-  "Inês",
-  "Viriato",
-  "Custódia",
-  "Gaspar",
-  "Amélie",
-  "Thibault",
-  "Manon",
-  "Rémi",
-  "Clothilde",
-  "Fabrice",
-  "Océane",
-  "Baptiste",
-  "Solène",
-  "Marceau",
-  "Greta",
-  "Lennard",
-  "Frieda",
-  "Anselm",
-  "Wiebke",
-  "Konrad",
-  "Svea",
-  "Detlef",
-  "Maren",
-  "Eike",
-  "Femke",
-  "Daan",
-  "Lotte",
-  "Sander",
-  "Mieke",
-  "Joris",
-  "Anneke",
-  "Teun",
-  "Sanne",
-  "Wim",
-  "Maarten",
-  "Elise",
-  "Wouter",
-  "Fien",
-  "Karel",
-  "Hanne",
-  "Dries",
-  "Lien",
-  "Siobhan",
-  "Alastair",
-  "Bronwen",
-  "Rupert",
-  "Fiona",
-  "Cedric",
-  "Maeve",
-  "Duncan",
-  "Niamh",
-  "Cillian",
-  "Aoife",
-  "Eoin",
-  "Saoirse",
-  "Padraig",
-  "Orla",
-  "Ciaran",
-  "Sigrun",
-  "Bjarni",
-  "Audur",
-  "Gunnar",
-  "Halla",
-  "Stefan",
-  "Ragna",
-  "Kjartan",
-  "Solveig",
-  "Eirik",
-  "Ingrid",
-  "Torstein",
-  "Astrid",
-  "Havard",
-  "Runa",
-  "Leif",
-  "Bosse",
-  "Elin",
-  "Gunnvor",
-  "Hakan",
-  "Kerstin",
-  "Malte",
-  "Sigge",
-  "Tove",
-  "Vilgot",
-  "Freja",
-  "Mads",
-  "Ida",
-  "Kasper",
-  "Bodil",
-  "Mikkel",
-  "Vibeke",
-  "Tobias",
-  "Aino",
-  "Onni",
-  "Kerttu",
-  "Eero",
-  "Sanni",
-  "Taavi",
-  "Helmi",
-  "Joonas",
-  "Kerli",
-  "Mihkel",
-  "Piret",
-  "Tanel",
-  "Anu",
-  "Kaspar",
-  "Eve",
-  "Urmas",
-  "Chidi",
-  "Amaka",
-  "Emeka",
-  "Ngozi",
-  "Obi",
-  "Chinelo",
-  "Ifeanyi",
-  "Adaeze",
-  "Kelechi",
-  "Olu",
-  "Kwame",
-  "Abena",
-  "Kofi",
-  "Adwoa",
-  "Yaw",
-  "Akosua",
-  "Kojo",
-  "Ama",
-  "Kwasi",
-  "Afia",
-  "Awa",
-  "Cheikh",
-  "Fatou",
-  "Moussa",
-  "Ndèye",
-  "Ibrahima",
-  "Sokhna",
-  "Lamine",
-  "Bintou",
-  "Seydou",
-  "Kadiatou",
-  "Modibo",
-  "Oumou",
-  "Amadou",
-  "Mariama",
-  "Bakary",
-  "Wanjiru",
-  "Kamau",
-  "Njeri",
-  "Otieno",
-  "Achieng",
-  "Kip",
-  "Chebet",
-  "Mutua",
-  "Hanna",
-  "Dawit",
-  "Selam",
-  "Yonas",
-  "Meron",
-  "Kalkidan",
-  "Bersabeh",
-  "Tewodros",
-  "Tendai",
-  "Nyasha",
-  "Rudo",
-  "Farai",
-  "Chipo",
-  "Tapiwa",
-  "Sekai",
-  "Simba",
-];
-
-/** FNV-1a, 32 bits: a stable, tiny, dependency-free digest of the id. */
-export function nameHash(text: string): number {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = (hash * 0x01000193) >>> 0;
-  }
-  return hash;
-}
-
-/** The name of one agent, before collisions are resolved. */
-export function baseName(agentId: string): string {
-  const list = AGENT_NAMES;
-  return list[nameHash(agentId) % list.length];
-}
+export type Birth = { id: string; alias?: string; at: number };
+type Names = ReadonlyMap<string, string>;
 
 /**
- * The names of a session's agents: collisions inside the session get the
- * suffix " 2", " 3"... The input order decides who keeps the plain name, so
- * callers pass the agents in their stable stage order. Pure and
- * deterministic: the same set in the same order always reads the same.
+ * Names already given, by the id of the card, for every tab of the window. A
+ * new map at each claim: the React compiler keeps what a render read off a
+ * map that changes in place, and the claim would be made forever.
  */
-export function agentNamesFor(
-  agentIds: readonly string[],
-): Map<string, string> {
-  const used = new Map<string, number>();
-  const out = new Map<string, string>();
-  for (const id of agentIds) {
-    const base = baseName(id);
-    const nth = (used.get(base) ?? 0) + 1;
-    used.set(base, nth);
-    out.set(id, nth === 1 ? base : `${base} ${nth}`);
-  }
-  return out;
+let given: Names = new Map();
+const readers = new Set<() => void>();
+const read = () => given;
+const subscribe = (reader: () => void) => {
+  readers.add(reader);
+  return () => {
+    readers.delete(reader);
+  };
+};
+/** A claim that failed (a locked file, a full disk) is made again. */
+const RETRY_MS = 5000;
+
+/** Adds the names of a claim to the ones this window knows. */
+export function learnNames(names: Record<string, string>): void {
+  given = new Map([...given, ...Object.entries(names)]);
+  for (const reader of readers) reader();
 }
 
-/** How many names the list carries (for the test and the doc). */
-export const AGENT_NAMES_COUNT = AGENT_NAMES.length;
+/** The agents of a list that still have no name, the oldest first. */
+export function unnamedOf(
+  stages: readonly Stage[],
+  names: Names,
+  nowMs: number,
+): Birth[] {
+  return stages
+    .filter((stage) => !names.has(stage.agent))
+    .map((stage) => {
+      const pid = stage.worker?.pid;
+      const at = Date.parse(stage.worker?.since ?? stage.items[0]?.ts ?? "");
+      return {
+        id: stage.agent,
+        ...(pid === undefined ? {} : { alias: `exec-pid-${pid}` }),
+        at: Number.isFinite(at) && at > 0 ? at : nowMs,
+      };
+    })
+    .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+}
+
+export function useAgentNames(
+  session: string | null,
+  stages: readonly Stage[],
+): Names {
+  const names = useSyncExternalStore(subscribe, read, read);
+  const [tries, setTries] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `tries` is the retry
+  useEffect(() => {
+    const births = unnamedOf(stages, names, Date.now());
+    if (births.length === 0 || session === null) return;
+    let gone = false;
+    let timer: number | undefined;
+    const later = () => {
+      if (!gone)
+        timer = window.setTimeout(() => setTries((n) => n + 1), RETRY_MS);
+    };
+    invoke<Record<string, string>>("agent_names_claim", { session, births })
+      .then((answer) => {
+        // Nothing of what was asked: no news to the store, or it would ask
+        // again at once.
+        if (births.some((b) => typeof answer?.[b.id] === "string"))
+          learnNames(answer);
+        else later();
+      })
+      .catch(later);
+    return () => {
+      gone = true;
+      window.clearTimeout(timer);
+    };
+  }, [session, stages, names, tries]);
+  return names;
+}

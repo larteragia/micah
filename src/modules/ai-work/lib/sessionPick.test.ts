@@ -12,31 +12,17 @@ import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
 import { describe, expect, it } from "vitest";
 import {
   absentStatus,
+  acceptedPick,
+  anchoredHere,
+  mirrorRuns,
+  noticeOf,
+  offeredSessions,
   type SessionPick,
   pickAnchoredSession,
   pickWithTuiFallback,
-  projectLabel,
-  resolveSession,
   scopeTabId,
   scopeTabName,
 } from "./sessionPick";
-
-describe("projectLabel (o projeto que um diretório nomeia)", () => {
-  it("says the project the empty panel looked at", () => {
-    // Caminhos de abas reais, medidos no levantamento.
-    expect(
-      projectLabel("/mnt/dsm-documents/Ana Maria/Conversa entre Pais"),
-    ).toBe("Conversa entre Pais");
-    expect(projectLabel("/home/zigzag/Documents/UBUNTU")).toBe("UBUNTU");
-    expect(projectLabel("/mnt/dsm-documents/Volur/violeta")).toBe("violeta");
-  });
-
-  it("keeps the last segment through trailing slashes and backslashes", () => {
-    expect(projectLabel("/tmp/repo/")).toBe("repo");
-    expect(projectLabel("C:\\repo\\proj")).toBe("proj");
-    expect(projectLabel("/")).toBe("/");
-  });
-});
 
 describe("absentStatus", () => {
   it("a synced session whose transcript vanished is missing, not absent", () => {
@@ -95,47 +81,128 @@ describe("pickAnchoredSession", () => {
   });
 });
 
-describe("resolveSession (mais recente do diretório > âncora, nunca global)", () => {
+describe("acceptedPick (só o estado aceito aparece; a pasta nunca amarra)", () => {
   const anchored: SessionPick = { session: "aaa", why: "focused-leaf" };
   const none: SessionPick = { session: null, why: "none" };
-  const auto = { session: "ccc", forCwd: "/repo" };
+  const ambiguous: SessionPick = { session: null, why: "ambiguous" };
 
-  it("the most recent session of the union beats a stale anchor", () => {
-    // A tab held for days by an old anchor must follow the session the
-    // project has now (card aiwork-abas-mortas: Lobo preso em 118h).
-    expect(resolveSession(anchored, auto, "/repo")).toEqual({
-      session: "ccc",
-      why: "auto-recent",
-    });
+  it("the notice of whose conversation it is beats the tab's own binding", () => {
+    expect(
+      acceptedPick({
+        tabId: 7,
+        cedida: { session: "ccc", dona: "Outra" },
+        bound: "aaa",
+        anchored,
+        needsTui: false,
+        tui: null,
+        cwd: "/repo",
+      }),
+    ).toEqual({ session: null, why: "de-outra-aba" });
   });
 
-  it("the anchor fills the gap when the directory has nothing of its own", () => {
-    expect(resolveSession(anchored, null, "/repo")).toEqual(anchored);
+  it("a bound tab shows its binding", () => {
     expect(
-      resolveSession(anchored, { session: null, forCwd: "/repo" }, "/repo"),
+      acceptedPick({
+        tabId: 7,
+        cedida: null,
+        bound: "aaa",
+        anchored: none,
+        needsTui: false,
+        tui: null,
+        cwd: "/repo",
+      }),
+    ).toEqual({ session: "aaa", why: "amarrada" });
+  });
+
+  it("a tab with no binding and no anchor shows none, even with a recent session in its folder", () => {
+    // The directory stopped binding (etapa 2): a recent session of the
+    // folder is nobody's until a claim concedes it, so the tab shows none.
+    expect(
+      acceptedPick({
+        tabId: 7,
+        cedida: null,
+        bound: null,
+        anchored: none,
+        needsTui: false,
+        tui: null,
+        cwd: "/repo",
+      }),
+    ).toEqual({ session: null, why: "none" });
+  });
+
+  it("the mirror fills the gap only when asked, and a claude pick always wins", () => {
+    const tui = { session: "tui-demo-real", forCwd: "/tmp/aba" };
+    expect(
+      acceptedPick({
+        tabId: 7,
+        cedida: null,
+        bound: null,
+        anchored: none,
+        needsTui: true,
+        tui,
+        cwd: "/tmp/aba",
+      }),
+    ).toEqual({ session: "tui-demo-real", why: "tui-recente" });
+    expect(
+      acceptedPick({
+        tabId: 7,
+        cedida: null,
+        bound: null,
+        anchored,
+        needsTui: true,
+        tui,
+        cwd: "/tmp/aba",
+      }),
     ).toEqual(anchored);
-  });
-
-  it("without a match the anchor's own why survives, ambiguous included", () => {
-    const ambiguous: SessionPick = { session: null, why: "ambiguous" };
-    expect(resolveSession(ambiguous, null, "/repo")).toEqual(ambiguous);
-    expect(resolveSession(none, null, "/repo")).toEqual(none);
-  });
-
-  it("never falls back to the freshest session anywhere", () => {
-    expect(resolveSession(none, null, "/repo")).toEqual(none);
-    expect(resolveSession(none, auto, null)).toEqual(none);
+    // Ambiguous stays ambiguous while the mirror is off.
     expect(
-      resolveSession(none, { session: null, forCwd: "/repo" }, "/repo"),
-    ).toEqual(none);
+      acceptedPick({
+        tabId: 7,
+        cedida: null,
+        bound: null,
+        anchored: ambiguous,
+        needsTui: false,
+        tui: null,
+        cwd: "/tmp/aba",
+      }),
+    ).toEqual(ambiguous);
   });
 
-  it("a result looked up for another directory is not shown in this one", () => {
-    expect(resolveSession(none, auto, "/other")).toEqual(none);
+  it("a session not conceded yet never shows: the live finding is not an input", () => {
+    // The claim of the focused pane mutates the tab; until it is granted the
+    // tab has no session of its own and the pick is the anchored state.
+    expect(
+      acceptedPick({
+        tabId: 7,
+        cedida: null,
+        bound: null,
+        anchored: none,
+        needsTui: false,
+        tui: null,
+        cwd: "/repo",
+      }).session,
+    ).toBeNull();
+  });
+
+  it("no tab, no pick", () => {
+    expect(
+      acceptedPick({
+        tabId: null,
+        cedida: null,
+        bound: null,
+        anchored,
+        needsTui: false,
+        tui: null,
+        cwd: null,
+      }),
+    ).toEqual({ session: null, why: "none" });
   });
 });
 
 describe("scopeTabId", () => {
+  const term = (id: number) => ({ id, kind: "terminal" }) as Tab;
+  const editor = (id: number) => ({ id, kind: "editor" }) as Tab;
+
   it("is the active tab when that is a terminal", () => {
     expect(scopeTabId({ id: 7, kind: "terminal" }, 3)).toBe(7);
   });
@@ -143,6 +210,18 @@ describe("scopeTabId", () => {
   it("stays on the last terminal tab while a file tab is active", () => {
     expect(scopeTabId({ id: 9, kind: "editor" }, 3)).toBe(3);
     expect(scopeTabId(undefined, 3)).toBe(3);
+  });
+
+  it("falls to the FIRST terminal of the saved order when none was ever active (texto (a))", () => {
+    const tabs = [editor(9), term(4), term(6)];
+    expect(scopeTabId({ id: 9, kind: "editor" }, null, tabs)).toBe(4);
+    expect(scopeTabId(undefined, null, tabs)).toBe(4);
+    // A terminal active wins over the saved order, as before.
+    expect(scopeTabId({ id: 6, kind: "terminal" }, null, tabs)).toBe(6);
+    // Only with no terminal at all is the panel's "none open" the truth.
+    expect(scopeTabId({ id: 9, kind: "editor" }, null, [editor(9)])).toBeNull();
+    // Without the tabs the old answer stands (callers that don't pass them).
+    expect(scopeTabId({ id: 9, kind: "editor" }, null)).toBeNull();
   });
 
   it("is nothing when no terminal tab was ever active", () => {
@@ -302,7 +381,10 @@ describe("pickWithTuiFallback", () => {
     // Uma sessao Claude decide, mesmo com a TUI disponivel.
     expect(
       pickWithTuiFallback(
-        { session: "11111111-2222-3333-4444-555555555555", why: "auto-recent" },
+        {
+          session: "11111111-2222-3333-4444-555555555555",
+          why: "focused-leaf",
+        },
         true,
         tui,
         "/tmp/aba",
@@ -320,5 +402,71 @@ describe("pickWithTuiFallback", () => {
     expect(pickWithTuiFallback(SEM_SESSAO, true, tui, "/tmp/outro").why).toBe(
       "none",
     );
+  });
+});
+
+describe("a sessão de outra aba não aparece, não é oferecida e tem nome", () => {
+  const X = "0a1b2c3d-1a2b-4c3d-8e4f-001122334455";
+  const Y = "11223344-5566-4777-8899-aabbccddeeff";
+  const aba = (id: number, extra: Partial<TerminalTab> = {}): TerminalTab => ({
+    id,
+    kind: "terminal",
+    spaceId: "s",
+    title: "shell",
+    paneTree: { kind: "leaf", id: 100 + id },
+    activeLeafId: 100 + id,
+    ...extra,
+  });
+  const dona2 = (id: string) => (id === X ? 2 : null);
+
+  it("a amarra da aba vence a âncora de um painel", () => {
+    expect(
+      acceptedPick({
+        tabId: 1,
+        cedida: null,
+        bound: X,
+        anchored: { session: Y, why: "focused-leaf" },
+        needsTui: false,
+        tui: null,
+        cwd: "/p",
+      }),
+    ).toEqual({ session: X, why: "amarrada" });
+  });
+
+  it("âncora de sessão que é de outra aba não mostra nada", () => {
+    const pick: SessionPick = { session: X, why: "focused-leaf" };
+    expect(anchoredHere(pick, 1, dona2)).toEqual({
+      session: null,
+      why: "none",
+    });
+    expect(anchoredHere(pick, 2, dona2)).toBe(pick);
+    expect(anchoredHere(pick, 1, () => null)).toBe(pick);
+    expect(anchoredHere(pick, 1, undefined)).toBe(pick);
+  });
+
+  it("Trocar sessão só oferece a livre e a da própria aba", () => {
+    expect(offeredSessions([X, Y], 1, dona2)).toEqual([Y]);
+    expect(offeredSessions([X, Y], 2, dona2)).toEqual([X, Y]);
+  });
+
+  it("o aviso nomeia a dona, e some quando não há mais dona", () => {
+    const eu = aba(1, { sessaoCedida: X });
+    const dona = aba(2, { sessao: X, customTitle: "Estacao5" });
+    expect(noticeOf([eu, dona], eu, new Map())).toEqual({
+      session: X,
+      dona: "Estacao5",
+    });
+    expect(noticeOf([eu], eu, new Map())).toBeNull();
+    expect(noticeOf([eu, dona], dona, new Map())).toBeNull();
+    expect(noticeOf([eu, dona], null, new Map())).toBeNull();
+  });
+
+  it("o espelho só corre com a preferência e uma única aba do Cavalo TUI", () => {
+    const um = aba(1, { customTitle: "CavaloTUI" });
+    const dois = aba(2, { customTitle: "Cavalo TUI" });
+    expect(mirrorRuns([um, aba(3)], true)).toBe(true);
+    expect(mirrorRuns([um, dois], true)).toBe(false);
+    expect(mirrorRuns([aba(3)], true)).toBe(false);
+    expect(mirrorRuns([um], false)).toBe(false);
   });
 });

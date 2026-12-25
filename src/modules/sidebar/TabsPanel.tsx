@@ -22,12 +22,22 @@ import { resolveDisplayName } from "@/modules/editor/lib/languageResolver";
 import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
 import type { MediaTipo } from "@/modules/media/lib/edicao";
 import { MediaButtons } from "@/modules/media/MediaButtons";
+import { useAtencaoStore } from "@/modules/ai-work/lib/atencao";
+import { useRespostaPessoaStore } from "@/modules/tabs/lib/respostaPessoa";
+import {
+  missingAnchors,
+  useAncoraAusenteStore,
+} from "@/modules/spaces/lib/claudeResumeBoot";
+import { appliedVariant } from "@/modules/ai-work/lib/palette";
+import {
+  gatesOf,
+  useRequestGatesStore,
+} from "@/modules/ai-work/lib/requestGates";
 import {
   NewTabMenu,
   TabIcon,
   labelFor,
-  tabFinished,
-  tabGlows,
+  semaforo,
   tabPtyIds,
   tabSignal,
   type EditorTab,
@@ -35,6 +45,8 @@ import {
   useTabWorkStore,
 } from "@/modules/tabs";
 import { useAgentActivityStore } from "@/modules/terminal";
+import { collectLeafResumes } from "@/modules/terminal/lib/panes";
+import { useTheme } from "@/modules/theme";
 import {
   Cancel01Icon,
   PencilEdit02Icon,
@@ -510,25 +522,66 @@ function useTabSignal(tab: Tab) {
 }
 
 /**
- * The tile of a tab's icon. While the tab's AI is at work the tile glows
- * (tabs/lib/tabGlow): a paint of the tile itself, so the row measures the
- * same lit or dark.
+ * The tile of a tab's icon. The semaforo (tabs/lib/semaforo) says its one
+ * color and one reason; the tile wears them as a paint of the tile itself,
+ * so the row measures the same lit or dark.
  */
 function TabIconTile({ tab }: { tab: Tab }) {
   const signal = useTabSignal(tab);
   const work = useTabWorkStore((s) => s.byTab[tab.id]);
+  // One judge, one attribute: the tile paints exactly what the semaforo
+  // says. The waits of the plugin and the gates of the delivery come by
+  // their stores, keyed by the session the reading read (card 5).
+  const { resolvedMode, activeTheme } = useTheme();
+  const tom = appliedVariant(activeTheme, resolvedMode);
+  const sessao = work?.sessao;
+  const key = work?.pedido?.key;
+  const atencao = useAtencaoStore((s) =>
+    sessao === undefined ? undefined : s.porSessao[sessao],
+  );
+  const gates = useRequestGatesStore((s) => gatesOf(s.bySession, sessao, key));
+  const entregueEm = useRequestGatesStore((s) =>
+    sessao === undefined || key === undefined
+      ? null
+      : (s.deliveredAt[sessao]?.[key] ?? null),
+  );
+  const vistoEm = useRequestGatesStore((s) =>
+    sessao === undefined ? null : (s.seenBySession[sessao] ?? null),
+  );
+  // The answer typed in the tab's own terminal (H10): the wait stamped
+  // before it is over.
+  const respostaEm = useRespostaPessoaStore((s) =>
+    sessao === undefined ? null : (s.porSessao[sessao] ?? null),
+  );
+  // The boot did not find the conversation of this tab's anchor anywhere
+  // (card 7): the cause lives in memory, so it lights with the panel closed.
+  // The tile subscribes to the store's version (L5): the boot's answer and
+  // the button's hand re-render the tile through useSyncExternalStore alone,
+  // with no other event to depend on.
+  useAncoraAusenteStore();
+  const ancoraAusente =
+    tab.kind === "terminal" &&
+    collectLeafResumes(tab.paneTree).some((r) => missingAnchors().has(r.leafId));
+  const { cor, motivo } = semaforo({
+    tab,
+    signal,
+    work: work ?? null,
+    atencao: atencao ?? null,
+    gates,
+    entregueEm,
+    vistoEm,
+    respostaEm,
+    ancoraAusente,
+    agora: Date.now(),
+  });
   return (
     <span
       data-tab-icon-tile=""
-      data-micah-glow={
-        tabGlows({ tab, signal, work: work ?? null }) ? "" : undefined
-      }
-      data-micah-glow-done={
-        tabFinished({ tab, work: work ?? null }) &&
-        !tabGlows({ tab, signal, work: work ?? null })
-          ? ""
-          : undefined
-      }
+      data-tom={tom}
+      data-micah-glow={cor === "limao" ? "" : undefined}
+      data-micah-glow-wait={cor === "lilas" ? "" : undefined}
+      data-micah-glow-done={cor === "laranja" ? "" : undefined}
+      title={motivo ?? undefined}
       className="relative flex size-7 shrink-0 items-center justify-center rounded-md border border-border/50 bg-card/70"
     >
       <TabIcon tab={tab} />

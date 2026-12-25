@@ -4,6 +4,10 @@ export type AbaStatus = {
   session: boolean;
   claude: boolean;
   claude_session?: string | null;
+  /** The id is the word of the process itself (registry, else command line).
+   * Absent on an older backend: the id came from a transcript claim, the
+   * folder's guess, and binds nothing. */
+  claude_session_sure?: boolean;
   cwd?: string | null;
 };
 
@@ -29,7 +33,9 @@ export async function restoreGate(key: string): Promise<GateAnswer> {
     if (answer === "unknown") return { state: "unknown" };
     const status = answer?.[0];
     if (!status) return { state: "free" };
-    return status.session && status.claude ? { state: "live" } : { state: "free" };
+    return status.session && status.claude
+      ? { state: "live" }
+      : { state: "free" };
   } catch {
     // No backend answer at all (old build, command missing): today's
     // behaviour is the safe default — type the replay into the shell.

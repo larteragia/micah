@@ -35,7 +35,6 @@ const META_SNIFF: u64 = 8192;
 const MAX_LISTED_PER_DIR: usize = 300;
 const DEFAULT_LIMIT: usize = 5;
 const HARD_LIMIT: usize = 50;
-const MAX_LISTED_SUBAGENTS: usize = 200;
 
 /// Slug of a TUI session (`guardas-prod-e2`, `lab-saude-tui-15out`). Unlike
 /// the Claude transcript ids these are not uuids, so they get their own gate:
@@ -393,7 +392,6 @@ pub(crate) fn subagents(mirror: &Path, session_id: &str) -> Vec<CavaloSubagentIn
         })
         .collect();
     names.sort();
-    names.truncate(MAX_LISTED_SUBAGENTS);
     names
         .into_iter()
         .map(|agent_id| {
@@ -647,7 +645,9 @@ pub async fn cavalo_session_subagents(
         Some(home) => home,
         None => return Ok(Vec::new()),
     };
-    Ok(subagents(&mirror_root(&home), &session_id))
+    tauri::async_runtime::spawn_blocking(move || subagents(&mirror_root(&home), &session_id))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -872,6 +872,11 @@ mod tests {
         assert_eq!(got[0].agent_id, tied);
         assert_eq!(got[0].size_bytes, 2);
         assert!(got[0].mtime_ms > 0);
+        // Every one of them: a cut of the list would hide a live one.
+        for n in 0..250 {
+            write_memory(mirror, &format!("subagent-{SESSION}-{n}"), "[{}]");
+        }
+        assert_eq!(subagents(mirror, SESSION).len(), 251);
         // An id that is not a session never reaches the listing.
         assert!(subagents(mirror, "../escapou").is_empty());
     }
