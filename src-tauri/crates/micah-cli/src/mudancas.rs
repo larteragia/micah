@@ -114,6 +114,104 @@ const GIT_FLAGS: [&str; 5] = [
 /// A status of a giant repository is cut: the parse just stops at the seam.
 const MAX_LEITURA: u64 = 8 * 1024 * 1024;
 
+/// Whether the TEXT speaks the Windows path dialect: `\\?\`, a UNC `\\srv`
+/// or a drive letter (`C:`, with or without the bar after it). Only such a
+/// text earns the backslash treatment — on Linux a name with a `\` inside
+/// is a name, and stays whole (etapa 7).
+fn e_de_windows(caminho: &str) -> bool {
+    if caminho.starts_with("\\\\") {
+        return true;
+    }
+    let b = caminho.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// The canonical SPELLING of a path, pure text work (card 6, etapa 7): every
+/// path comparison in this arm — and every path recorded — goes through HERE,
+/// once, at the source. What git answers (long name, normal bar), the hook's
+/// cwd (the Windows TEMP comes as the short 8.3 name, backslashes), the text
+/// of the command and the `\\?\` of a canonicalize are four spellings of the
+/// same folder; unnormalized they never compare equal and the deletion is
+/// never cited. Windows: the backslash becomes a normal bar, the `\\?\`
+/// prefix leaves, the drive letter stands uppercase, a UNC turns
+/// `//srv/share`. macOS: `/private/var` and `/private/tmp` are the same
+/// folders as `/var` and `/tmp` — getcwd and canonicalize disagree on the
+/// prefix, the same trap as the 8.3 name. Linux and every non-Windows text:
+/// untouched (a `\` inside a name is a name).
+fn normaliza(caminho: &str) -> String {
+    if e_de_windows(caminho) {
+        let corpo = if let Some(resto) = caminho.strip_prefix("\\\\?\\UNC\\") {
+            format!("//{resto}")
+        } else if let Some(resto) = caminho.strip_prefix("\\\\?\\") {
+            resto.to_string()
+        } else {
+            caminho.to_string()
+        };
+        let mut texto = corpo.replace('\\', "/");
+        let b = texto.as_bytes();
+        if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+            // O byte 0 é ASCII e o 1 é `:` — o corte em 1.. é uma borda de
+            // caractere de verdade.
+            texto = format!("{}{}", (b[0].to_ascii_uppercase() as char), &texto[1..]);
+        }
+        if texto.len() > 3 && texto.ends_with('/') {
+            texto.truncate(texto.len() - 1);
+        }
+        texto
+    } else {
+        for (real, comum) in [("/private/var", "/var"), ("/private/tmp", "/tmp")] {
+            if caminho == real {
+                return comum.to_string();
+            }
+            if let Some(resto) = caminho
+                .strip_prefix(real)
+                .and_then(|r| r.strip_prefix('/'))
+            {
+                return format!("{comum}/{resto}");
+            }
+        }
+        if caminho.len() > 1 && caminho.ends_with('/') {
+            return caminho[..caminho.len() - 1].to_string();
+        }
+        caminho.to_string()
+    }
+}
+
+/// The same normalization over a `Path` (etapa 7): the one door every
+/// derived path uses when it becomes a key, a recorded string or a side of
+/// a comparison.
+fn normaliza_path(caminho: &Path) -> PathBuf {
+    PathBuf::from(normaliza(&caminho.to_string_lossy()))
+}
+
+/// The real name of the folder (etapa 7): with the filesystem, when the
+/// caller says so — on Windows the short 8.3 name of the TEMP and the long
+/// name git answers are resolved by the canonicalize, whose `\\?\` the
+/// normalization strips; here on Linux the same door resolves a symlink,
+/// which is the test's stand-in for 8.3. WITHOUT the filesystem: the pure
+/// text only — Linux and macOS keep today's behavior, byte for byte. In the
+/// hook: at most per root, never per file.
+fn solidifica_com(caminho: &Path, no_disco: bool) -> PathBuf {
+    if no_disco {
+        if let Ok(real) = std::fs::canonicalize(caminho) {
+            return normaliza_path(&real);
+        }
+    }
+    normaliza_path(caminho)
+}
+
+/// What the arm uses (etapa 7): with the disk on Windows, pure text
+/// everywhere else — the Linux and the macOS spellings stay as they were.
+#[cfg(windows)]
+fn solidifica(caminho: &Path) -> PathBuf {
+    solidifica_com(caminho, true)
+}
+
+#[cfg(not(windows))]
+fn solidifica(caminho: &Path) -> PathBuf {
+    solidifica_com(caminho, false)
+}
+
 /// One file the window claims: the whole path, the mtime that put it there,
 /// and what the diff said — the line of the first hunk and the totals of the
 /// file (`a`, `r`), only when the change came by a commit (H8: `c`). `d` is
@@ -197,6 +295,10 @@ pub(crate) fn comando_em(dados: &Path, evento: &Value, agora: u64) {
     else {
         return;
     };
+    // From here the cwd speaks the canonical spelling (etapa 7): the short
+    // 8.3 name the Windows event carries and the long name git answers are
+    // the same folder and compare equal from now on.
+    let cwd = solidifica(&cwd);
     // Optional in the harness and excludes the wait of a permission (X2):
     // without it, or zero, the short window — attributes less, never more.
     let duracao = evento
@@ -525,7 +627,7 @@ fn git_do_topo(
                     junte(
                         mapa,
                         Candidato {
-                            p: caminho.to_string_lossy().into_owned(),
+                            p: normaliza_path(&caminho).to_string_lossy().into_owned(),
                             m,
                             a: None,
                             r: None,
@@ -606,7 +708,7 @@ fn git_do_topo(
                 junte(
                     mapa,
                     Candidato {
-                        p: caminho.to_string_lossy().into_owned(),
+                        p: normaliza_path(&caminho).to_string_lossy().into_owned(),
                         m,
                         a: None,
                         r: None,
@@ -670,7 +772,7 @@ fn git_do_topo(
                             junte(
                                 mapa,
                                 Candidato {
-                                    p: caminho.to_string_lossy().into_owned(),
+                                    p: normaliza_path(&caminho).to_string_lossy().into_owned(),
                                     m,
                                     a,
                                     r,
@@ -689,7 +791,7 @@ fn git_do_topo(
         }
     }
     for (rel, (a, r, l)) in numeros {
-        let caminho = topo.join(&rel).to_string_lossy().into_owned();
+        let caminho = normaliza_path(&topo.join(&rel)).to_string_lossy().into_owned();
         if let Some(feito) = mapa.get_mut(&caminho) {
             if !feito.c {
                 feito.a = Some(a);
@@ -748,37 +850,48 @@ fn cita(texto: &str, bases: &[PathBuf], caminho: &Path) -> bool {
     let nome = caminho
         .file_name()
         .map(|n| n.to_string_lossy().into_owned());
-    let pasta = caminho
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned());
+    let pasta = caminho.parent().map(|p| normaliza(&p.to_string_lossy()));
     if nome.is_some_and(|n| texto.contains(&n)) || pasta.is_some_and(|p| texto.contains(&p)) {
         return true;
     }
-    // `build/` e `./build` dizem o mesmo que `build`.
+    // `build\` e `.\build` dizem o mesmo que `build` (L2).
     fn palavra(token: &str) -> &str {
-        let mut t = token.trim_matches('/');
-        while let Some(resto) = t.strip_prefix("./") {
-            t = resto.trim_matches('/');
+        let mut t = token.trim_matches(|c| c == '/' || c == '\\');
+        while let Some(depois) = t.strip_prefix("./").or_else(|| t.strip_prefix(".\\")) {
+            t = depois.trim_matches(|c| c == '/' || c == '\\');
         }
         t
     }
+    // O caminho inteiro e a pasta dele, na grafia canônica (etapa 7): o
+    // texto pode citar o absoluto na barra do Windows ou na nossa.
+    let inteiro = normaliza_path(caminho).to_string_lossy().into_owned();
+    let pai = caminho
+        .parent()
+        .map(|p| normaliza_path(p).to_string_lossy().into_owned());
     for token in tokens(texto) {
-        let dita = palavra(&token);
-        if dita.is_empty() {
+        let dito = palavra(&token);
+        if dito.is_empty() {
             continue;
         }
+        // A palavra no jeito do Windows também: `build\a.txt` é o mesmo
+        // relativo que `build/a.txt` (etapa 7). A crua continua valendo —
+        // no Linux um nome com `\` dentro é um nome.
+        let dita = normaliza(&dito.replace('\\', "/"));
         for base in bases {
             let Ok(rel) = caminho.strip_prefix(base) else {
                 continue;
             };
-            if dita == rel.to_string_lossy() {
+            if dita == rel.to_string_lossy() || dito == rel.to_string_lossy() {
                 return true;
             }
-            if let Some(pai) = rel.parent() {
-                if dita == pai.to_string_lossy() {
+            if let Some(pai_rel) = rel.parent() {
+                if dita == pai_rel.to_string_lossy() || dito == pai_rel.to_string_lossy() {
                     return true;
                 }
             }
+        }
+        if dita == inteiro || pai.as_deref() == Some(dita.as_str()) {
+            return true;
         }
     }
     false
@@ -949,7 +1062,10 @@ fn toplevel(cwd: &Path, prazo: Instant) -> Topo {
         Git::Dados(bytes) => {
             let texto = String::from_utf8_lossy(&bytes).trim().to_string();
             if Path::new(&texto).is_absolute() {
-                Topo::Raiz(PathBuf::from(texto))
+                // The toplevel in the canonical spelling (etapa 7): one disk
+                // look per root, never per file — from here on, the paths
+                // git hands over join against the cwd's own spelling.
+                Topo::Raiz(solidifica(Path::new(&texto)))
             } else {
                 Topo::SemGit
             }
@@ -1104,6 +1220,15 @@ fn junte(mapa: &mut BTreeMap<String, Candidato>, novo: Candidato) {
 /// a backslash keep a name with spaces, an apostrophe or an accent whole —
 /// what the shell reads as one path is one here too.
 fn tokens(texto: &str) -> Vec<String> {
+    tokens_com(texto, cfg!(windows))
+}
+
+/// The same split with the backslash's meaning spelled out (etapa 7): on
+/// Windows the `\` SEPARATES a path (`C:\Users\x` is one token, whole) —
+/// taken as an escape it shredded the path into a word no resolver and no
+/// comparison ever met again. On Unix it escapes, as it always did. Pure
+/// text, both ways tested here.
+fn tokens_com(texto: &str, barra_de_windows: bool) -> Vec<String> {
     let mut saida = Vec::new();
     let mut atual = String::new();
     let mut aberto = false;
@@ -1124,7 +1249,7 @@ fn tokens(texto: &str) -> Vec<String> {
                 while let Some(sc) = caracteres.next() {
                     match sc {
                         '"' => break,
-                        '\\' => {
+                        '\\' if !barra_de_windows => {
                             if let Some(nc) = caracteres.next() {
                                 atual.push(nc);
                             }
@@ -1133,7 +1258,7 @@ fn tokens(texto: &str) -> Vec<String> {
                     }
                 }
             }
-            '\\' => {
+            '\\' if !barra_de_windows => {
                 if let Some(nc) = caracteres.next() {
                     atual.push(nc);
                     aberto = true;
@@ -1216,7 +1341,10 @@ fn parece_caminho(parte: &str) -> bool {
     if parte.starts_with('-') {
         return parte.contains('/');
     }
-    parte.contains('/') || parte.starts_with('~') || (parte.contains('.') && parte.chars().any(|c| c.is_ascii_alphanumeric()))
+    parte.contains('/')
+        || (cfg!(windows) && parte.contains('\\'))
+        || parte.starts_with('~')
+        || (parte.contains('.') && parte.chars().any(|c| c.is_ascii_alphanumeric()))
 }
 
 fn resolver(bases: &[PathBuf], parte: &str) -> Option<PathBuf> {
@@ -1224,7 +1352,11 @@ fn resolver(bases: &[PathBuf], parte: &str) -> Option<PathBuf> {
         PathBuf::from(std::env::var("HOME").ok()?).join(resto)
     } else if parte == "~" {
         PathBuf::from(std::env::var("HOME").ok()?)
-    } else if parte.starts_with('/') {
+    } else if Path::new(parte).is_absolute() {
+        // An ABSOLUTE token, whoever spells it (etapa 7): `C:\a\b` and
+        // `C:/a/b` are absolute on Windows and `Path` is who knows — before,
+        // only the leading `/` counted and a Windows drive path was joined
+        // onto the base and never found.
         PathBuf::from(parte)
     } else {
         // S5: from the NEWEST base down — after `cd repo` a bare `f.txt`
@@ -1232,7 +1364,10 @@ fn resolver(bases: &[PathBuf], parte: &str) -> Option<PathBuf> {
         // name.
         bases.iter().rev().map(|b| b.join(parte)).find(|p| p.exists())?
     };
-    caminho.exists().then_some(caminho)
+    // The found path in the canonical spelling (etapa 7): it becomes a root
+    // and a base, and must compare equal to the cwd and to the toplevel of
+    // git, whoever spelled them.
+    caminho.exists().then(|| solidifica(&caminho))
 }
 
 /// The sweep of one root (H10): the files whose mtime is in the window,
@@ -1289,7 +1424,7 @@ impl Varre<'_> {
                         junte(
                             self.saida,
                             Candidato {
-                                p: caminho.to_string_lossy().into_owned(),
+                                p: normaliza_path(&caminho).to_string_lossy().into_owned(),
                                 m,
                                 a: None,
                                 r: None,
@@ -1323,21 +1458,21 @@ impl Varre<'_> {
 /// can live there); what the sweep must never do is start AT the data
 /// folder — the file this very arm writes is in it.
 fn proibida(caminho: &Path, dados: &Path) -> bool {
-    let real = std::fs::canonicalize(caminho).unwrap_or_else(|_| caminho.to_path_buf());
+    // Both sides WITH the disk, as before, and then through the canonical
+    // spelling (etapa 7): the raw fallback of a failed canonicalize and the
+    // `\\?\` answer of a good one are the same folder and must not read as
+    // two — and on macOS the `/private/var` of the canonicalize meets the
+    // `/var` of the event (the same trap as the 8.3 name).
+    let real = solidifica_com(caminho, true);
     if real == Path::new("/") || real.parent().is_none() {
         return true;
     }
     if let Ok(home) = std::env::var("HOME") {
-        if real == Path::new(home.as_str()) {
+        if real == solidifica_com(Path::new(home.as_str()), true) {
             return true;
         }
     }
-    if let Ok(real_dados) = std::fs::canonicalize(dados) {
-        if real == real_dados {
-            return true;
-        }
-    }
-    false
+    real == solidifica_com(dados, true)
 }
 
 /// The folders a sweep may not DESCEND into (H10): the same ones, plus the
@@ -1347,8 +1482,8 @@ fn desce_proibida(caminho: &Path, dados: &Path) -> bool {
     if proibida(caminho, dados) {
         return true;
     }
-    let real = std::fs::canonicalize(caminho).unwrap_or_else(|_| caminho.to_path_buf());
-    std::fs::canonicalize(dados).is_ok_and(|real_dados| real.starts_with(&real_dados))
+    let real = solidifica_com(caminho, true);
+    real.starts_with(solidifica_com(dados, true).as_path())
 }
 
 /// Records the window under the file lock, atomic, with the same ceilings
@@ -1643,6 +1778,16 @@ pub(crate) mod tests {
             .find(|a| a["p"].as_str().unwrap().ends_with(fim))
     }
 
+    /// O MESMO caminho escrito de dois jeitos (etapa 7): a comparação do
+    /// teste passa pelo normalizador do produto, com o disco (no Windows o
+    /// TEMP do runner é nome curto 8.3 e o git responde nome longo com
+    /// barra normal; os dois lados existem aqui, e o canonicalize os
+    /// iguala). Nunca enfraquece: é a igualdade da mesma pasta, não a de
+    /// duas grafias.
+    fn mesmo_caminho(a: &str, b: &Path) -> bool {
+        solidifica_com(Path::new(a), true) == solidifica_com(b, true)
+    }
+
     fn escreve(caminho: &Path, conteudo: &str) {
         std::fs::write(caminho, conteudo).unwrap();
     }
@@ -1746,9 +1891,8 @@ pub(crate) mod tests {
         let ate = janela["ate"].as_u64().unwrap();
         assert_eq!(janela["dur"].as_u64().unwrap(), 2);
         assert_eq!(ate - de, 2 + FOLGA_MS, "a folga é só do começo");
-        assert_eq!(
-            janela["raiz"].as_str().unwrap(),
-            repo.to_str().unwrap(),
+        assert!(
+            mesmo_caminho(janela["raiz"].as_str().unwrap(), &repo),
             "a raiz da janela é o topo onde o arquivo está"
         );
         let feita = arquivo(janela, "f.txt").unwrap();
@@ -2187,7 +2331,10 @@ pub(crate) mod tests {
             .iter()
             .find(|j| j["id"] == "t1")
             .unwrap();
-        assert_eq!(primeira["pasta"].as_str().unwrap(), home.to_str().unwrap());
+        assert!(
+            mesmo_caminho(primeira["pasta"].as_str().unwrap(), &home),
+            "a pasta da janela é o cwd do evento"
+        );
         assert!(primeira["raiz"].is_null());
         assert!(
             arquivo(primeira, "solto.txt").is_none(),
@@ -2492,9 +2639,8 @@ pub(crate) mod tests {
             1,
             "os números vêm do git da raiz do arquivo"
         );
-        assert_eq!(
-            janela["raiz"].as_str().unwrap(),
-            dois.to_str().unwrap(),
+        assert!(
+            mesmo_caminho(janela["raiz"].as_str().unwrap(), &dois),
             "a raiz da janela é o topo da raiz onde o arquivo está"
         );
     }
@@ -2523,7 +2669,7 @@ pub(crate) mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|a| a["p"].as_str().unwrap() == nova.to_str().unwrap()),
+                .any(|a| mesmo_caminho(a["p"].as_str().unwrap(), &nova)),
             "a pasta não é registrada como arquivo"
         );
     }
@@ -2797,7 +2943,7 @@ pub(crate) mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|a| a["p"].as_str().unwrap() == casa.join("f.txt").to_string_lossy()),
+                .any(|a| mesmo_caminho(a["p"].as_str().unwrap(), &casa.join("f.txt"))),
             "o f.txt homônimo do cwd não entra"
         );
     }
@@ -3331,7 +3477,7 @@ pub(crate) mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|a| a["p"].as_str().unwrap() == pai.join("sub").to_string_lossy()),
+                .any(|a| mesmo_caminho(a["p"].as_str().unwrap(), &pai.join("sub"))),
             "a pasta do submódulo não é uma linha"
         );
     }
@@ -3502,6 +3648,106 @@ pub(crate) mod tests {
         assert!(
             FILHOS.iter().all(|slot| slot.load(Ordering::SeqCst) == 0),
             "nenhum filho fica no registro"
+        );
+    }
+
+    /// Etapa 7 (W3): a normalização é pura e corre AQUI, com textos do
+    /// Windows — `\\?\`, barra invertida, letra da unidade em caixa
+    /// diferente, UNC — e do macOS (`/private/var`); o texto do Linux não é
+    /// Windows e fica de pé, com `\` dentro de nome incluído.
+    #[test]
+    fn windows_path_texts_normalize_to_one_form() {
+        assert_eq!(normaliza("\\\\?\\C:\\Users\\x\\y"), "C:/Users/x/y");
+        assert_eq!(normaliza("c:/users/x/y"), "C:/users/x/y");
+        assert_eq!(
+            normaliza("C:\\Users\\x\\y"),
+            normaliza("c:/Users/x/y"),
+            "a barra e a caixa da unidade não separam"
+        );
+        assert_eq!(normaliza("\\\\?\\UNC\\srv\\share\\a"), "//srv/share/a");
+        // A UNC tem DUAS barras no começo do texto: uma só não é Windows e
+        // o texto fica como está.
+        assert_eq!(normaliza("\\srv\\share\\a"), "\\srv\\share\\a");
+        assert_eq!(normaliza("\\\\srv\\share\\a"), "//srv/share/a");
+        assert_eq!(normaliza("\\\\?\\C:\\"), "C:/");
+        // Barra solta no fim sai; a raiz da unidade fica.
+        assert_eq!(normaliza("C:\\repo\\"), "C:/repo");
+        // O texto do Linux (mesmo com `\` no nome) não é Windows: fica como
+        // está.
+        assert_eq!(
+            normaliza("/home/pessoa/C:\\estranho"),
+            "/home/pessoa/C:\\estranho"
+        );
+        assert_eq!(normaliza("/tmp/r/a.txt"), "/tmp/r/a.txt");
+        // macOS: o getcwd responde /var/... e o canonicalize /private/var/…
+        // — a mesma pasta, uma grafia só.
+        assert_eq!(normaliza("/private/var/folders/x"), "/var/folders/x");
+        assert_eq!(normaliza("/private/var"), "/var");
+        assert_eq!(normaliza("/private/tmp"), "/tmp");
+        assert_eq!(
+            normaliza("/private/var/folders/x"),
+            normaliza("/var/folders/x")
+        );
+        // Barra solta no fim sai no POSIX também (nunca na raiz).
+        assert_eq!(normaliza("/tmp/r/"), "/tmp/r");
+        assert_eq!(normaliza("/"), "/");
+    }
+
+    /// Etapa 7 (W3): o nome curto x longo se resolve pelo sistema de
+    /// arquivos QUANDO a pasta existe — aqui no Linux o atalho (symlink) é
+    /// o análogo do 8.3 do TEMP do Windows; o que não existe cai no texto
+    /// normalizado puro; e sem disco nenhuma volta ao sistema decide.
+    #[test]
+    fn the_short_and_long_names_meet_only_when_the_folder_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let atalho = tmp.path().join("atalho");
+            symlink(&real, &atalho).unwrap();
+            assert_eq!(
+                solidifica_com(&atalho, true),
+                solidifica_com(&real, true),
+                "o atalho e o nome real são a mesma pasta no disco"
+            );
+            assert_ne!(
+                normaliza_path(&atalho),
+                normaliza_path(&real),
+                "sem disco, as grafias ficam como são"
+            );
+        }
+        // O que não existe: o canonicalize falha e cai no texto normalizado.
+        let nada = tmp.path().join("nada");
+        assert_eq!(solidifica_com(&nada, true), normaliza_path(&nada));
+        // Sem disco: só o texto.
+        assert_eq!(solidifica_com(&real, false), normaliza_path(&real));
+    }
+
+    /// Etapa 7 (W1): no Windows a barra invertida do texto do comando
+    /// SEPARA o caminho — `sed -i s/a/b/ C:\Users\x\f.txt` chega ao token
+    /// inteiro, como o resolver e o `cita` precisam; no Unix ela escapa, e
+    /// o que sempre fez continua fazendo.
+    #[test]
+    fn the_windows_backslash_carries_the_whole_path_in_the_command_text() {
+        assert_eq!(
+            tokens_com("sed -i s/a/b/ C:\\Users\\x\\f.txt", true),
+            vec!["sed", "-i", "s/a/b/", "C:\\Users\\x\\f.txt"]
+        );
+        assert_eq!(
+            tokens_com("cd \"C:\\arquivos com espaço\" && rm -rf build", true),
+            vec!["cd", "C:\\arquivos com espaço", "rm", "-rf", "build"]
+        );
+        // O escape segue no Unix — fora e dentro das aspas; o comando e as
+        // bandeiras seguem no texto.
+        assert_eq!(
+            tokens_com("echo um\\ dois", false),
+            vec!["echo", "um dois"]
+        );
+        assert_eq!(
+            tokens_com("sed -i 's/a\\ b/c/' arquivo", false),
+            vec!["sed", "-i", "s/a\\ b/c/", "arquivo"]
         );
     }
 }

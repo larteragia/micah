@@ -425,6 +425,92 @@ describe("linhasDeComando: a janela do comando vira linha de Modificações (car
       SESSAO,
     );
     expect(outroArquivo[0]?.incerta).toBe(false);
+    // Etapa 7b: the hook's record and the window's file meet by ONE
+    // spelling even when the recorded text spells it the other way.
+    const outraGrafia = linhasDeComando(
+      [bash()],
+      payload({
+        sessoes: {
+          [SESSAO]: { janelas: [janela({ arquivos: [{ p: "C:/r/a.ts", m: BASE + 3000 }] })] },
+          [OUTRA]: { edicoes: [{ p: "C:\\r\\a.ts", m: BASE + 3500 }] },
+        },
+      }),
+      SESSAO,
+    );
+    expect(outraGrafia[0]?.incerta).toBe(true);
+  });
+
+  it("etapa 7b: the feed's spelling and the hook's of the same edit are one line — Windows bar, macOS /private/tmp; a Linux name with a \\ stands whole", () => {
+    const edit = (path: string): WorkItem => ({
+      id: `e:${path}`,
+      ts: new Date(BASE + 2000).toISOString(),
+      kind: "tool",
+      tool: "Edit",
+      title: `Editou ${path}`,
+      status: "done",
+      input: "",
+      output: "",
+      file: { path },
+      change: { added: 1, removed: 0, created: false },
+    });
+    const numaSó = (caminhoDoFeed: string, caminhoDoGancho: string) =>
+      linhasDeComando(
+        [bash(), edit(caminhoDoFeed)],
+        payload({
+          sessoes: {
+            [SESSAO]: {
+              janelas: [
+                janela({
+                  arquivos: [
+                    { p: caminhoDoGancho, m: BASE + 3000 },
+                    { p: "/r/outra.ts", m: BASE + 3500 },
+                  ],
+                }),
+              ],
+            },
+          },
+        }),
+        SESSAO,
+      );
+    // Windows: the transcript holds the backslash, the hook the bar — the
+    // edited file folds into the "+N", it is no second line of its own.
+    expect(numaSó("C:\\r\\a.ts", "C:/r/a.ts").map((r) => r.name)).toEqual([
+      "outra.ts",
+      "+1 arquivos",
+    ]);
+    // macOS: the transcript holds the /private prefix, the hook folds it.
+    expect(
+      numaSó("/private/tmp/r/a.ts", "/tmp/r/a.ts").map((r) => r.name),
+    ).toEqual(["outra.ts", "+1 arquivos"]);
+    // Alone, the same edition is no command row at all: one line, the edit's.
+    const sozinhaNuma = linhasDeComando(
+      [bash(), edit("/private/tmp/r/a.ts")],
+      payload({
+        sessoes: {
+          [SESSAO]: {
+            janelas: [janela({ arquivos: [{ p: "/tmp/r/a.ts", m: BASE + 3000 }] })],
+          },
+        },
+      }),
+      SESSAO,
+    );
+    expect(sozinhaNuma).toEqual([]);
+    // Linux: a `\` inside a name is a name — the same text on both sides
+    // dedups, and the row's own path keeps it on display.
+    expect(numaSó("/r/a\\b.ts", "/r/a\\b.ts").map((r) => r.name)).toEqual([
+      "outra.ts",
+      "+1 arquivos",
+    ]);
+    const inteira = linhasDeComando(
+      [bash()],
+      payload({
+        sessoes: {
+          [SESSAO]: { janelas: [janela({ arquivos: [{ p: "/r/a\\b.ts", m: BASE + 3000 }] })] },
+        },
+      }),
+      SESSAO,
+    );
+    expect(inteira[0]?.path).toBe("/r/a\\b.ts");
   });
 
   it("U6: the agent rides the row, not a name lookup; the fields say their word: novo, apagado, commit, mais, corte", () => {

@@ -47,6 +47,34 @@ export type CmdRow = {
 /** The tools whose own rows own their files: what the command must not repeat. */
 const EDICAO = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
+/**
+ * The one spelling two paths compare under (etapa 7b): the pure mirror of
+ * the Rust `normaliza` — the hook already records it, but the transcript
+ * holds the agent's own text, so every crossing of a feed path with a hook
+ * path folds both sides through HERE. Windows: the `\\?\` and the UNC
+ * marker leave, the backslash turns a bar, the drive letter stands tall, a
+ * trailing bar drops. macOS: `/private/var` and `/private/tmp` fold to
+ * `/var` and `/tmp`. Every other text — a Linux name with a `\` inside
+ * included — stands as it is; a displayed path never passes here.
+ */
+const grafia = (p: string): string => {
+  if (!p.startsWith("\\\\") && !/^[A-Za-z]:/.test(p)) {
+    for (const [real, comum] of [
+      ["/private/var", "/var"],
+      ["/private/tmp", "/tmp"],
+    ])
+      if (p === real || p.startsWith(real + "/"))
+        return comum + p.slice(real.length);
+    return p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p;
+  }
+  const t = p
+    .replace(/^\\\\\?\\UNC\\/, "//")
+    .replace(/^\\\\\?\\/, "")
+    .replace(/\\/g, "/")
+    .replace(/^[A-Za-z]/, (c: string) => c.toUpperCase());
+  return t.length > 3 && t.endsWith("/") ? t.slice(0, -1) : t;
+};
+
 export function linhasDeComando(
   items: readonly WorkItem[],
   mudancas: Mudancas | null,
@@ -74,7 +102,8 @@ export function linhasDeComando(
   for (const [sid, s] of Object.entries(mudancas.sessoes)) {
     if (sid === sessao) continue;
     for (const e of Array.isArray(s?.edicoes) ? s.edicoes : [])
-      if (typeof e?.p === "string" && typeof e.m === "number") alheias.push(e);
+      if (typeof e?.p === "string" && typeof e.m === "number")
+        alheias.push({ p: grafia(e.p), m: e.m });
   }
   const reclamado = new Set<string>();
   const out: CmdRow[] = [];
@@ -91,7 +120,7 @@ export function linhasDeComando(
       if (
         (outra.j.raiz !== undefined && outra.j.raiz === própria.raiz) ||
         (Array.isArray(outra.j.arquivos) &&
-          outra.j.arquivos.some((b) => b?.p === p))
+          outra.j.arquivos.some((b) => grafia(b?.p ?? "") === p))
       )
         return true;
     }
@@ -130,7 +159,7 @@ export function linhasDeComando(
         continue;
       const t = epochOf(it.ts);
       if (t !== null && t >= meuDe && t <= meuAte)
-        feitas.add(it.file?.path ?? "");
+        feitas.add(grafia(it.file?.path ?? ""));
     }
     let mais = typeof j.mais === "number" ? j.mais : 0;
     let listados = 0;
@@ -138,10 +167,12 @@ export function linhasDeComando(
       if (typeof a?.m !== "number" || a.m < de || a.m > ate) continue;
       // U2: the claim is path AND mtime — two commands on the same file at
       // different hours are two rows; the same `m` in two windows is one.
-      const chave = `${a.p}:${a.m}`;
+      // `np` is the comparing spelling; the row keeps `a.p` on display.
+      const np = grafia(a.p);
+      const chave = `${np}:${a.m}`;
       if (reclamado.has(chave)) continue;
       reclamado.add(chave);
-      if (feitas.has(a.p)) {
+      if (feitas.has(np)) {
         mais++;
         continue;
       }
@@ -157,7 +188,7 @@ export function linhasDeComando(
         commit: a.c === true,
         created: a.n === true,
         deleted: a.d === true,
-        incerta: a.u === true || incertaDe(a.p, a.m, j),
+        incerta: a.u === true || incertaDe(np, a.m, j),
         mais,
         ts: new Date(j.ate).toISOString(),
         ...comum,
