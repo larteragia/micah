@@ -869,7 +869,12 @@ fn cita(texto: &str, bases: &[PathBuf], caminho: &Path) -> bool {
         .parent()
         .map(|p| normaliza_path(p).to_string_lossy().into_owned());
     for token in tokens(texto) {
-        let dito = palavra(&token);
+        // A unidade montada do Git Bash é grafia do Windows (7c): o
+        // `/c/Users/x` do texto e o `C:/Users/x` do disco são o mesmo
+        // arquivo — convertida antes de tudo, relativo e absoluto
+        // conversam.
+        let da_bash = do_git_bash(&token, cfg!(windows));
+        let dito = palavra(&da_bash);
         if dito.is_empty() {
             continue;
         }
@@ -1175,7 +1180,7 @@ fn entra_tarde(m: u64, ate: u64) -> bool {
 /// The ctime — the inode's change time, what a `mv` touches (R4: the mtime
 /// travels with the file, so the new name is caught by the ctime), with the
 /// milliseconds of `ctime_nsec` (S6: a floor to the second could sit below
-/// the window's start). Unix only; elsewhere the mtime stands in.
+/// the window's start).
 #[cfg(unix)]
 fn ctime_ms(caminho: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
@@ -1185,7 +1190,59 @@ fn ctime_ms(caminho: &Path) -> Option<u64> {
     Some(segundos.saturating_mul(1_000).saturating_add(nanos / 1_000_000))
 }
 
-#[cfg(not(unix))]
+/// A mesma mudança de inode no NTFS (7c): o ChangeTime de
+/// `FILE_BASIC_INFO` — o que o `mv`, o `git mv` e toda troca de metadado
+/// tocam, a mesma data que o ctime do Unix decide. Abre com
+/// `FILE_READ_ATTRIBUTES` só (sem escrita, sem dado) e
+/// `FILE_FLAG_BACKUP_SEMANTICS`, para PASTA responder também; o share
+/// completo deixa um editor com o arquivo aberto não bloquear a leitura.
+/// FAT não tem ChangeTime (zero → None), como o metadado que falhou.
+#[cfg(windows)]
+fn ctime_ms(caminho: &Path) -> Option<u64> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandleEx, FileBasicInfo, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let Ok(arquivo) = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(caminho)
+    else {
+        return None;
+    };
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: o handle vive no `arquivo` desta mesma chamada; o buffer é um
+    // FILE_BASIC_INFO próprio, alinhado, do tamanho exato passado — a API
+    // escreve só dentro dele e o `zeroed` vale para qualquer bit.
+    let certo = unsafe {
+        GetFileInformationByHandleEx(
+            arquivo.as_raw_handle() as _,
+            FileBasicInfo,
+            &mut info as *mut _ as *mut _,
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if certo == 0 {
+        return None;
+    }
+    tempo_de_windows(info.ChangeTime)
+}
+
+/// Os 100 ns desde 1601 do Windows viram os milissegundos desde 1970 do
+/// resto do módulo (7c). Puro, testado no Linux: zero (o FAT que não tem a
+/// data) ou negativo (antes da época) não tem milissegundo aqui — None.
+#[cfg(any(windows, test))]
+fn tempo_de_windows(ticks: i64) -> Option<u64> {
+    const MS_EM_TICKS: i64 = 10_000;
+    const EPOCA_1970_EM_MS: i64 = 11_644_473_600_000;
+    u64::try_from(ticks / MS_EM_TICKS - EPOCA_1970_EM_MS).ok()
+}
+
+/// Nem Unix nem Windows: o mtime responde por tudo, como antes.
+#[cfg(not(any(unix, windows)))]
 fn ctime_ms(caminho: &Path) -> Option<u64> {
     mtime_ms(caminho)
 }
@@ -1249,12 +1306,52 @@ fn tokens_com(texto: &str, barra_de_windows: bool) -> Vec<String> {
                 while let Some(sc) = caracteres.next() {
                     match sc {
                         '"' => break,
+                        '\\' if barra_de_windows => {
+                            // Entre aspas duplas o Git Bash só dá poder à
+                            // barra diante da aspa de fechamento (a aspa
+                            // escapada NÃO fecha — `"C:\pasta\"` segue na
+                            // mesma palavra, texto que um bash que rodou
+                            // nunca fechou aí), de `$` e de crase. Diante de
+                            // qualquer outra a barra é letra do caminho e as
+                            // duas ficam (`C:\Users` inteiro).
+                            match caracteres.next() {
+                                Some(aspa @ ('"' | '$' | '`')) => atual.push(aspa),
+                                Some(outra) => {
+                                    atual.push('\\');
+                                    atual.push(outra);
+                                }
+                                None => atual.push('\\'),
+                            }
+                        }
                         '\\' if !barra_de_windows => {
                             if let Some(nc) = caracteres.next() {
                                 atual.push(nc);
                             }
                         }
                         _ => atual.push(sc),
+                    }
+                }
+            }
+            '\\' if barra_de_windows => {
+                // Fora de aspas, a barra do Git Bash: diante de caractere
+                // especial do shell ela ESCAPA — solta a barra e guarda o
+                // caractere, que não abre aspas nem parte a palavra
+                // (`terceiro\ um.txt` é um). Diante de qualquer outra —
+                // letra, dígito, outra barra (a UNC) — é letra do caminho e
+                // as duas ficam (`C:\Users`, `\\srv` inteiros).
+                match caracteres.next() {
+                    Some(nc) if barra_escapa(nc) => {
+                        atual.push(nc);
+                        aberto = true;
+                    }
+                    Some(nc) => {
+                        atual.push('\\');
+                        atual.push(nc);
+                        aberto = true;
+                    }
+                    None => {
+                        atual.push('\\');
+                        aberto = true;
                     }
                 }
             }
@@ -1290,6 +1387,43 @@ fn tokens_com(texto: &str, barra_de_windows: bool) -> Vec<String> {
         saida.push(atual);
     }
     saida
+}
+
+/// O caractere que, depois da barra fora de aspas, o Git Bash trata como
+/// escapado (7c): os brancos, as aspas, os de expansão (`$`, crase), os de
+/// agrupamento e separação (`(`, `)`, `&`, `;`, `|`, `<`, `>`), os de
+/// globbing (`*`, `?`, `[`, `]`, `{`, `}`), o `#` de comentário e o `!` de
+/// história. Puro texto, testado do Linux pelas duas grafias.
+fn barra_escapa(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\'' | '"' | '$' | '`' | '(' | ')' | '&' | ';' | '|' | '<' | '>' | '*' | '?' | '#'
+                | '!' | '[' | ']' | '{' | '}'
+        )
+}
+
+/// O caminho da unidade montada do Git Bash no Windows (7c): lá o Bash põe
+/// cada unidade em `/<letra>`, então o texto do comando diz `/c/Users/x` e
+/// o arquivo vive em `C:/Users/x`. Só `/letra/resto` vira — `/tmp` não é
+/// unidade, `/cat/x` não é uma letra, `/c` de uma palavra só é caminho do
+/// Unix também, e `~/x` não é daqui. O parâmetro é explícito para o Linux
+/// provar a conversão; no produto é o `cfg!(windows)` — no Linux e no
+/// macOS nada muda, nunca.
+fn do_git_bash(parte: &str, no_windows: bool) -> String {
+    let b = parte.as_bytes();
+    if no_windows
+        && b.len() >= 3
+        && b[0] == b'/'
+        && b[1].is_ascii_alphabetic()
+        && b[2] == b'/'
+    {
+        // Os três primeiros bytes são ASCII de verdade: o corte em 3.. é
+        // borda de caractere.
+        format!("{}:/{}", (b[1].to_ascii_uppercase() as char), &parte[3..])
+    } else {
+        parte.to_string()
+    }
 }
 
 /// The paths the command text names (H10), best effort: tokens with a
@@ -1348,6 +1482,10 @@ fn parece_caminho(parte: &str) -> bool {
 }
 
 fn resolver(bases: &[PathBuf], parte: &str) -> Option<PathBuf> {
+    // A unidade montada do Git Bash é grafia do Windows (7c): o `/c/Users/x`
+    // chega ao disco como `C:/Users/x`.
+    let da_bash = do_git_bash(parte, cfg!(windows));
+    let parte = da_bash.as_str();
     let caminho = if let Some(resto) = parte.strip_prefix("~/") {
         PathBuf::from(std::env::var("HOME").ok()?).join(resto)
     } else if parte == "~" {
@@ -1722,6 +1860,9 @@ fn curto(texto: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    // Só os testes do Unix escrevem scripts de mentira (`write!`); no
+    // Windows o import sobraria.
+    #[cfg(unix)]
     use std::io::Write as _;
     use std::sync::{Arc, Barrier, Mutex};
 
@@ -1802,9 +1943,25 @@ pub(crate) mod tests {
     }
 
     /// O mesmo, para uma PASTA (o apagado lê o m do ascendente vivo): abre
-    /// somente-leitura — datar por esse fd basta para o dono.
+    /// somente-leitura — datar por esse fd basta para o dono. No Windows a
+    /// pasta não abre por `File::open` (acesso negado, 7c): abre com o
+    /// FILE_WRITE_ATTRIBUTES, que é o que datar pede, e
+    /// FILE_FLAG_BACKUP_SEMANTICS, que é o que deixa a pasta abrir.
     fn pon_mtime_pasta(caminho: &Path, ms: u64) {
+        #[cfg(not(windows))]
         let f = std::fs::File::open(caminho).unwrap();
+        #[cfg(windows)]
+        let f = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+            };
+            std::fs::OpenOptions::new()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(caminho)
+                .unwrap()
+        };
         f.set_times(
             std::fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_millis(ms)),
         )
@@ -2185,17 +2342,25 @@ pub(crate) mod tests {
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "base"]);
         escreve(&com_espaco, "UMA\n");
-        let com_quebra = repo.join("quebra\nlinha ção e espaço.txt");
-        escreve(&com_quebra, "nova\n");
+        // A quebra de linha no nome o NTFS não aceita (7c): só essa parte é
+        // do Unix; o acento e o espaço continuam provados nos dois.
+        #[cfg(unix)]
+        {
+            let com_quebra = repo.join("quebra\nlinha ção e espaço.txt");
+            escreve(&com_quebra, "nova\n");
+        }
         comando(tmp.path(), &bash(&repo, "sh escreve.sh", Some(60_000)));
         let janela = &janelas(tmp.path(), S)[0];
         let feita = arquivo(janela, "relatório final.txt").unwrap();
         assert_eq!(feita["a"].as_u64().unwrap(), 1);
         assert_eq!(feita["r"].as_u64().unwrap(), 1);
         assert_eq!(feita["l"].as_u64().unwrap(), 1);
-        let quebra = arquivo(janela, "quebra\nlinha ção e espaço.txt").unwrap();
-        assert!(quebra["n"].as_bool().unwrap());
-        assert!(quebra["a"].is_null(), "arquivo não rastreado não tem número");
+        #[cfg(unix)]
+        {
+            let quebra = arquivo(janela, "quebra\nlinha ção e espaço.txt").unwrap();
+            assert!(quebra["n"].as_bool().unwrap());
+            assert!(quebra["a"].is_null(), "arquivo não rastreado não tem número");
+        }
     }
 
     /// Um renome no `--porcelain -z` traz dois campos separados por NUL: o
@@ -3749,5 +3914,83 @@ pub(crate) mod tests {
             tokens_com("sed -i 's/a\\ b/c/' arquivo", false),
             vec!["sed", "-i", "s/a\\ b/c/", "arquivo"]
         );
+    }
+
+    /// 7c: no Windows o shell é o Git Bash e a barra ESCAPA diante de um
+    /// caractere especial — `\ ` guarda o espaço na palavra (e solta a
+    /// barra), `\` diante de letra do caminho fica (`C:\a\b` inteiro), a
+    /// UNC de duas barras fica, e dentro de aspas duplas a barra só escapa
+    /// a aspa de fechamento (`"C:\pasta\"` NÃO fecha aí), `$` e crase.
+    /// Puro texto, provado aqui no Linux.
+    #[test]
+    fn the_git_bash_backslash_escapes_only_the_specials_on_windows() {
+        // `\ ` escapa: a barra sai, o espaço fica na palavra.
+        assert_eq!(
+            tokens_com("sed -i s/a/b/ C:\\Temp\\terceiro\\ um.txt", true),
+            vec!["sed", "-i", "s/a/b/", "C:\\Temp\\terceiro um.txt"]
+        );
+        // `\` diante de letra comum é letra do caminho: fica.
+        assert_eq!(tokens_com("cat C:\\a\\b", true), vec!["cat", "C:\\a\\b"]);
+        // UNC: `\` diante de `\` não escapa — as duas ficam.
+        assert_eq!(
+            tokens_com("cat \\\\srv\\share\\a.txt", true),
+            vec!["cat", "\\\\srv\\share\\a.txt"]
+        );
+        // Dentro de aspas duplas a barra só tem poder diante da aspa de
+        // fechamento: `"C:\pasta\"` não fecha aí — a aspa vira letra da
+        // palavra (a barra se gasta no escape, como no bash de verdade) e o
+        // resto da linha segue na MESMA palavra.
+        assert_eq!(
+            tokens_com("cd \"C:\\pasta\\\" resto", true),
+            vec!["cd", "C:\\pasta\" resto"]
+        );
+        // `\` diante de `$` escapa a expansão (e a barra se gasta, como no
+        // bash); diante de letra, a barra fica.
+        assert_eq!(
+            tokens_com("cat \"C:\\caixa\\$tmp\\x\"", true),
+            vec!["cat", "C:\\caixa$tmp\\x"]
+        );
+    }
+
+    /// 7c: os 100 ns desde 1601 do ChangeTime do NTFS viram os milissegundos
+    /// desde 1970 — um ms cheio, o resto de tick por baixo; zero (o FAT que
+    /// não tem a data) e qualquer negativo (antes da época) não têm
+    /// milissegundo aqui. Puro, provado aqui no Linux.
+    #[test]
+    fn the_windows_change_time_becomes_milliseconds_since_1970() {
+        // 2001-09-09T01:46:40Z: 1e12 ms desde 1970, nos ticks do NTFS.
+        assert_eq!(
+            tempo_de_windows(126_444_736_000_000_000),
+            Some(1_000_000_000_000)
+        );
+        // O resto de tick (menos de um ms) fica por baixo.
+        assert_eq!(
+            tempo_de_windows(126_444_736_000_000_009),
+            Some(1_000_000_000_000)
+        );
+        // Um ms antes de 1970: antes da época, sem milissegundo.
+        assert_eq!(tempo_de_windows(116_444_736_000_000_000 - 10_000), None);
+        assert_eq!(tempo_de_windows(0), None, "o FAT não tem ChangeTime");
+        assert_eq!(tempo_de_windows(-1), None);
+    }
+
+    /// 7c: a unidade montada do Git Bash só vira no Windows, e só quando o
+    /// texto é `/letra/resto` — `/tmp` não é unidade, `/cat/x` não é uma
+    /// letra, `/c` de uma palavra só é caminho do Unix também, e `~/x` não
+    /// é daqui; no Linux e no macOS nada vira, nunca. Puro, provado no
+    /// Linux.
+    #[test]
+    fn the_git_bash_mounted_drive_is_the_windows_path_only_there() {
+        assert_eq!(do_git_bash("/c/Users/x", true), "C:/Users/x");
+        assert_eq!(do_git_bash("/d/música/a.txt", true), "D:/música/a.txt");
+        assert_eq!(do_git_bash("/C/maiúscula", true), "C:/maiúscula");
+        assert_eq!(do_git_bash("/tmp/a", true), "/tmp/a", "não é unidade");
+        assert_eq!(do_git_bash("/cat/x", true), "/cat/x", "não é uma letra");
+        assert_eq!(do_git_bash("/c", true), "/c", "sem a barra do resto, fica");
+        assert_eq!(do_git_bash("~/x", true), "~/x", "o til não é daqui");
+        assert_eq!(do_git_bash("relativo/a.txt", true), "relativo/a.txt");
+        // No Linux e no macOS: nada vira, nem o que viria lá.
+        assert_eq!(do_git_bash("/c/Users/x", false), "/c/Users/x");
+        assert_eq!(do_git_bash("/d/m", false), "/d/m");
     }
 }
